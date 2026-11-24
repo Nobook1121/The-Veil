@@ -1694,12 +1694,19 @@ class Dnd5eCombatRules:
         persist_spellcasting(card, combatant)
 
     def on_combat_saved(self, combat: Mapping[str, Any], *, context: Any = None) -> None:
-        """战斗状态每次落盘后同步地图棋子；地图不可用时静默降级。"""
+        """战斗状态每次落盘后同步地图棋子与效果光源；地图不可用时静默降级。
+
+        光源同步顺带在这里做（而不是只在施法时做一次）：战斗里效果会到期、
+        被驱散、被专注打断，那些路径拿不到房间上下文；每回合落盘时按「当前
+        效果集合」重算一次，光源最迟在下一次战斗落盘时跟上。
+        """
         if context is None or getattr(context, "skip_combat_map_sync", False):
             return
-        from dnd5e_plugin.map_link import sync_combat_tokens
+        from dnd5e_plugin.map_link import sync_combat_effect_lights, sync_combat_tokens
 
-        sync_combat_tokens(context, combat)
+        if isinstance(combat, dict) and combat.get("id"):
+            sync_combat_tokens(context, combat)
+        sync_combat_effect_lights(context, combat)
 
     # -- 内部工具 ---------------------------------------------------------
     def _dex_mod(self, combatant: Mapping[str, Any]) -> int:

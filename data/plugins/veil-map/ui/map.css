@@ -116,6 +116,15 @@
     color: #e88a8a;
 }
 
+/* 只读菜单项（法术光源这类玩家不能手动改的说明文字）。 */
+.vmap-menu-note {
+    padding: 6px 10px;
+    color: rgba(236, 231, 219, 0.55);
+    font-size: 0.74rem;
+    line-height: 1.35;
+    cursor: default;
+}
+
 .vmap-panel {
     position: absolute;
     top: 12px;

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
 
@@ -16,6 +17,20 @@ from trpg_server.ruleset import builtin_registry, reset_builtin_registry
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = REPO_ROOT / "data" / "plugins"
+
+
+def _load_veil_map():
+    """veil-map 的入口模块（效果光源的落地端，用来核对棋子上的灯）。"""
+    spec = importlib.util.spec_from_file_location(
+        "veil_map_noncombat_light_test", PLUGIN_ROOT / "veil-map" / "entry.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+veil_map = _load_veil_map()
 
 
 def _load_real_plugins() -> PluginRegistry:
@@ -272,6 +287,123 @@ def test_scene_advance_before_duration_keeps_effect(tmp_path, plugins):
     assert advanced["notes"] == []
     mira = _member(info, "Mira")
     assert mira["character_state"]["effects"]
+
+
+# ---------------------------------------------------------------------------
+# 刀 3：效果光源跟着「效果到期 / 专注打断」一起熄
+# ---------------------------------------------------------------------------
+_EFFECT_LIGHT = {"bright_cells": 10, "dim_cells": 20, "color": "#ffcc00"}
+
+
+def _map_with_pc_tokens(room_dir: Path, info: dict) -> None:
+    """给房间铺一张地图：Mira / Borin 各一个 PC 棋子（``owner_user_id`` 对齐）。"""
+    state = veil_map._normalize_map({})
+    state["scene_id"] = "default"
+    state["revision"] = 1
+    state["tokens"] = [
+        {
+            "id": "pc-mira",
+            "name": "Mira",
+            "kind": "pc",
+            "owner_user_id": "1",
+            "cell_x": 1,
+            "cell_y": 1,
+            "x": 0,
+            "y": 0,
+            "w": 1,
+            "h": 1,
+        },
+        {
+            "id": "pc-borin",
+            "name": "Borin",
+            "kind": "pc",
+            "owner_user_id": "2",
+            "cell_x": 2,
+            "cell_y": 2,
+            "x": 0,
+            "y": 0,
+            "w": 1,
+            "h": 1,
+        },
+    ]
+    veil_map._save_map(room_dir, state, {"request_id": "init-scene", "action": "token.add"})
+    runtime.register_service("veil-map", "map_service", veil_map._MAP_SERVICE)
+
+
+def _token_light(room_dir: Path, token_id: str):
+    state, _source = veil_map.scene_store.load(room_dir)
+    token = next(item for item in state.get("tokens") or [] if item.get("id") == token_id)
+    return token.get("light")
+
+
+def test_effect_expiry_on_advance_turns_the_token_light_off(tmp_path, plugins):
+    """时间推进让效果到期 → 同一次调用里棋子光源被清掉。"""
+    room_dir, info = _room(tmp_path)
+    _map_with_pc_tokens(room_dir, info)
+    cast = room_spells.cast(
+        room_dir,
+        info,
+        caster="Mira",
+        spell="shield",
+        slot_level=1,
+        rng=lambda sides: sides,
+    )
+    assert "error" not in cast, cast
+    # 前置：这盏法术光正亮在 Mira 的棋子上。
+    lit = veil_map._MAP_SERVICE.set_token_light_for_user(
+        room_dir, info, "1", _EFFECT_LIGHT
+    )
+    assert lit["status"] == "synced"
+    assert _token_light(room_dir, "pc-mira")["bright_cells"] == 10
+
+    advanced = room_spells.advance_minutes(room_dir, info, minutes=1)
+
+    assert any("结束" in note for note in advanced["notes"])
+    assert _member(info, "Mira")["character_state"]["effects"] == []
+    # 效果没了，灯必须跟着灭（不等下一次战斗落盘）。
+    assert _token_light(room_dir, "pc-mira") is None
+
+
+def test_concentration_break_turns_the_targets_effect_light_off(tmp_path, plugins):
+    """专注被打断 → 目标身上的效果与它给的光源一起消失。"""
+    room_dir, info = _room(tmp_path)
+    _map_with_pc_tokens(room_dir, info)
+    mira = _member(info, "Mira")
+    borin = _member(info, "Borin")
+    borin["character_state"]["effects"] = [
+        {
+            "id": "fx-faerie-fire",
+            "name": "Faerie Fire",
+            "kind": "fvtt_effect",
+            "scope": "character",
+            "source": "spell",
+            "duration": {"unit": "minute", "remaining": 10, "timing": "time_advance"},
+            "persistence": "removable",
+            "modifiers": [],
+            "detail": {
+                "label": "Faerie Fire",
+                "timing_only": True,
+                "changes": [],
+                "light": dict(_EFFECT_LIGHT),
+            },
+        }
+    ]
+    mira["character_state"]["concentration"] = {
+        "name": "Faerie Fire",
+        "dc": 13,
+        "effects": [{"target": "Borin", "id": "fx-faerie-fire"}],
+    }
+    lit = veil_map._MAP_SERVICE.set_token_light_for_user(
+        room_dir, info, "2", _EFFECT_LIGHT
+    )
+    assert lit["status"] == "synced"
+
+    result = room_spells.concentration(room_dir, info, member="Mira", action="break")
+
+    assert result["broken"] is True
+    assert borin["character_state"]["effects"] == []
+    assert "concentration" not in mira["character_state"]
+    assert _token_light(room_dir, "pc-borin") is None
 
 
 # ---------------------------------------------------------------------------

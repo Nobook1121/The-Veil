@@ -751,7 +751,7 @@ def test_inspect_reports_sixian_plan(app_env):
     assert data["notes"] == [
         "已导入 14 条条目级效果（transfer buff），共 16 条改动（change）："
         "15 条接入数值（AC/先攻/豁免/攻击/抗性/速度…）、"
-        "1 条已记录但当前没有消费方（模块 flags / ATL / 物品活动 / 分速等，卡面效果页签可查）、"
+        "1 条已记录但当前没有消费方（模块 flags / Token 外观 / 物品活动 / 分速等，卡面效果页签可查）、"
         "0 条在镜像模型之外（原文保留）。"
     ]
     assert data["actor_item_effects"] == 14

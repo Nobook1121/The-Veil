@@ -357,3 +357,123 @@ def test_combat_end_cleans_other_scenes(tmp_path) -> None:
     reloaded = veil_map.scene_store.load_scene(room_dir, "other")
     assert reloaded is not None
     assert reloaded.get("tokens") == []
+
+
+# ---------------------------------------------------------------------------
+# 刀 3：效果光源 → 棋子自带光源（dnd5e map_link 的落地端）
+# ---------------------------------------------------------------------------
+
+
+def _info(room_dir: Path) -> dict:
+    return json.loads((room_dir / "info.json").read_text(encoding="utf-8"))
+
+
+def _revision(room_dir: Path) -> int:
+    state, _source = veil_map.scene_store.load(room_dir)
+    return int(state.get("revision") or 0)
+
+
+def _pc_token(room_dir: Path, token_id: str = "pc-alice") -> dict:
+    return next(token for token in _tokens(room_dir) if token.get("id") == token_id)
+
+
+def _set_light(room_dir: Path, user_id: str, light):
+    return veil_map._MapService().set_token_light_for_user(room_dir, _info(room_dir), user_id, light)
+
+
+def _effect_light(**overrides) -> dict:
+    light = {"bright_cells": 10, "dim_cells": 20, "color": "#ffcc00", "intensity": 0.5}
+    light.update(overrides)
+    return light
+
+
+def test_effect_light_is_written_to_the_bound_token(tmp_path) -> None:
+    """效果声明的光源真的落到该用户绑定的 PC 棋子上（并标明来源）。"""
+    room_dir = _room_dir(tmp_path)
+    _scene(room_dir)
+
+    result = _set_light(room_dir, "u1", _effect_light())
+
+    assert result["status"] == "synced" and result["ok"] is True
+    assert result["token_id"] == "pc-alice"
+    stored = _pc_token(room_dir)["light"]
+    assert (stored["bright_cells"], stored["dim_cells"]) == (10, 20)
+    assert stored["color"] == "#ffcc00" and stored["intensity"] == 0.5
+    # 这盏灯归「效果」管：玩家菜单里只读，效果移除时由服务端清。
+    assert stored["source"] == "effect"
+
+
+def test_effect_light_sync_is_idempotent(tmp_path, monkeypatch) -> None:
+    """内容没变就既不写盘也不广播（战斗每回合都会走到这里）。"""
+    room_dir = _room_dir(tmp_path)
+    _scene(room_dir)
+    assert _set_light(room_dir, "u1", _effect_light())["status"] == "synced"
+    revision = _revision(room_dir)
+
+    broadcasts: list[int] = []
+    monkeypatch.setattr(
+        veil_map,
+        "_broadcast_combat_sync",
+        lambda info, state: broadcasts.append(int(state.get("revision") or 0)),
+    )
+    second = _set_light(room_dir, "u1", _effect_light())
+
+    assert second["status"] == "unchanged"
+    assert _revision(room_dir) == revision  # 没写盘
+    assert broadcasts == []  # 没广播
+
+
+def test_effect_light_none_clears_only_the_effect_light(tmp_path) -> None:
+    """``light=None`` 熄灯；再熄一次是 ``unchanged``（不反复推 revision）。"""
+    room_dir = _room_dir(tmp_path)
+    _scene(room_dir)
+    _set_light(room_dir, "u1", _effect_light())
+
+    cleared = _set_light(room_dir, "u1", None)
+
+    assert cleared["status"] == "cleared"
+    assert _pc_token(room_dir).get("light") is None
+    revision = _revision(room_dir)
+    assert _set_light(room_dir, "u1", None)["status"] == "unchanged"
+    assert _revision(room_dir) == revision
+
+
+def test_effect_light_skips_when_no_token_is_bound(tmp_path) -> None:
+    """没有绑定的棋子 → ``no_token``（绝不凭空造一个棋子出来）。"""
+    room_dir = _room_dir(tmp_path)
+    _scene(room_dir)
+    before = len(_tokens(room_dir))
+    revision = _revision(room_dir)
+
+    result = _set_light(room_dir, "u2", _effect_light())
+
+    assert result["status"] == "skipped" and result["reason"] == "no_token"
+    assert len(_tokens(room_dir)) == before
+    assert _revision(room_dir) == revision
+
+
+def test_effect_light_never_blows_out_the_players_torch(tmp_path) -> None:
+    """玩家自己点的火把（``source=manual`` / 旧数据）不被法术光源覆盖或清掉。"""
+    room_dir = _room_dir(tmp_path)
+    _scene(room_dir)
+    state = veil_map._normalize_map(veil_map.scene_store.load(room_dir)[0])
+    token = next(item for item in state["tokens"] if item["id"] == "pc-alice")
+    token["light"] = {"bright_cells": 4, "dim_cells": 8, "color": "#ffaa00"}
+    state = veil_map._save_map(
+        room_dir,
+        state,
+        {"request_id": "player-torch", "action": "token.light"},
+    )
+    assert _pc_token(room_dir)["light"]["source"] == "manual"
+    revision = _revision(room_dir)
+
+    blocked = _set_light(room_dir, "u1", _effect_light())
+    assert blocked["status"] == "skipped" and blocked["reason"] == "manual_light"
+    torch = _pc_token(room_dir)["light"]
+    assert (torch["bright_cells"], torch["source"]) == (4, "manual")
+    assert _revision(room_dir) == revision
+
+    # 效果到期（light=None）也不能顺手把玩家的火把吹灭。
+    end = _set_light(room_dir, "u1", None)
+    assert end["status"] == "skipped" and end["reason"] == "manual_light"
+    assert _pc_token(room_dir)["light"]["bright_cells"] == 4

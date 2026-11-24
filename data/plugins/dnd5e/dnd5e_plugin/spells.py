@@ -301,6 +301,17 @@ class Dnd5eSpells:
             self._checks = Dnd5eChecks()
         return self._checks
 
+    def sync_effect_light(self, holder: Mapping[str, Any], *, context: Any = None) -> dict[str, Any]:
+        """把角色身上效果声明的光源同步到它绑定的地图棋子（可选能力）。
+
+        核心（``trpg_server.room_spells``）在法术落盘、专注打断与非战斗效果
+        到期之后按 ``getattr(spells, "sync_effect_light")`` 调用；没有地图插件、
+        没有房间目录或角色没有棋子时返回 ``status=skipped``，不做任何事。
+        """
+        from dnd5e_plugin.map_link import sync_effect_light
+
+        return sync_effect_light(context, holder)
+
     # -- 列表与可用性 -----------------------------------------------------
     def list_spells(self, combatant: Mapping[str, Any], card: Mapping[str, Any] | None = None) -> dict[str, Any]:
         sheet = sheet_of(card) if isinstance(card, Mapping) else {}
@@ -911,6 +922,9 @@ class Dnd5eSpells:
         ``effect_changes`` 从 AE 的 ``changes`` 算（导入时已随卡面挂好），
         这里再算一遍就是**双算**；这份实例只负责「时长、回合末豁免、到期移除」。
 
+        唯一的例外是光源：``detail.light``（导入器从 ``ATL.light.*`` 抽出）不是
+        数值修正，地图棋子读它，见 ``map_link.sync_effect_light``。
+
         时长优先级：AE 自己的 ``duration`` > 法术自身的持续时间。两者都没有
         （瞬发法术）就不挂——挂上去只会留下永远不走的垃圾效果。
         """
@@ -942,6 +956,12 @@ class Dnd5eSpells:
             raw_duration = raw.get("duration_raw")
             if isinstance(raw_duration, Mapping) and raw_duration:
                 detail["duration_raw"] = dict(raw_duration)
+            # 刀 3：AE 声明的 Token 光源（导入器从 ``ATL.light.*`` 抽出来的）。
+            # 挂载后由 ``map_link.sync_effect_light`` 写到目标的地图棋子上，
+            # 效果被移除/到期时同一条通路把它清掉。
+            light = raw.get("light")
+            if isinstance(light, Mapping) and light:
+                detail["light"] = dict(light)
             if repeat is not None:
                 # DC 不写死：重复豁免按施法者 DC 结算。
                 detail["save_ends"] = {

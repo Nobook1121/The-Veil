@@ -376,11 +376,29 @@ def _normalize_light_animation(raw: Any) -> dict[str, Any] | None:
     return animation
 
 
+#: 棋子光源的来源：``manual`` = 玩家/主持人自己点的火把，``effect`` = 法术或
+#: 效果给的（由 ``dnd5e_plugin.map_link`` 同步）。效果同步只碰 ``effect`` 那一类。
+LIGHT_SOURCE_MANUAL = "manual"
+LIGHT_SOURCE_EFFECT = "effect"
+LIGHT_SOURCES = (LIGHT_SOURCE_MANUAL, LIGHT_SOURCE_EFFECT)
+
+
+def _light_source(raw: Any) -> str:
+    """光源来源归一：只认 ``manual`` / ``effect``，其余一律 ``manual``。"""
+    text = str(raw or "").strip().lower()
+    return text if text in LIGHT_SOURCES else LIGHT_SOURCE_MANUAL
+
+
 def _normalize_token_light(raw: Any) -> dict[str, Any] | None:
     """棋子自带光源（火把、法术光）；与场景光源走同一套明暗半径描述。
 
     ``angle`` / ``rotation`` 是锥形光朝向（0° = 正东、顺时针增大），
     ``animation`` 只作数据透传。半径单位统一是「格」。
+
+    ``source`` 标注这束光归谁管：``manual``（玩家/主持人自己点的火把）或
+    ``effect``（法术/效果给的，见 ``dnd5e_plugin.map_link``）。效果同步只动
+    ``effect`` 的光源，玩家手点的火把不会被法术到期顺手清掉；缺省与非法值
+    一律归 ``manual``（保守：宁可留一盏手点的灯，也不要凭空删掉）。
     """
     if not isinstance(raw, dict) or raw.get("remove") is True:
         return None
@@ -410,6 +428,7 @@ def _normalize_token_light(raw: Any) -> dict[str, Any] | None:
         "angle": _clamp(_as_int(raw.get("angle"), 360), 0, 360),
         "rotation": _as_int(raw.get("rotation"), 0) % 360,
         "animation": _normalize_light_animation(raw.get("animation")),
+        "source": _light_source(raw.get("source")),
     }
 
 
@@ -2383,6 +2402,89 @@ def _broadcast_combat_sync(info: dict[str, Any], state: dict[str, Any]) -> None:
         _broadcast(room_id, state)
     except Exception:  # noqa: BLE001 - 后台/测试环境没有 Flask 上下文时忽略广播
         logger.debug("veil_map_combat_sync_broadcast_skipped room=%s", room_id)
+
+
+def _effect_light_fingerprint(user_id: str, light: dict[str, Any] | None) -> str:
+    """效果光源的内容指纹（写请求记录用；不含时间戳，便于逐次对照）。"""
+    payload = json.dumps(
+        {"user": str(user_id or ""), "light": light or None},
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()
+
+
+def _set_token_light_for_user(room_dir, info: dict[str, Any], user_id: str, light: Any) -> dict[str, Any]:
+    """把某个用户绑定的棋子光源设成 ``light``（``None`` = 熄掉法术光源）。
+
+    三条硬规则：
+
+    1. **不造棋子**：用户没有绑定的 PC 棋子就跳过（``no_token``），法术落空
+       总比凭空在地图上多出一个棋子好；
+    2. **不碰玩家的火把**：棋子上的光不是 ``effect`` 来的（``source=manual``，
+       含所有旧数据）就跳过（``manual_light``）——「让目标发光」的效果到期
+       不该顺手把玩家自己点的火把吹灭；
+    3. **幂等**：与现状一致时不写盘、不广播（``unchanged``）。战斗回合每轮都会
+       走到这里，无脑 ``_save_map`` 会把 revision 一路推高并让所有客户端重画。
+    """
+    uid = str(user_id or "").strip()
+    if not uid:
+        return {"ok": True, "status": "skipped", "reason": "no_user"}
+    if light is not None and not isinstance(light, dict):
+        return {"ok": True, "status": "skipped", "reason": "invalid_light"}
+    wanted = (
+        _normalize_token_light({**light, "source": LIGHT_SOURCE_EFFECT})
+        if isinstance(light, dict)
+        else None
+    )
+    with room_lock(room_dir):
+        raw_state, source = scene_store.load(room_dir)
+        if source not in {"scene", "legacy"} or not isinstance(raw_state, dict) or not raw_state:
+            return {"ok": True, "status": "skipped", "reason": "no_scene"}
+        state = _normalize_map(raw_state)
+        _reconcile_tokens(state, info)
+        token = next(
+            (
+                item
+                for item in state.get("tokens") or []
+                if str(item.get("kind") or "") == "pc"
+                and str(item.get("owner_user_id") or "") == uid
+            ),
+            None,
+        )
+        if token is None:
+            return {"ok": True, "status": "skipped", "reason": "no_token"}
+        current = token.get("light") if isinstance(token.get("light"), dict) else None
+        if current is not None and _light_source(current.get("source")) != LIGHT_SOURCE_EFFECT:
+            return {"ok": True, "status": "skipped", "reason": "manual_light"}
+        if current == wanted:
+            return {
+                "ok": True,
+                "status": "unchanged",
+                "reason": "",
+                "token_id": str(token.get("id") or ""),
+                "light": current,
+            }
+        token["light"] = wanted
+        state = _save_map(
+            room_dir,
+            state,
+            {
+                "request_id": (
+                    f"effect-light:{uid[:32]}:{_effect_light_fingerprint(uid, wanted)[:24]}"
+                ),
+                "action": "token.effect_light",
+            },
+            activate=False,
+        )
+    _broadcast_combat_sync(info, state)
+    return {
+        "ok": True,
+        "status": "synced" if wanted is not None else "cleared",
+        "reason": "",
+        "token_id": str(token.get("id") or ""),
+        "light": wanted,
+    }
 
 
 def _grid_of(state: dict[str, Any]) -> tuple[int, int, int]:
@@ -5744,6 +5846,27 @@ class _MapService:
         except Exception:  # noqa: BLE001 - 棋子同步失败不能影响战斗成立
             logger.warning("veil_map_combat_sync_failed", exc_info=True)
             return {"ok": False, "status": "error", "error": "地图棋子同步失败。"}
+
+    def set_token_light_for_user(
+        self,
+        room_dir: Any,
+        info: dict[str, Any],
+        user_id: str,
+        light: Any,
+    ) -> dict[str, Any]:
+        """把用户绑定棋子的**法术光源**设成 ``light``（``None`` = 熄掉）。
+
+        供 dnd5e 插件在效果挂载/移除后调用（``map_link.sync_effect_light``）：
+        只动 ``source=effect`` 的光源，玩家手点的火把不受影响；没有地图、没有
+        棋子、内容没变都返回降级状态，绝不阻断战斗或法术。
+        """
+        try:
+            if not _ruleset_enabled(info or {}):
+                return {"ok": True, "status": "skipped", "reason": "map_unavailable"}
+            return _set_token_light_for_user(Path(room_dir), info or {}, user_id, light)
+        except Exception:  # noqa: BLE001 - 棋子光源同步失败不能影响战斗/法术
+            logger.warning("veil_map_token_light_sync_failed", exc_info=True)
+            return {"ok": False, "status": "error", "error": "地图棋子光源同步失败。"}
 
     def current_position(self, room_dir: Any) -> dict[str, Any] | None:
         try:

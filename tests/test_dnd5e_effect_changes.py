@@ -180,7 +180,8 @@ def test_separate_effects_keep_fixed_order_too() -> None:
 def test_module_namespaces_are_mirrored_not_thrown_away() -> None:
     """模块/前端命名空间（flags / ATL / activities）也命中镜像：
 
-    ``grants.*`` 已有战斗消费方（full），ATL/activities 仍是 stored。
+    ``grants.*`` 与 ``ATL.light.*`` 都有消费方（full），角色级的 activities 仍是
+    stored。
     """
     view = ec.effective_sheet(
         _sheet(
@@ -197,16 +198,13 @@ def test_module_namespaces_are_mirrored_not_thrown_away() -> None:
         )
     )
     assert view.ac_bonus == 1
-    # 全部在镜像模型里 → 没有一条是 unsupported；grants 已有战斗消费方（full），
-    # 角色级的 activities 与 ATL 仍是 stored。
+    # 全部在镜像模型里 → 没有一条是 unsupported；grants 已有战斗消费方，ATL.light
+    # 有棋子光源消费方（刀 3），两者都是 full；角色级的 activities 仍是 stored。
     assert view.stats["unsupported"] == 0
-    assert view.stats["applied"] == 2  # ac.bonus + grants
-    assert view.stats["stored"] == 2
+    assert view.stats["applied"] == 3  # ac.bonus + grants + ATL.light.bright
+    assert view.stats["stored"] == 1
     keys = {record["key"] for record in view.stored}
-    assert keys == {
-        "ATL.light.bright",
-        "activities[attack].attack.ability",
-    }
+    assert keys == {"activities[attack].attack.ability"}
     assert all(record["reason"] == "no-consumer" for record in view.stored)
     # 值真的进了镜像（「记录」不是空话）。
     assert ec.resolve_path(view.doc, "flags.midi-qol.grants.advantage.attack.all") == 1
@@ -388,13 +386,20 @@ def test_supported_paths_have_consumers_and_unknown_ones_do_not() -> None:
         # midi-qol 子集（优势/暴击阈值）有真实消费方。
         "flags.midi-qol.advantage.attack.all",
         "flags.midi-qol.critical.all",
+        # 刀 3：ATL.light.*（棋子光源）也有消费方——effect.detail.light →
+        # dnd5e_plugin.map_link → veil-map 棋子光源。
+        "ATL.light.bright",
+        "ATL.light.dim",
+        "ATL.light.color",
     ]
     assert all(ec.classify_path(key)[2] == ec.TIER_FULL for key in supported)
     # 命中镜像但没有数值消费方的路径：照实记成 stored（不是 unsupported，
     # 也不是假装生效）。
     for key in (
         "flags.dnd5e.halflingNimbleness",
-        "ATL.light.dim",
+        # ATL 的非光源字段（Token 外观）没有消费方：本引擎不渲染 Token。
+        "ATL.scale",
+        "ATL.light.shadows",
         "system.attributes.movement.hover",
         "system.damage.base.number",
         "system.properties",
@@ -800,7 +805,8 @@ MIRROR_PATH_TABLE = [
     ("system.resources.legact.max", ec.MODE_ADD, 1, "system.resources.legact.max", 1, ec.TIER_STORED),
     ("flags.midi-qol.someFlag", ec.MODE_OVERRIDE, True, "flags.midi-qol.someFlag", True, ec.TIER_STORED),
     ("flags.dnd5e.halflingLucky", ec.MODE_OVERRIDE, "true", "flags.dnd5e.halflingLucky", 1, ec.TIER_FULL),
-    ("ATL.light.bright", ec.MODE_UPGRADE, 0, "ATL.light.bright", 0, ec.TIER_STORED),
+    # 刀 3：ATL.light.bright 是棋子光源（effect.detail.light）→ 有消费方，full。
+    ("ATL.light.bright", ec.MODE_UPGRADE, 0, "ATL.light.bright", 0, ec.TIER_FULL),
 ]
 
 
@@ -812,6 +818,38 @@ def test_mirror_schema_writes_each_path(key, mode, value, path, expected, tier) 
     assert reachable[0]["tier"] == tier, key
     assert reachable[0]["path"] == path, key
     assert ec.resolve_path(view.doc, path) == expected, key
+
+
+def test_atl_light_is_full_tier_because_the_map_token_reads_it() -> None:
+    """``ATL.light.*`` 分级为 full：消费方是地图棋子的自带光源。
+
+    消费链：导入器从 ``ATL.light.*`` 抽出 ``effect.light`` → 施法时落
+    ``effect.detail.light`` → ``dnd5e_plugin.map_link.sync_effect_light`` →
+    ``veil-map.set_token_light_for_user``。所以它不是「已记录·暂无消费方」。
+    """
+    kind, path, tier, note, _scope = ec.classify_path("ATL.light.bright")
+    assert (kind, path, tier) == ("number", "ATL.light.bright", ec.TIER_FULL)
+    assert "光源" in note
+    for key in (
+        "ATL.light.bright",
+        "ATL.light.dim",
+        "ATL.light.color",
+        "ATL.light.alpha",
+        "ATL.light.angle",
+        "ATL.light.rotation",
+        "ATL.light.animation.type",
+    ):
+        assert ec.classify_path(key)[2] == ec.TIER_FULL, key
+    # 生效后镜像里读得到值（full ≠ 只记录），且真的进了 applied。
+    view = ec.effective_sheet(
+        _sheet([_effect([{"key": "ATL.light.bright", "mode": ec.MODE_OVERRIDE, "value": 20}])])
+    )
+    assert not view.empty
+    assert view.number("ATL.light.bright") == 20
+    assert [record["key"] for record in view.applied] == ["ATL.light.bright"]
+    # 同族的 Token 外观字段仍然无消费方：stored，不是 unsupported。
+    for key in ("ATL.img", "ATL.scale", "ATL.light.shadows"):
+        assert ec.classify_path(key)[2] == ec.TIER_STORED, key
 
 
 @pytest.mark.parametrize(
@@ -855,7 +893,7 @@ def test_mirror_records_stored_paths_without_touching_derived_values() -> None:
                 _effect(
                     [
                         {"key": "system.attributes.movement.hover", "mode": ec.MODE_OVERRIDE, "value": True},
-                        {"key": "ATL.light.dim", "mode": ec.MODE_ADD, "value": 10},
+                        {"key": "system.attributes.exhaustion", "mode": ec.MODE_ADD, "value": 2},
                         {"key": "flags.midi-qol.x", "mode": ec.MODE_OVERRIDE, "value": 1},
                     ]
                 )
@@ -867,7 +905,7 @@ def test_mirror_records_stored_paths_without_touching_derived_values() -> None:
     assert view.ac_bonus == 0 and view.initiative_bonus == 0
     # hover 是标志位：布尔文本/数字都可能，只断言被镜像收下且不是空视图。
     assert view.value("attributes.movement.hover") in (True, 1, "true")
-    assert view.value("ATL.light.dim") == 10
+    assert view.value("system.attributes.exhaustion") == 2
 
 
 # --- 新接的消费方：速度 / 生命上限 / 武器属性 / 条件免疫 --------------------

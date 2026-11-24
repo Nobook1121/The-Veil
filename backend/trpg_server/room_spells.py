@@ -11,13 +11,17 @@ CoC7 插件没有 ``spells`` / ``effects`` 能力，因此这些路径对它完�
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+import logging
+from types import SimpleNamespace
+from typing import Any, Iterable, Mapping
 
 from trpg_server import room_rules
 from trpg_server.combat.registry import get_ruleset
 from trpg_server.combat.settings import resolve_settings
 from trpg_server.ruleset import builtin_registry
 from trpg_server.ruleset.effects import remove_effect, tick_holder
+
+logger = logging.getLogger(__name__)
 
 
 def _as_int(value: Any, fallback: int = 0) -> int:
@@ -164,6 +168,59 @@ def _sync_holder(member: dict[str, Any], holder: Mapping[str, Any], ruleset: Any
     state["pending_persist"] = True
 
 
+def _map_context(room_dir: Any, info: Mapping[str, Any]) -> Any:
+    """给插件侧 ``map_link`` 的最小上下文。
+
+    地图胶水只用两样东西：``room_dir`` 与 ``room_info()``（可调用或 dict）。
+    这里不伪造完整的业务上下文，免得插件误以为有会话/AI 信息可用。
+    """
+    return SimpleNamespace(room_dir=room_dir, room_info=lambda: dict(info or {}))
+
+
+def _sync_effect_lights(
+    ruleset: Any,
+    context: Any,
+    holders: Iterable[Mapping[str, Any] | None],
+) -> None:
+    """把效果声明的光源同步到地图棋子（插件可选能力，失败只记日志）。
+
+    效果挂载/移除之后调用：角色身上有 ``detail.light`` 的效果时棋子亮起来，
+    效果没了（到期、被驱散、专注打断）时同一通路把光源清掉。规则集没声明
+    ``spells.sync_effect_light``（例如 CoC7）或地图插件缺席时什么也不做——
+    地图问题绝不能炸掉法术结算。
+    """
+    sync = getattr(getattr(ruleset, "spells", None), "sync_effect_light", None)
+    if not callable(sync):
+        return
+    seen: set[int] = set()
+    for holder in holders:
+        if not isinstance(holder, Mapping) or id(holder) in seen:
+            continue
+        seen.add(id(holder))
+        try:
+            sync(holder, context=context)
+        except Exception:  # noqa: BLE001 - 地图光源同步失败不能影响法术/时间推进
+            logger.warning("room_spells_effect_light_sync_failed", exc_info=True)
+
+
+def _light_holder(member: Mapping[str, Any], state: Mapping[str, Any]) -> dict[str, Any]:
+    """时间推进之后给 ``_sync_effect_lights`` 用的最小 holder。
+
+    ``tick_holder`` 会**替换** ``state["effects"]`` 列表，所以光源必须在推进
+    之后按当前效果集合重算（推进前建好的 holder 拿着的是旧列表）。这里只带
+    光源同步需要的两样东西（``user_id`` / ``effects``），不重跑
+    ``prepare_combatant`` —— 推进分钟不该顺带重算天防与加值。
+    """
+    effects = state.get("effects")
+    return {
+        "name": _as_text(member.get("nickname"))
+        or _as_text(member.get("username"))
+        or "冒险者",
+        "user_id": member.get("user_id"),
+        "effects": effects if isinstance(effects, list) else [],
+    }
+
+
 def _holder_map(
     info: Mapping[str, Any], ruleset: Any, settings: Any
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
@@ -304,6 +361,13 @@ def cast(
             return result
         _sync_all(members, holders, ruleset)
         room_rules.save_room_info(room_dir, info)
+        # 落盘之后再同步地图光源：施法者（圣光类自施法）与每个目标都重算一次
+        # 「身上效果声明的光」，地图不可用时插件侧静默跳过。
+        _sync_effect_lights(
+            ruleset,
+            _map_context(room_dir, info),
+            [caster_holder, *target_holders],
+        )
         from trpg_server.workflows import areas as area_store
         from trpg_server.workflows import concentration
 
@@ -411,6 +475,7 @@ def advance_minutes(
     step = max(1, int(minutes))
     notes: list[str] = []
     changed = False
+    refreshed: list[dict[str, Any]] = []
     for member in info.get("members") or []:
         if not isinstance(member, dict):
             continue
@@ -430,8 +495,12 @@ def advance_minutes(
             changed = True
             state["pending_persist"] = True
             notes.extend(str(note) for note in member_notes if str(note or "").strip())
+            refreshed.append(_light_holder(member, state))
     if changed:
         room_rules.save_room_info(room_dir, info)
+        # 时间推进让效果到期之后，光源要在**同一次调用里**跟着熄：只重算这轮
+        # 真的变过的成员（没变的棋子写盘是纯噪音，地图服务侧也会按幂等跳过）。
+        _sync_effect_lights(ruleset, _map_context(room_dir, info), refreshed)
     return {"minutes": step, "notes": notes}
 
 
@@ -485,15 +554,23 @@ def concentration(
         else:
             holder.pop("concentration", None)
     # 兜底：插件没有返回时，直接按效果引用清理目标状态。
-    if isinstance(record, Mapping) and not notes:
+    # 「清理」与「哪些棋子需要重算光源」是两件事：即使插件给了 notes，效果引用
+    # 里的目标也都可能刚失去光源，所以受影响的 holder 一律收集。
+    affected: list[Mapping[str, Any] | None] = [holder]
+    if isinstance(record, Mapping):
         for ref in record.get("effects") or []:
             if not isinstance(ref, Mapping):
                 continue
             target = holders.get(_as_text(ref.get("target")))
-            if isinstance(target, dict):
+            affected.append(target)
+            if not notes and isinstance(target, dict):
                 remove_effect(target, effect_id=_as_text(ref.get("id")))
     _sync_all(members, holders, ruleset)
     room_rules.save_room_info(room_dir, info)
+    # 专注打断/失败会摘掉目标身上的效果：同一次落盘之后重算受影响棋子（专注者
+    # 自己 + 效果引用到的目标）的光源，把「让目标发光」的灯一起熄掉。地图不可
+    # 用或规则集没声明能力时插件侧静默跳过。
+    _sync_effect_lights(ruleset, _map_context(room_dir, info), affected)
     return {
         "member": holder.get("name"),
         "broken": not isinstance(holder.get("concentration"), Mapping),

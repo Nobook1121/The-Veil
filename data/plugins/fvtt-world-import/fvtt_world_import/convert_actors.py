@@ -1056,8 +1056,9 @@ def effect_key_tier(key: Any, mount: str = "actor") -> str:
     """这个 change 的 key 落在哪一档：``full`` / ``stored`` / ``unsupported``。
 
     口径来自 dnd5e 插件镜像 schema（只有一份，两边不许漂移）：
-    ``full`` = 有数值消费方，``stored`` = 记下但没有消费方（模块 flags / ATL /
+    ``full`` = 有消费方，``stored`` = 记下但没有消费方（模块 flags / Token 外观 /
     物品活动 / 分速…），``unsupported`` = 连镜像 schema 都没有的路径。
+    ``ATL.light.*`` 属于前者：它的消费方是地图棋子光源（见 :func:`_effect_light_of`）。
     引擎不可用时一律 ``stored``（宁可「已记录」也不丢数据）。
 
     ``mount`` 必须如实传：``system.properties`` / ``system.damage.base.*`` /
@@ -1106,6 +1107,114 @@ def _effect_changes_of(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+#: ATL（Tokenizer）光源前缀：只有 ``ATL.light.*`` 能变成地图上的光。
+EFFECT_LIGHT_PREFIX = "atl.light."
+
+#: 认的 ATL 光源字段（其余 ``ATL.*`` 外观字段与地图无关，只记不消费）。
+EFFECT_LIGHT_TEXT_KEYS = ("color", "animation.type")
+EFFECT_LIGHT_NUMERIC_KEYS = ("bright", "dim", "alpha", "angle", "rotation", "animation.speed")
+
+#: 半径上限（格）：5e 最远的魔法光源也就 120 ft（24 格），这里给 100 格只是挡
+#: 脏数据；真正的显示上限由 veil-map 的 ``MAX_VISION_CELLS`` 兜底。
+EFFECT_LIGHT_MAX_CELLS = 100
+
+#: ``#rrggbb``；``#rgb`` 之类短写不接受（veil-map 侧也只认六位，提前归一）。
+EFFECT_LIGHT_HEX_RE = re.compile(r"^#[0-9a-f]{6}$")
+
+
+def _light_number(value: Any) -> float | None:
+    """ATL 数值字段（``"10"`` / ``10`` / ``""``）；认不出返回 ``None``。"""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _effect_light_values(doc: Mapping[str, Any]) -> dict[str, Any]:
+    """``ATL.light.*`` 的 change → ``{字段: 值}``；没声明任何字段时是空 dict。
+
+    同一个字段有多条声明时取「最宽」的那个（数值取大、文本取第一条）：效果
+    的光源是并集语义，后一条声明不该把前一条的光缩小。
+    """
+    values: dict[str, Any] = {}
+    for raw in doc.get("changes") or []:
+        if not isinstance(raw, Mapping):
+            continue
+        key = str(raw.get("key") or "").strip().casefold()
+        if not key.startswith(EFFECT_LIGHT_PREFIX):
+            continue
+        field = key[len(EFFECT_LIGHT_PREFIX) :]
+        value = raw.get("value")
+        if field in EFFECT_LIGHT_NUMERIC_KEYS:
+            number = _light_number(value)
+            if number is None:
+                continue
+            current = values.get(field)
+            values[field] = number if current is None else max(float(current), number)
+            continue
+        if field in EFFECT_LIGHT_TEXT_KEYS:
+            text = str(value or "").strip()
+            if text:
+                values.setdefault(field, text)
+    return values
+
+
+def _effect_light_of(doc: Mapping[str, Any]) -> dict[str, Any] | None:
+    """AE 的 ``ATL.light.*`` → 棋子光源（veil-map ``token.light`` 的口径）。
+
+    只有「真能变成地图上的光」的字段才抽出来，其余 ATL 外观字段（img/scale/
+    tint/mirrorX…）与地图无关，留在 ``changes`` 里由 ``effect_changes`` 记录：
+
+    - ``bright`` / ``dim`` 本身就是格数，直接当 ``bright_cells`` / ``dim_cells``；
+      缺 ``dim`` 或 ``dim < bright`` 时取 ``dim = bright``（``_normalize_token_light``
+      也会这么夹，这里提前夹好让产物自解释）；
+    - ``alpha``（FVTT 的 0..1 亮度比）→ ``intensity``。**口径：原样透传，夹到
+      0..10**，不乘 10 —— 前端 ``lighting.js lightStrength()`` 先把 intensity
+      夹进 0..1 再开平方，乘 10 会让所有「半亮」的光饱和成满亮，抹掉作者本意；
+    - ``color`` 只认 ``#rrggbb``，非法直接丢弃（不回退成某个颜色，免得凭空造光色）；
+    - ``angle`` 夹 0..360、``rotation`` 取模 360；
+    - ``animation`` 只带 ``type`` / ``speed``（veil-map 侧本来就只存这两项）。
+
+    ``bright`` 与 ``dim`` 都没声明（或都是 0）时返回 ``None``：FVTT 里 ATL 光源
+    默认就是 0/0（不发光），只写了别的字段不代表它真的亮。调用方据此**不写**
+    ``light`` 键，而不是写一份 0 半径的假光源。
+    """
+    values = _effect_light_values(doc)
+    if not values:
+        return None
+    bright = max(0, min(EFFECT_LIGHT_MAX_CELLS, int(values.get("bright") or 0)))
+    dim = max(0, min(EFFECT_LIGHT_MAX_CELLS, int(values.get("dim") or 0)))
+    if bright <= 0 and dim <= 0:
+        return None
+    dim = max(dim, bright)
+    light: dict[str, Any] = {
+        "bright_cells": bright,
+        "dim_cells": dim,
+        "enabled": True,
+    }
+    color = str(values.get("color") or "").strip().casefold()
+    if EFFECT_LIGHT_HEX_RE.match(color):
+        light["color"] = color
+    alpha = values.get("alpha")
+    if alpha is not None:
+        light["intensity"] = round(max(0.0, min(10.0, float(alpha))), 3)
+    if "angle" in values:
+        light["angle"] = int(max(0.0, min(360.0, float(values["angle"]))))
+    if "rotation" in values:
+        light["rotation"] = int(float(values["rotation"])) % 360
+    kind = str(values.get("animation.type") or "").strip().casefold()[:24]
+    if kind and kind not in {"none", "null"}:
+        animation: dict[str, Any] = {"type": kind}
+        speed = values.get("animation.speed")
+        if speed is not None:
+            animation["speed"] = round(max(0.0, min(10.0, float(speed))), 3)
+        light["animation"] = animation
+    return light
 
 
 def _duration_number(value: Any) -> float | None:
@@ -1294,6 +1403,11 @@ def _effect_entry(
         raw = _mapping(doc.get("duration"))
         if raw:
             entry["duration_raw"] = raw
+    # 刀 3：AE 声明的 Token 光源（``ATL.light.*``）单独提成可消费数据，
+    # 由 dnd5e 插件在施法挂效果时写进 ``detail.light``、再同步到地图棋子。
+    light = _effect_light_of(doc)
+    if light is not None:
+        entry["light"] = light
     return entry
 
 

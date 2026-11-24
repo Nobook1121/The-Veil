@@ -32,8 +32,9 @@ tier         含义
              语言 / 物品活动覆盖 / midi-qol 优势与暴击阈值** / 速度 /
              武器属性…），由 schema 节点的 ``note`` 标注消费方。
 ``stored``   镜像里记下了（名字 / 来源 / 路径 / 值都在），**当前没有数值
-             消费方**：模块 ``flags.*`` 的非 midi-qol 子集、``ATL.*``
-             前端字段、``activities[...]`` 未识别的子路径、骰式（``1d4``）
+             消费方**：模块 ``flags.*`` 的非 midi-qol 子集、``ATL.*`` 的
+             Token 外观字段（``ATL.light.*`` 例外：它是棋子光源，有消费方）、
+             ``activities[...]`` 未识别的子路径、骰式（``1d4``）
              加值、custom 模式、``movement.all`` 别名与 ``units`` 单位…
 ``unsupported`` 连镜像 schema 都没有的路径（外来命名空间）。
 ===========  ============================================================
@@ -636,6 +637,44 @@ def _flags_node() -> Node:
     )
 
 
+def _atl_node() -> Node:
+    """``ATL.*``（Tokenizer 外观）：只有 ``light.*`` 有消费方——棋子光源。
+
+    ``ATL.light.bright/dim/color/alpha/angle/rotation/animation.*`` 会被导入器
+    单独抽成 ``entry["light"]``，施法挂效果时落进 ``effect.detail.light``，再由
+    ``dnd5e_plugin.map_link.sync_effect_light`` 写到该角色绑定的地图棋子上——
+    于是「让目标发光」的法术在地图光照引擎里真的亮起来，效果移除后灯就灭。
+    其余 ATL 字段（img / scale / tint / mirrorX / 原型外观…）我们不做 Token
+    外观渲染，仍然只是「已记录·暂无消费方」。
+    """
+    note = "导入为 effect.detail.light，挂载时同步到棋子光源"
+    return _obj(
+        {
+            "light": _obj(
+                {
+                    "bright": _num(TIER_FULL, f"{note}（明亮半径，格）"),
+                    "dim": _num(TIER_FULL, f"{note}（昏暗半径，格；小于明亮时取明亮）"),
+                    "color": _txt(TIER_FULL, f"{note}（#rrggbb，非法丢弃）"),
+                    "alpha": _num(TIER_FULL, f"{note}（0..1 亮度比 → intensity，不放大）"),
+                    "angle": _num(TIER_FULL, f"{note}（锥光角度，夹 0..360）"),
+                    "rotation": _num(TIER_FULL, f"{note}（锥光朝向，取模 360）"),
+                    "animation": _obj(
+                        {
+                            "type": _txt(TIER_FULL, f"{note}（光照动画类型）"),
+                            "speed": _num(TIER_FULL, f"{note}（光照动画速度）"),
+                            "*": _any(TIER_STORED, "ATL 光照动画的其它参数：只记录"),
+                        }
+                    ),
+                    "*": _any(TIER_STORED, "ATL.light 的其它字段（shadows/…）：只记录"),
+                },
+                note="Tokenizer 光照（ATL.light）：棋子自带光源，见 dnd5e_plugin.map_link",
+            ),
+            "*": _any(TIER_STORED, "Token 外观（img/scale/tint/mirrorX…）：本引擎不渲染 Token"),
+        },
+        note="Token 外观（Tokenizer/ATL）：除 ATL.light（棋子光源）外都不消费",
+    )
+
+
 def _path_tree(entries: Iterable[tuple[list[str], Node]]) -> dict[str, Any]:
     """``[(["flags","midi-qol",…], node), …]`` → 嵌套 dict（叶子是 :class:`Node`）。"""
     tree: dict[str, Any] = {}
@@ -892,7 +931,7 @@ MIRROR_SCHEMA: Node = Node(
         "sort": _num(TIER_STORED),
         "delta": _any(TIER_STORED, "增量数据（delta）：不展开"),
         "flags": _flags_node(),
-        "ATL": _any(TIER_STORED, "Token 外观（Tokenizer/ATL）：本引擎不渲染 Token"),
+        "ATL": _atl_node(),
         "prototypeToken": _any(TIER_STORED, "原型 Token 数据：房间用地图棋子，不读"),
         "ownership": _any(TIER_STORED, "权限表：房间权限走核心 ACL"),
         "items": _any(TIER_STORED, "物品数组：整条记录保留"),

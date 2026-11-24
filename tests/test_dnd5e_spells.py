@@ -454,43 +454,39 @@ def test_concentration_break_removes_linked_effect(plugins):
 # ---------------------------------------------------------------------------
 
 
-def _imported_spell_document(name: str, *, ability: str = "wis", value: str = "holdPersonEndSave") -> dict:
+def _imported_spell_document(
+    name: str,
+    *,
+    ability: str = "wis",
+    value: str = "holdPersonEndSave",
+    light: dict | None = None,
+) -> dict:
     """一个 FVTT 世界包导入的法术条目文档（形态与 ``convert_actors`` 产物一致）。
 
     非 transfer 的 AE + midi-qol 的 ``ActivityOverTime``：这正是 sixian 包里
-    Ray of Enfeeblement / Blindness 那三条的样子。
+    Ray of Enfeeblement / Blindness 那三条的样子。``light`` 是导入器从
+    ``ATL.light.*`` 抽出来的棋子光源（刀 3），只有声明了才写进条目。
     """
+    effect = {
+        "id": "EFFECT0001",
+        "name": name,
+        "transfer": False,
+        "disabled": False,
+        "changes": [
+            {"key": "flags.midi-qol.ActivityOverTime", "mode": 5, "value": value}
+        ],
+        "duration": {"unit": "round", "remaining": 10, "timing": "round_end"},
+        "duration_raw": {"seconds": 60, "rounds": 10},
+    }
+    if light is not None:
+        effect["light"] = dict(light)
     return {
         "id": "FVTTITEM0001",
         "name": name,
         "type": "spell",
-        "effects": [
-            {
-                "id": "EFFECT0001",
-                "name": name,
-                "transfer": False,
-                "disabled": False,
-                "changes": [
-                    {"key": "flags.midi-qol.ActivityOverTime", "mode": 5, "value": value}
-                ],
-                "duration": {"unit": "round", "remaining": 10, "timing": "round_end"},
-                "duration_raw": {"seconds": 60, "rounds": 10},
-            }
-        ],
+        "effects": [dict(effect)],
         # 导入器只把非 transfer / 未禁用的 AE 收集到 active_effects。
-        "active_effects": [
-            {
-                "id": "EFFECT0001",
-                "name": name,
-                "transfer": False,
-                "disabled": False,
-                "changes": [
-                    {"key": "flags.midi-qol.ActivityOverTime", "mode": 5, "value": value}
-                ],
-                "duration": {"unit": "round", "remaining": 10, "timing": "round_end"},
-                "duration_raw": {"seconds": 60, "rounds": 10},
-            }
-        ],
+        "active_effects": [dict(effect)],
         "repeat_save": {"ability": ability, "timing": "turn_end"},
     }
 
@@ -548,6 +544,55 @@ def test_imported_ae_is_mounted_as_timing_only_effect(plugins):
     assert effect["detail"]["changes"][0]["key"] == "flags.midi-qol.ActivityOverTime"
     assert effect["modifiers"] == []
     assert result["effects"] and any(item.get("kind") == "fvtt_effect" for item in result["effects"])
+
+
+def test_imported_ae_light_lands_in_detail_light(plugins):
+    """刀 3：AE 的光源声明随实例落进 ``detail.light``（地图棋子读这里）。
+
+    导入器从 ``ATL.light.*`` 抽出 ``entry["light"]``；施法挂效果时它进
+    ``effect.detail.light``，``map_link.sync_effect_light`` 再把并集写到目标
+    的地图棋子上。没声明光源的效果不该平白多出一个 ``light`` 键。
+    """
+    light = {"bright_cells": 10, "dim_cells": 20, "color": "#ffcc00", "enabled": True}
+    card = _card_with_imported_spell("Hold Person", ability="wis", light=light)
+    caster = _caster_from_card(card)
+    spells = _plugin().spells
+    target = _goblin()
+    combat = {"combatants": {target["name"]: target}, "round": 1}
+    result = spells.cast(
+        caster,
+        card,
+        spell="hold-person",
+        targets=[target],
+        slot_level=2,
+        rng=lambda sides: 1,
+        combat=combat,
+    )
+    assert "error" not in result, result
+    mounted = [effect for effect in target["effects"] if effect.get("kind") == "fvtt_effect"]
+    assert len(mounted) == 1
+    assert mounted[0]["detail"]["light"] == light
+    # 光源是实例自己的副本：别让两个目标共享同一个 dict。
+    assert mounted[0]["detail"]["light"] is not light
+    # 其余口径不变：仍然是「只计时」（光源不是数值修正）。
+    assert mounted[0]["detail"]["timing_only"] is True
+
+    # 没有声明光源的 AE：不写 ``light`` 键（而不是写一份空光源）。
+    plain = _card_with_imported_spell("Hold Person", ability="wis")
+    plain_caster = _caster_from_card(plain)
+    other = _goblin()
+    plain_combat = {"combatants": {other["name"]: other}, "round": 1}
+    spells.cast(
+        plain_caster,
+        plain,
+        spell="hold-person",
+        targets=[other],
+        slot_level=2,
+        rng=lambda sides: 1,
+        combat=plain_combat,
+    )
+    plain_mounted = [effect for effect in other["effects"] if effect.get("kind") == "fvtt_effect"]
+    assert plain_mounted and "light" not in plain_mounted[0]["detail"]
 
 
 def test_imported_ae_without_duration_on_instant_spell_is_skipped(plugins):

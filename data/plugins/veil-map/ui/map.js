@@ -1347,6 +1347,14 @@
             return button;
         }
 
+        /** 只读菜单项：说明性文字，不可点（例如法术给的光源）。 */
+        function menuNote(text) {
+            var note = document.createElement("div");
+            note.className = "vmap-menu-note";
+            note.textContent = text;
+            return note;
+        }
+
         function showMenu(token, clientX, clientY) {
             menu.replaceChildren();
             menu.appendChild(menuButton("取消选中", false, function () {
@@ -1355,7 +1363,12 @@
             }));
             if (canMove(token)) {
                 var tokenLight = token.light;
-                if (tokenLight) {
+                // 效果给的光源（法术/特性）只读：它跟着效果走，玩家不能手动熄灭
+                // 或移除，否则效果还在、地图上却不亮了。效果移除后服务端会自己
+                // 清掉它（dnd5e map_link → veil-map set_token_light_for_user）。
+                if (tokenLight && tokenLight.source === "effect") {
+                    menu.appendChild(menuNote("法术光源（由效果提供）"));
+                } else if (tokenLight) {
                     var nextEnabled = tokenLight.enabled === false;
                     menu.appendChild(menuButton(nextEnabled ? "点亮自带光源" : "熄灭火把", false, function () {
                         updateTokenLight(token, tokenLightCopy(tokenLight, nextEnabled));

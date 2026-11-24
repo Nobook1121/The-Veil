@@ -823,15 +823,16 @@ def audit(pkg: WorldPackage, *, limits: DbLimits | None = None) -> dict[str, Any
         if not actor_index.documents:
             warnings.append("包里没有任何角色。")
         if item_effects_imported:
-            # 三档如实计数：真正进数值的 / 已记录但没有消费方的 / 连镜像模型
-            # 都没有的。中间那档是常态（模块 flags、ATL、物品活动、分速…），
+            # 三档如实计数：真正有消费方的 / 已记录但没有消费方的 / 连镜像模型
+            # 都没有的。中间那档是常态（模块 flags、Token 外观、物品活动、分速…），
             # 不该长得像错误，所以进 notes 不进 warnings。
+            # 注意 ``ATL.light.*`` 不在中间那档：它是棋子光源，有消费方。
             notes.append(
                 f"已导入 {item_effects_imported} 条条目级效果（transfer buff），"
                 f"共 {sum(item_effect_tiers.values())} 条改动（change）："
                 f"{item_effect_tiers.get('full', 0)} 条接入数值（AC/先攻/豁免/攻击/抗性/速度…）、"
                 f"{item_effect_tiers.get('stored', 0)} 条已记录但当前没有消费方"
-                "（模块 flags / ATL / 物品活动 / 分速等，卡面效果页签可查）、"
+                "（模块 flags / Token 外观 / 物品活动 / 分速等，卡面效果页签可查）、"
                 f"{item_effect_tiers.get('unsupported', 0)} 条在镜像模型之外（原文保留）。"
             )
         elif item_effects:
@@ -893,7 +894,7 @@ def audit(pkg: WorldPackage, *, limits: DbLimits | None = None) -> dict[str, Any
         "vehicles": actor_counts["vehicle"],
         "actor_items": actor_items,
         # 条目级效果计数：发现 / 挂上 / change 三档分级（heroes 实测：发现 41
-        # 条、挂上 41 条、57 条 change 里 29 条接入数值、28 条已记录但没有消费
+        # 条、挂上 41 条、57 条 change 里 52 条有消费方、5 条已记录但没有消费
         # 方——如实行为，不是导入失败）。``unsupported`` 键为兼容保留，语义
         # 收紧成「连镜像模型都没有的路径」。
         "actor_item_effects": item_effects,

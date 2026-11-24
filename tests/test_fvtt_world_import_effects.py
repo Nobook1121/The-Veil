@@ -7,14 +7,15 @@
 
 - heroes 包 41 条条目级效果全部收进 ``ActorIndex.item_effects``（三层复合键
   ``<actorId>.<itemId>.<effectId>``，``_id`` 写回，与 items 同款做法）；
-- 41 条全部挂到对应物品/角色卡，汇总计数如实（57 条 change：31 条接入数值 /
-  26 条已记录但没有消费方 / 0 条在镜像模型之外）；
+- 41 条全部挂到对应物品/角色卡，汇总计数如实（57 条 change：52 条接入数值 /
+  5 条已记录但没有消费方 / 0 条在镜像模型之外）；
 - flags/ATL/activities 这类模块/前端字段**不再丢弃**：引擎镜像模型照样
-  记下，只是分级为 stored（「已记录·暂无消费方」）；真正的外来命名空间才
+  记下，没有消费方的分级为 stored（「已记录·暂无消费方」）；``ATL.light.*``
+  例外——它是棋子光源，有消费方（刀 3），分级 full；真正的外来命名空间才
   算 unsupported，并且**导入器的分级口径 = 引擎镜像 schema 的口径**
   （两边不许漂移）；
 - 「战斗风格：防御」这类真能生效的 transfer buff 真的改派生值（AC 12 → 13）；
-- sixian 包 14 条同样全挂载（16 条 change：3 条接入数值 / 13 条已记录）；
+- sixian 包 14 条同样全挂载（16 条 change：15 条接入数值 / 1 条已记录）；
 - kiwee 深库补强只在**同名**物品上生效（防护戒指 → AC+1/豁免+1），
   模糊命中的魔法物品不会把加值算到凡品身上。
 
@@ -49,11 +50,15 @@ SIXIAN_ZIP = REPO_ROOT / "docs" / "样本" / "sixianyuchanmian-1.0.1.zip"
 #: 刀 1 起 ``flags.midi-qol.ActivityOverTime``（heroes 2 条 / sixian 3 条）从
 #: stored 升 full：它有了消费方——导入器把它转成 ``repeat_save``，施法时落成
 #: ``detail.save_ends``（回合末重复豁免）。
+#:
+#: 刀 3 起 ``ATL.light.*``（heroes 4 条）同样从 stored 升 full：它的消费方是
+#: 地图棋子光源（``effect.detail.light`` → ``dnd5e_plugin.map_link`` →
+#: ``veil-map.set_token_light_for_user``）。于是 heroes 的账目从 48/9 变 52/5。
 HEROES_EFFECTS = {
     "documents": 41,
     "changes": 57,
-    "full": 48,
-    "stored": 9,
+    "full": 52,
+    "stored": 5,
     "unsupported": 0,
     "transfer": 8,
 }
@@ -195,15 +200,18 @@ def test_heroes_three_tier_counts_are_honest(heroes) -> None:
 
 
 def test_heroes_stored_effects_are_kept_not_dropped(heroes) -> None:
-    """flags / ATL / activities / 分速 … 这些没有消费方的路径照样在卡面上。"""
+    """flags / ATL / activities / 分速 … 这些路径照样在卡面上。"""
     from dnd5e_plugin.effect_changes import TIER_STORED, effective_sheet
 
     sheet = _character(heroes.converted, "半身人诗人")["card"]["sheet"]
     view = effective_sheet(sheet)
     stored_keys = {record["key"] for record in view.stored}
-    # 半身人幸运已接进战斗（full）；没有消费方的是灵巧/ATL/可选加值。
+    # 半身人幸运已接进战斗（full）；没有消费方的是灵巧/可选加值。
     assert "flags.dnd5e.halflingNimbleness" in stored_keys
-    assert "ATL.light.bright" in stored_keys
+    # ATL.light.bright **有**消费方（棋子光源，刀 3）：它落在 stored 只因为承载
+    # 它的 Faerie Fire 效果没激活——理由必须是 inactive，而不是「没有消费方」。
+    light_records = [record for record in view.stored if record["key"] == "ATL.light.bright"]
+    assert light_records and all(record["reason"] == "inactive" for record in light_records)
     assert all(record["tier"] == TIER_STORED for record in view.stored)
     # 值真的写进了镜像（「已记录」有内容），只是没有数值消费方。
     assert view.value("flags.dnd5e.halflingNimbleness") is not None
@@ -222,8 +230,10 @@ def test_activity_over_time_is_full_tier_not_stored(heroes) -> None:
     assert ca.effect_key_tier("flags.midi-qol.ActivityOverTime") == TIER_FULL
     # dnd5e 自家命名空间下的同名标志（同一个语义，只差 ``flags.`` 后的段）。
     assert ca.effect_key_tier("flags.dnd5e.ActivityOverTime") == TIER_FULL
-    # ATL 仍然是 stored（刀 3 才接）。
-    assert ca.effect_key_tier("ATL.light.bright") == TIER_STORED
+    # ATL.light 从刀 3 起也是 full：消费方是棋子光源（effect.detail.light）。
+    assert ca.effect_key_tier("ATL.light.bright") == TIER_FULL
+    # 其余 ATL 外观字段（img/scale/tint…）没有消费方，仍是 stored。
+    assert ca.effect_key_tier("ATL.scale") == TIER_STORED
 
     sheet = _character(heroes.converted, "半身人诗人")["card"]["sheet"]
     view = effective_sheet(sheet)
@@ -250,6 +260,89 @@ def test_heroes_effect_warnings_only_for_alien_paths(heroes) -> None:
     converted = heroes.converted
     assert not [text for text in converted["warnings"] if "效果" in text]
     assert converted["degradations"].get("effects.unsupported", 0) == 0
+
+
+# -- 刀 3：AE 的 ATL.light.* → 棋子光源（entry["light"]）---------------------
+
+
+def _light_entry(changes: list[dict], *, name: str = "Faerie Fire") -> dict:
+    """把一个带 ``changes`` 的 AE 过一遍导入器（只关心光源的转写）。"""
+    doc = {
+        "_id": "ACTOR.ITEM.EFFECT",
+        "name": name,
+        "transfer": False,
+        "disabled": False,
+        "duration": {"seconds": 60},
+        "changes": changes,
+    }
+    return ca._effect_entry(doc, item_id="ACTOR.ITEM", source="spell", equipped=True)
+
+
+def _atl(*pairs: tuple[str, object]) -> list[dict]:
+    """``("bright", 10)`` → ``[{"key": "ATL.light.bright", "mode": 5, "value": 10}]``。"""
+    return [
+        {"key": f"ATL.light.{field}", "mode": 5, "value": value} for field, value in pairs
+    ]
+
+
+def test_effect_entry_turns_atl_light_into_token_light() -> None:
+    """``ATL.light.*`` → 棋子光源口径（半径取格、dim 不小于 bright）。"""
+    entry = _light_entry(_atl(("bright", 10), ("dim", 20), ("color", "#FFCC00")))
+    assert entry["light"] == {
+        "bright_cells": 10,
+        "dim_cells": 20,
+        "enabled": True,
+        "color": "#ffcc00",
+    }
+    # 数值字符串也一样（FVTT 里不少作者字段是字符串）。
+    loose = _light_entry(_atl(("bright", "5"), ("dim", "12")))
+    assert (loose["light"]["bright_cells"], loose["light"]["dim_cells"]) == (5, 12)
+
+
+def test_effect_entry_clamps_dim_up_to_bright() -> None:
+    """``dim < bright`` 时把 dim 夹到 bright（提前夹，产物自解释）。"""
+    entry = _light_entry(_atl(("bright", 15), ("dim", 4)))
+    assert entry["light"]["bright_cells"] == 15
+    assert entry["light"]["dim_cells"] == 15
+    # 只声明 bright 时 dim 跟着 bright，而不是留个 0 或者凭空加 8 格。
+    only_bright = _light_entry(_atl(("bright", 6)))
+    assert only_bright["light"]["dim_cells"] == 6
+
+
+def test_effect_entry_drops_illegal_color() -> None:
+    """非法颜色直接丢弃（不回退成某个颜色，免得凭空造光色）。"""
+    for bad in ("#abc", "red", "#12345g", ""):
+        entry = _light_entry(_atl(("bright", 10), ("color", bad)))
+        assert "color" not in entry["light"], bad
+    assert _light_entry(_atl(("bright", 10), ("color", "#00ff00")))["light"]["color"] == "#00ff00"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        # 只有别的字段（没有半径）：FVTT 里 ATL 光源默认 0/0，不亮。
+        _atl(("color", "#ffcc00"), ("alpha", 0.5), ("angle", 90)),
+        # 半径显式都是 0：同样不是光源。
+        _atl(("bright", 0), ("dim", 0)),
+        # 一条 ATL.light 都没有。
+        [{"key": "ATL.img", "mode": 5, "value": "token.png"}],
+    ],
+)
+def test_effect_entry_writes_no_light_without_a_radius(changes) -> None:
+    """没有半径就不写 ``light`` 键（不写一份 0 半径的假光源）。"""
+    assert "light" not in _light_entry(changes)
+
+
+def test_effect_entry_maps_alpha_to_intensity_without_scaling() -> None:
+    """``alpha``（0..1 亮度比）→ ``intensity``：原样透传，只夹 0..10。
+
+    乘 10 会让「半亮」的光在 lightStrength() 里饱和成满亮，抹掉作者本意。
+    """
+    assert _light_entry(_atl(("bright", 10), ("alpha", 0.5)))["light"]["intensity"] == 0.5
+    assert _light_entry(_atl(("bright", 10), ("alpha", 1)))["light"]["intensity"] == 1
+    # 脏数据夹住：负值 → 0，超大值 → 10（veil-map 的上限）。
+    assert _light_entry(_atl(("bright", 10), ("alpha", -3)))["light"]["intensity"] == 0
+    assert _light_entry(_atl(("bright", 10), ("alpha", 40)))["light"]["intensity"] == 10
 
 
 # -- 刀 1：AE 的 duration 归一 + 回合末重复豁免 -----------------------------
