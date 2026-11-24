@@ -168,6 +168,101 @@ def test_hold_person_persists_on_failed_save(plugins):
     assert any("持续" in note for note in notes)
 
 
+def _fvtt_effect(duration: dict, *, save_ends: dict | None = None) -> dict:
+    """导入的 AE 挂到战斗者上的形态（``detail.timing_only``：只计时不派生）。"""
+    detail: dict = {
+        "label": "Ray of Enfeeblement",
+        "timing_only": True,
+        "changes": [
+            {"key": "flags.midi-qol.ActivityOverTime", "mode": 5, "value": "rayOfEnfeeblementEndSave"}
+        ],
+        "repeat_save": {"ability": "con", "timing": "turn_end"},
+    }
+    if save_ends is not None:
+        detail["save_ends"] = dict(save_ends)
+    return {
+        "id": "fvtt:ray-of-enfeeblement:00000001",
+        "kind": "fvtt_effect",
+        "scope": "character",
+        "source": "Mira:ray-of-enfeeblement",
+        "duration": dict(duration),
+        "persistence": "removable",
+        "modifiers": [],
+        "detail": detail,
+    }
+
+
+def test_fvtt_effect_removed_when_end_save_succeeds(plugins):
+    """回合末豁免成功 → 移除（说人话的 notes 照旧）。"""
+    goblin = _goblin()
+    add_effect(
+        goblin,
+        _fvtt_effect(
+            {"unit": "round", "remaining": 10, "timing": "round_end"},
+            save_ends={"ability": "con", "dc": 13, "timing": "turn_end"},
+        ),
+    )
+    notes, expired = tick_holder(
+        goblin, phase="turn", timing="turn_end", plugin=_plugin(), rng=lambda sides: 20
+    )
+    assert expired and expired[0]["kind"] == "fvtt_effect"
+    assert any("结束" in note for note in notes)
+    assert goblin["effects"] == []
+
+
+def test_fvtt_effect_keeps_running_when_end_save_fails(plugins):
+    """回合末豁免失败 → 保留，且按回合递减 ``remaining``。"""
+    goblin = _goblin()
+    add_effect(
+        goblin,
+        _fvtt_effect(
+            {"unit": "turn", "remaining": 3, "timing": "turn_end"},
+            save_ends={"ability": "con", "dc": 13, "timing": "turn_end"},
+        ),
+    )
+    notes, expired = tick_holder(
+        goblin, phase="turn", timing="turn_end", plugin=_plugin(), rng=lambda sides: 1
+    )
+    assert expired == []
+    assert goblin["effects"]
+    assert goblin["effects"][0]["duration"]["remaining"] == 2
+    assert any("持续" in note for note in notes)
+
+
+def test_timing_only_effect_expires_without_save_ends(plugins):
+    """没有 ``save_ends`` 的 ``timing_only`` 效果照样按 duration 到期移除。
+
+    插件 tick 提前 ``return {}`` 不应该把效果「钉死」：到期判定在核心
+    ``tick_effects`` 里，与插件有没有话说无关。
+    """
+    goblin = _goblin()
+    add_effect(goblin, _fvtt_effect({"unit": "turn", "remaining": 1, "timing": "turn_end"}))
+    notes, expired = tick_holder(
+        goblin, phase="turn", timing="turn_end", plugin=_plugin(), rng=lambda sides: 1
+    )
+    assert expired and expired[0]["kind"] == "fvtt_effect"
+    assert any("Ray of Enfeeblement" in note for note in notes)
+    assert goblin["effects"] == []
+
+
+def test_fvtt_effect_does_not_tick_on_wrong_phase(plugins):
+    """时长时点对不上（回合末声明的效果在轮末）就不推进。"""
+    goblin = _goblin()
+    add_effect(
+        goblin,
+        _fvtt_effect(
+            {"unit": "round", "remaining": 10, "timing": "round_end"},
+            save_ends={"ability": "con", "dc": 13, "timing": "turn_end"},
+        ),
+    )
+    _notes, expired = tick_holder(
+        goblin, phase="round", timing="round_end", plugin=_plugin(), rng=lambda sides: 1
+    )
+    # 轮末只推进 duration（10 → 9），回合末的豁免不在这个时点掷。
+    assert expired == []
+    assert goblin["effects"][0]["duration"]["remaining"] == 9
+
+
 def test_scheduler_end_turn_ticks_effects(plugins):
     plugin = _plugin()
     settings = resolve_settings({"id": "room", "ruleset_id": "dnd5e", "house_rules": {}})

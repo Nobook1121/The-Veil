@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import html as _html
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -346,6 +347,15 @@ ITEM_SYSTEM_KEEP = (
 # 的分级」，两边不许漂移。
 _ENGINE_MODULE: Any = None
 _ENGINE_LOOKED_UP = False
+
+
+#: 「回合末重复豁免」标志的路径尾巴（值形态是 ``<语义 id>EndSave``）。
+#: 按尾巴匹配而不是写死全路径：midi-qol 写在 ``flags.midi-qol.ActivityOverTime``，
+#: dnd5e 自家写在 ``flags.dnd5e.…`` 下，两种只差命名空间。
+ACTIVITY_OVER_TIME_SUFFIX = "activityovertime"
+
+#: 重复豁免标志值的固定后缀（大小写不敏感）。
+END_SAVE_SUFFIX = "endsave"
 
 
 def _effect_engine() -> Any:
@@ -1098,6 +1108,167 @@ def _effect_changes_of(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+def _duration_number(value: Any) -> float | None:
+    """duration 字段里的数字（可能是 ``"10"``、``""``、``null``）。"""
+    if isinstance(value, bool):
+        return None
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _effect_duration_of(doc: Mapping[str, Any]) -> dict[str, Any] | None:
+    """AE 的 ``duration`` 文档 → 核心持续时间口径 ``{unit, remaining, timing}``。
+
+    FVTT 侧有两种形态，都要归一：v11 的扁平 ``{seconds, rounds, turns}`` 与
+    dnd5e 3.x/4.x 的 ``{value, units}``。核心效果引擎（
+    ``ruleset.resources.tick_effects``）只认 ``unit`` 与 ``remaining`` 加
+    ``timing``，映射表与 ``dnd5e_plugin.spell_schema.effect_duration`` 语义
+    一致，但这里**自带一份、不跨插件 import**——本插件必须能独立启用。
+
+    - ``seconds``：6 秒 = 1 轮，向上取整（不足 1 轮按 1 轮算）；
+    - ``rounds`` / ``round``：轮末推进；
+    - ``turns`` / ``turn``：回合开始推进；
+    - ``minute`` / ``hour`` / ``day``：按分钟显式推进（非战斗 ``time_advance``）；
+    - ``concentration`` 或 permanent / instant / special / 空单位：不推进。
+
+    两种形态都缺时返回 ``None``（调用方不写 ``duration`` 键）。原值由调用方
+    另存 ``entry["duration_raw"]``，换算错了还能追回原文。
+    """
+    duration = _mapping(doc.get("duration"))
+    if not duration:
+        return None
+    # 专注时长由专注记录管（施法者的 concentration），效果本身不按时间推进。
+    if duration.get("concentration"):
+        return {"unit": "permanent"}
+    seconds = _duration_number(duration.get("seconds"))
+    if seconds is not None:
+        return {
+            "unit": "round",
+            "remaining": max(1, math.ceil(seconds / 6.0)),
+            "timing": "round_end",
+        }
+    rounds = _duration_number(duration.get("rounds"))
+    if rounds is not None:
+        return {"unit": "round", "remaining": max(1, int(rounds)), "timing": "round_end"}
+    turns = _duration_number(duration.get("turns"))
+    if turns is not None:
+        return {"unit": "turn", "remaining": max(1, int(turns)), "timing": "turn_start"}
+    if "units" not in duration and "value" not in duration:
+        return None
+    units = str(duration.get("units") or "").strip().casefold()
+    value = _duration_number(duration.get("value"))
+    amount = max(1, int(value)) if value is not None else 1
+    if units in {"round", "rounds"}:
+        return {"unit": "round", "remaining": amount, "timing": "round_end"}
+    if units in {"turn", "turns"}:
+        return {"unit": "turn", "remaining": amount, "timing": "turn_start"}
+    if units in {"minute", "minutes"}:
+        return {"unit": "minute", "remaining": amount, "timing": "time_advance"}
+    if units in {"hour", "hours"}:
+        return {"unit": "minute", "remaining": amount * 60, "timing": "time_advance"}
+    if units in {"day", "days"}:
+        return {"unit": "minute", "remaining": amount * 1440, "timing": "time_advance"}
+    # permanent / instant / special / ``inst`` / 空单位：不按时间推进。
+    return {"unit": "permanent"}
+
+
+def _activity_over_time_value(effects: Iterable[Mapping[str, Any]]) -> str | None:
+    """条目级 AE 里有没有「回合末重复豁免」标志：没有返回 ``None``。
+
+    midi-qol 把「这个效果每回合末再豁免一次」写成一条 change
+    （``flags.midi-qol.ActivityOverTime = "<语义 id>EndSave"``），dnd5e 自己也
+    有同名标志、只是命名空间不同。值本身不是数值，而是那条「重复豁免活动」
+    的标识（固定以 ``EndSave`` 收尾），所以取回来只当线索用。
+    """
+    for entry in effects or []:
+        if not isinstance(entry, Mapping):
+            continue
+        for change in entry.get("changes") or []:
+            if not isinstance(change, Mapping):
+                continue
+            key = str(change.get("key") or "").strip().casefold()
+            if not key.endswith(ACTIVITY_OVER_TIME_SUFFIX):
+                continue
+            value = str(change.get("value") or "").strip()
+            if not value.casefold().endswith(END_SAVE_SUFFIX):
+                continue
+            return value
+    return None
+
+
+def _activity_matches(activity: Any, hint: str) -> bool:
+    """活动是不是标志值指的那一条（``rayOfEnfeeblementEndSave`` → 去后缀比对）。"""
+    text = str(hint or "").strip().casefold()
+    if not text or not isinstance(activity, Mapping):
+        return False
+    candidates = {text}
+    if text.endswith(END_SAVE_SUFFIX):
+        candidates.add(text[: -len(END_SAVE_SUFFIX)])
+    for key in ("_id", "id", "name", "identifier"):
+        name = str(activity.get(key) or "").strip().casefold()
+        if name and name in candidates:
+            return True
+    return False
+
+
+def _activity_save_ability(item: Mapping[str, Any], hint: str = "") -> str:
+    """从物品的 ``activities[*].save.ability`` 取重复豁免属性（取不到返回空串）。
+
+    dnd5e 4.x 的 ability 是列表（``["con"]``），旧包是字符串，两种都认；
+    认不出来交给调用方回落 ``con``（midi 这条 flag 的惯例是体质豁免）。
+    """
+    activities = _mapping(_mapping(item.get("system")).get("activities"))
+    if not activities:
+        activities = _mapping(item.get("activities"))
+    rows = [row for row in activities.values() if isinstance(row, Mapping)]
+    # 标志值能对上某条活动就优先它；对不上按源顺序找第一个声明了 save 的。
+    ordered = sorted(rows, key=lambda row: 0 if _activity_matches(row, hint) else 1)
+    for row in ordered:
+        ability = _mapping(row.get("save")).get("ability")
+        if isinstance(ability, (list, tuple)):
+            ability = ability[0] if ability else ""
+        text = str(ability or "").strip().casefold()
+        if text in ABILITY_KEYS:
+            return text
+    return ""
+
+
+def _repeat_save_of(
+    item: Mapping[str, Any],
+    effects: Iterable[Mapping[str, Any]],
+) -> dict[str, Any] | None:
+    """「回合末重复豁免」→ ``{ability, timing}``；没有标志返回 ``None``。
+
+    DC 不写死：重复豁免在施法时按施法者 DC 结算，这里只记属性与时点。
+    读不到活动上的 save 属性也照样写（这条 flag 本身就表示回合末豁免）。
+    """
+    value = _activity_over_time_value(effects)
+    if value is None:
+        return None
+    return {"ability": _activity_save_ability(item, value) or "con", "timing": "turn_end"}
+
+
+def _active_effect_entries(effects: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """条目级 AE → 可计时实例：只留 ``transfer:false && disabled:false`` 的。
+
+    ``transfer`` 的 AE 是「背着就生效」的常驻修正（``effect_changes`` 负责
+    把它算进派生值），非 transfer 的只能由法术/特性手动施加——它们才是要
+    挂到目标身上按回合推进的那一批（命中/豁免失败时才挂）。
+    ``entry["effects"]`` 原样保留（卡面展示与三档统计走它），这份只是运行时
+    视图。
+    """
+    rows: list[dict[str, Any]] = []
+    for entry in effects or []:
+        if not isinstance(entry, Mapping):
+            continue
+        if entry.get("transfer") or entry.get("disabled"):
+            continue
+        rows.append(dict(entry))
+    return rows
+
+
 def _effect_entry(
     doc: Mapping[str, Any],
     *,
@@ -1117,14 +1288,12 @@ def _effect_entry(
         # 路径是否可消费按 item 作用域判断；真正的激活还要看宿主行类型。
         "_mount": "item",
     }
-    duration = _mapping(doc.get("duration"))
-    kept = {
-        key: _as_int(duration.get(key))
-        for key in ("seconds", "rounds", "turns")
-        if _as_int_or_none(duration.get(key)) is not None
-    }
-    if kept:
-        entry["duration"] = kept
+    duration = _effect_duration_of(doc)
+    if duration is not None:
+        entry["duration"] = duration
+        raw = _mapping(doc.get("duration"))
+        if raw:
+            entry["duration_raw"] = raw
     return entry
 
 
@@ -1587,6 +1756,7 @@ def _item_document(
     """一条 FVTT 物品文档 → 规范化 item document（见本节顶部说明）。"""
     system = _mapping(item.get("system"))
     kind = str(item.get("type") or "").strip().lower()
+    effect_rows = [dict(entry) for entry in effects or [] if isinstance(entry, Mapping)]
     raw_img = str(item.get("img") or "").strip()
     img = raw_img
     if raw_img and asset_url is not None:
@@ -1598,9 +1768,17 @@ def _item_document(
         "type": kind,
         "img": img,
         "system": system,
-        "effects": [dict(entry) for entry in effects or [] if isinstance(entry, Mapping)],
+        "effects": effect_rows,
         "flags": _mapping(item.get("flags")),
     }
+    # 可计时 AE（非 transfer / 未禁用）：施法/触发时挂到目标身上按回合推进。
+    # ``effects`` 保持原文不动（卡面展示与三档统计走它）。
+    active_effects = _active_effect_entries(effect_rows)
+    if active_effects:
+        doc["active_effects"] = active_effects
+    repeat_save = _repeat_save_of(item, effect_rows)
+    if repeat_save is not None:
+        doc["repeat_save"] = repeat_save
     # ``__originalName`` 之类顶层元数据不保留（FVTT 自己的迁移缓存），但
     # 根级 activities（旧形态）要搬到规范位置。
     activities = system.get("activities")
@@ -1732,6 +1910,14 @@ def _equipment_rows(
         item_effects = effects_index.get(str(item.get("_id") or ""))
         if item_effects:
             row["effects"] = [dict(entry) for entry in item_effects]
+            # 可计时 AE 与「回合末重复豁免」跟着行走（``effects`` 原样不动）：
+            # 消耗品/武器上的非 transfer 效果，用它的人/施法者才挂得上。
+            active_effects = _active_effect_entries(item_effects)
+            if active_effects:
+                row["active_effects"] = active_effects
+            repeat_save = _repeat_save_of(item, item_effects)
+            if repeat_save is not None:
+                row["repeat_save"] = repeat_save
         # 规范化文档随行保留：引擎（weapon_row / _weapon_attack）与卡面「物品」
         # 页签都从它读 activities / damage / range / armor / uses / flags。
         row["item"] = _item_document(

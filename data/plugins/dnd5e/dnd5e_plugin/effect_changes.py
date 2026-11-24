@@ -189,6 +189,15 @@ MIDI_QOL_CRITICAL_KEYS: dict[str, tuple[str, int]] = {
 #: 显式暴击阈值（``flags.midi-qol.criticalThreshold``，数字）。
 MIDI_QOL_CRITICAL_THRESHOLD_KEY = f"{_MIDI_PREFIX}criticalThreshold"
 
+#: 「回合末重复豁免」标志的两条路径（midi-qol 与 dnd5e 自家写法）。
+#: 值不是数值而是活动语义 id（多以 ``EndSave`` 结尾），消费方在导入器
+#: （``convert_actors._repeat_save_of`` → ``repeat_save``）与施法层
+#: （``spells._condition_effect`` → ``detail.save_ends``），见 schema 节点。
+ACTIVITY_OVER_TIME_KEY = f"{_MIDI_PREFIX}ActivityOverTime"
+ACTIVITY_OVER_TIME_MIDI_SEGMENT = ACTIVITY_OVER_TIME_KEY[len(_MIDI_PREFIX) :]
+#: dnd5e 自家写法也在 ``flags.dnd5e`` 下用同名段，路径尾巴一致。
+ACTIVITY_OVER_TIME_DND5E_SEGMENT = ACTIVITY_OVER_TIME_MIDI_SEGMENT
+
 #: 阈值夹取范围：2 以下没有意义（不可能），20 就是原版口径。
 MIDI_QOL_CRITICAL_MIN = 2
 MIDI_QOL_CRITICAL_MAX = 20
@@ -589,9 +598,16 @@ def _flags_node() -> Node:
     midi = _node_of_tree(
         _path_tree([*roll_nodes, *critical_nodes, *threshold_nodes, *grant_nodes])
     )
+    # 回合末重复豁免：midi-qol 把「每回合末再豁免一次」写成一条 AE change。它
+    # 有消费方——导入器把它转成 ``repeat_save``，施法时落成 ``detail.save_ends``
+    # （``Dnd5eEffects.tick`` 在回合末掷豁免），所以单独给一个 full 节点。
+    midi.children[ACTIVITY_OVER_TIME_MIDI_SEGMENT] = _any(
+        TIER_FULL,
+        "回合末重复豁免：导入为 repeat_save，施法时挂载（回合末掷豁免，成功即移除）",
+    )
     midi.children["*"] = _any(
         TIER_STORED,
-        "其余 midi-qol 标志（grants/optional/ActivityOverTime…）：只记录，不模拟模块运行时",
+        "其余 midi-qol 标志（grants/optional/…）：只记录，不模拟模块运行时",
     )
     dnd5e_flags = _obj(
         {
@@ -602,6 +618,11 @@ def _flags_node() -> Node:
             "halflingNimbleness": _num(
                 TIER_STORED,
                 "半身人灵巧：可穿过大生物空间——本作没有按生物体积做占位阻挡，无所可改",
+            ),
+            # dnd5e 自家写的同义标志（值同样以 EndSave 结尾）。
+            ACTIVITY_OVER_TIME_DND5E_SEGMENT: _any(
+                TIER_FULL,
+                "回合末重复豁免（dnd5e 写法）：导入为 repeat_save，施法时挂载",
             ),
             "*": _any(TIER_STORED, "其余 dnd5e flags：只记录"),
         }
@@ -1136,7 +1157,18 @@ def normalize_effect(raw: Any) -> dict[str, Any] | None:
         },
         "duration": {
             key: duration.get(key)
-            for key in ("seconds", "rounds", "turns", "startTime")
+            # 旧口径（v11 的 seconds/rounds/turns）与新归一口径（unit/remaining/
+            # timing + 原文 duration_raw）都放行：导入器两种都写得出，读侧不挑。
+            for key in (
+                "unit",
+                "remaining",
+                "timing",
+                "duration_raw",
+                "seconds",
+                "rounds",
+                "turns",
+                "startTime",
+            )
             if duration.get(key) is not None
         },
     }

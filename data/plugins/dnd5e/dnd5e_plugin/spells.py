@@ -173,6 +173,62 @@ def _spell_lists(combatant: Mapping[str, Any], card: Mapping[str, Any] | None) -
     return known, prepared
 
 
+def _card_item_documents(card: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """卡面上的「导入条目文档」：``item_documents``（非装备）+ 装备行 ``item``。
+
+    FVTT 世界包导入的法术/物品把 AE 留在自己的条目文档上；数据包
+    （dnd5e-srd）那一份是干净的 SRD 事实。两份都读，条目文档优先。
+    """
+    sheet = sheet_of(card) if isinstance(card, Mapping) else {}
+    rows: list[dict[str, Any]] = []
+    documents = sheet.get("item_documents")
+    if isinstance(documents, Mapping):
+        rows.extend(dict(value) for value in documents.values() if isinstance(value, Mapping) and value)
+    equipment = sheet.get("equipment")
+    for row in equipment if isinstance(equipment, list) else []:
+        document = row.get("item") if isinstance(row, Mapping) else None
+        if isinstance(document, Mapping) and document:
+            rows.append(dict(document))
+    return rows
+
+
+def _imported_effect_fields(
+    card: Mapping[str, Any] | None,
+    entry: Mapping[str, Any],
+    spell: Any = "",
+) -> dict[str, Any]:
+    """把卡面条目上的 ``active_effects`` / ``repeat_save`` 取回来（没有返回空）。
+
+    对回本次施放的法术按 id / 名字（大小写归一）匹配——导入条目的 id 是 FVTT
+    的物品 id，名字是包里的英文原名，所以两个键都试。对不上就走原路径。
+    """
+    wanted = {
+        _text(entry.get("id")).casefold(),
+        _text(entry.get("name")).casefold(),
+        _text(spell).casefold(),
+    }
+    wanted = {key for key in wanted if key}
+    if not wanted:
+        return {}
+    for document in _card_item_documents(card):
+        keys = {
+            _text(document.get("id")).casefold(),
+            _text(document.get("name")).casefold(),
+        }
+        if not (keys & wanted):
+            continue
+        fields: dict[str, Any] = {}
+        active = document.get("active_effects")
+        if isinstance(active, list) and active:
+            fields["active_effects"] = [dict(row) for row in active if isinstance(row, Mapping)]
+        repeat = document.get("repeat_save")
+        if isinstance(repeat, Mapping) and repeat:
+            fields["repeat_save"] = dict(repeat)
+        if fields:
+            return fields
+    return {}
+
+
 def _matches(entries: list[str], entry: Mapping[str, Any]) -> bool:
     names = {
         _text(entry.get("id")).casefold(),
@@ -380,6 +436,11 @@ class Dnd5eSpells:
         entry = _pack_entry("spell", spell)
         if entry is None:
             return {"error": f"数据包 dnd5e-srd 中没有法术“{spell}”"}
+        # 导入（FVTT 世界包）的法术把可计时 AE 与「回合末重复豁免」记在卡面条目
+        # 上，数据包那份没有。合并进**只读副本**：库条目是全局共享的，不能就地改。
+        imported = _imported_effect_fields(card, entry, spell)
+        if imported:
+            entry = {**entry, **imported}
         spell_id = _text(entry.get("id"))
         label = _spell_label(entry)
         level = max(0, _as_int(entry.get("level"), 0))
@@ -654,6 +715,20 @@ class Dnd5eSpells:
                     results["effects"].append({**stored, "target": target_name})
                     if entry.get("concentration"):
                         concentration_refs.append({"target": target_name, "id": stored.get("id")})
+            active_effects = entry.get("active_effects")
+            if isinstance(active_effects, list) and active_effects:
+                for effect in self._imported_effects(
+                    entry,
+                    active_effects,
+                    label=label,
+                    source=f"{caster.get('name')}:{spell_id}",
+                    dc=dc,
+                    noncombat=noncombat,
+                ):
+                    stored = add_effect(target, effect)
+                    results["effects"].append({**stored, "target": target_name})
+                    if entry.get("concentration"):
+                        concentration_refs.append({"target": target_name, "id": stored.get("id")})
             if save and not hit and save_outcome is not None and save_outcome.success:
                 notes.append(f"{target_name} 豁免成功（{save_outcome.presentation.get('summary', '')}）")
 
@@ -820,6 +895,74 @@ class Dnd5eSpells:
         return [f"{combatant.get('name')} 专注被打断（{summary}）", *notes]
 
     # -- 内部工具 ---------------------------------------------------------
+    def _imported_effects(
+        self,
+        entry: Mapping[str, Any],
+        active_effects: list[Any],
+        *,
+        label: str,
+        source: str,
+        dc: int,
+        noncombat: bool = False,
+    ) -> list[dict[str, Any]]:
+        """导入的条目级 AE → 核心效果实例（只计时，不派生数值）。
+
+        ``detail.timing_only`` 是这个形状的关键：数值修正由
+        ``effect_changes`` 从 AE 的 ``changes`` 算（导入时已随卡面挂好），
+        这里再算一遍就是**双算**；这份实例只负责「时长、回合末豁免、到期移除」。
+
+        时长优先级：AE 自己的 ``duration`` > 法术自身的持续时间。两者都没有
+        （瞬发法术）就不挂——挂上去只会留下永远不走的垃圾效果。
+        """
+        repeat = entry.get("repeat_save") if isinstance(entry.get("repeat_save"), Mapping) else None
+        spell_duration = None
+        rows: list[dict[str, Any]] = []
+        for raw in active_effects:
+            if not isinstance(raw, Mapping):
+                continue
+            declaration = raw.get("duration") if isinstance(raw.get("duration"), Mapping) else {}
+            if not declaration:
+                if spell_duration is None:
+                    spell_duration = (
+                        {}
+                        if _is_instantaneous(entry)
+                        else _duration_of(entry, noncombat=noncombat)
+                    )
+                if not spell_duration:
+                    continue
+            detail: dict[str, Any] = {
+                "label": _text(raw.get("name")) or label,
+                # 关键：只计时，不参与数值派生（数值已由 effect_changes 负责）。
+                "timing_only": True,
+                "changes": [
+                    dict(change) for change in raw.get("changes") or [] if isinstance(change, Mapping)
+                ],
+                "repeat_save": dict(repeat) if repeat is not None else None,
+            }
+            raw_duration = raw.get("duration_raw")
+            if isinstance(raw_duration, Mapping) and raw_duration:
+                detail["duration_raw"] = dict(raw_duration)
+            if repeat is not None:
+                # DC 不写死：重复豁免按施法者 DC 结算。
+                detail["save_ends"] = {
+                    "ability": _text(repeat.get("ability")) or "con",
+                    "dc": dc,
+                    "timing": _text(repeat.get("timing")) or "turn_end",
+                }
+            rows.append(
+                {
+                    "id": f"fvtt:{_text(entry.get('id'))}:{uuid4().hex[:8]}",
+                    "kind": "fvtt_effect",
+                    "scope": "character",
+                    "source": source,
+                    "duration": dict(declaration) or dict(spell_duration or {}),
+                    "persistence": "removable",
+                    "modifiers": [],
+                    "detail": detail,
+                }
+            )
+        return rows
+
     def _condition_effect(
         self,
         entry: Mapping[str, Any],
@@ -834,11 +977,16 @@ class Dnd5eSpells:
         if not entry.get("concentration"):
             duration = _duration_of(entry, noncombat=noncombat)
         save = entry.get("save") if isinstance(entry.get("save"), Mapping) else None
-        if save and entry.get("concentration"):
+        repeat = entry.get("repeat_save") if isinstance(entry.get("repeat_save"), Mapping) else None
+        # 专注法术靠专注记录收尾；导入的「回合末重复豁免」法术（Ray of
+        # Enfeeblement / Blindness-Deafness 这类非专注）靠每次回合末再豁免一次。
+        if save and (entry.get("concentration") or repeat):
             save_ends = {
-                "ability": _text(save.get("ability")) or "wis",
+                "ability": _text((repeat or {}).get("ability"))
+                or _text(save.get("ability"))
+                or "wis",
                 "dc": dc,
-                "timing": "turn_end",
+                "timing": _text((repeat or {}).get("timing")) or "turn_end",
             }
         return build_condition(condition, source=source, duration=duration, dc=dc, save_ends=save_ends)
 

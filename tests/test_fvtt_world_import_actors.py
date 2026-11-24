@@ -302,14 +302,15 @@ def test_sixian_run_imports_npc_modules(tmp_path, plugins):
     totals = data["totals"]
     assert (totals["characters"], totals["npcs"], totals["vehicles"]) == (0, 14, 0)
     # 条目级效果（transfer buff）现在真的进产物：14 条全部挂到对应物品，
-    # 其中 11 条 change 路径没有引擎消费方（flags.midi-qol / damage.base /
+    # 其中 1 条 change 路径没有引擎消费方（flags.midi-qol / damage.base /
     # ac.formula 这类），如实计数 + 出 2 条告警（不是导入失败）。
     assert totals["effects"]["documents"] == 14
     assert totals["effects"]["changes"] == 16
-    # 三档：3 条真正进数值、13 条已记录暂无消费方（模块 flags/ATL/物品活动等）、
+    # 三档：15 条真正进数值、1 条已记录暂无消费方（模块 flags/ATL/物品活动等）、
     # 0 条在镜像模型之外——原来的「unsupported 11」语义已由引擎镜像替代。
-    assert totals["effects"]["full"] == 12
-    assert totals["effects"]["stored"] == 4
+    # 刀 1 起 ActivityOverTime（3 条）从 stored 升 full：导入为 repeat_save。
+    assert totals["effects"]["full"] == 15
+    assert totals["effects"]["stored"] == 1
     assert totals["effects"]["unsupported"] == 0
     assert len(data["warnings"]) == 2  # 两条 NPC 法术位「剩余值视为上限」提示
 

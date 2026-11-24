@@ -45,19 +45,23 @@ SIXIAN_ZIP = REPO_ROOT / "docs" / "样本" / "sixianyuchanmian-1.0.1.zip"
 #: 两包实测的条目级效果账目（发现数 / change 数 / 三档分级 / transfer 数）。
 #: 三档相加 == changes：``full`` 真进数值、``stored`` 已记录但没消费方、
 #: ``unsupported`` 连镜像模型都没有（heroes / sixian 实测都是 0）。
+#:
+#: 刀 1 起 ``flags.midi-qol.ActivityOverTime``（heroes 2 条 / sixian 3 条）从
+#: stored 升 full：它有了消费方——导入器把它转成 ``repeat_save``，施法时落成
+#: ``detail.save_ends``（回合末重复豁免）。
 HEROES_EFFECTS = {
     "documents": 41,
     "changes": 57,
-    "full": 46,
-    "stored": 11,
+    "full": 48,
+    "stored": 9,
     "unsupported": 0,
     "transfer": 8,
 }
 SIXIAN_EFFECTS = {
     "documents": 14,
     "changes": 16,
-    "full": 12,
-    "stored": 4,
+    "full": 15,
+    "stored": 1,
     "unsupported": 0,
     "transfer": 0,
 }
@@ -197,13 +201,48 @@ def test_heroes_stored_effects_are_kept_not_dropped(heroes) -> None:
     sheet = _character(heroes.converted, "半身人诗人")["card"]["sheet"]
     view = effective_sheet(sheet)
     stored_keys = {record["key"] for record in view.stored}
-    # 半身人幸运已接进战斗（full）；没有消费方的是灵巧/持续效果/ATL/可选加值。
+    # 半身人幸运已接进战斗（full）；没有消费方的是灵巧/ATL/可选加值。
     assert "flags.dnd5e.halflingNimbleness" in stored_keys
-    assert "flags.midi-qol.ActivityOverTime" in stored_keys
     assert "ATL.light.bright" in stored_keys
     assert all(record["tier"] == TIER_STORED for record in view.stored)
     # 值真的写进了镜像（「已记录」有内容），只是没有数值消费方。
     assert view.value("flags.dnd5e.halflingNimbleness") is not None
+
+
+def test_activity_over_time_is_full_tier_not_stored(heroes) -> None:
+    """``ActivityOverTime`` 升 full：它不再是「没有消费方」。
+
+    导入器把它转成 ``repeat_save``（见 :func:`_activity_over_time` 测试），
+    施法时落成 ``detail.save_ends`` —— 于是引擎分级的理由是「效果未激活」，
+    而不是「没人读这条路径」。卡面记录也据此从 ``no-consumer`` 变成
+    ``inactive``（两种都如实标出，没有假装生效）。
+    """
+    from dnd5e_plugin.effect_changes import TIER_FULL, TIER_STORED, effective_sheet
+
+    assert ca.effect_key_tier("flags.midi-qol.ActivityOverTime") == TIER_FULL
+    # dnd5e 自家命名空间下的同名标志（同一个语义，只差 ``flags.`` 后的段）。
+    assert ca.effect_key_tier("flags.dnd5e.ActivityOverTime") == TIER_FULL
+    # ATL 仍然是 stored（刀 3 才接）。
+    assert ca.effect_key_tier("ATL.light.bright") == TIER_STORED
+
+    sheet = _character(heroes.converted, "半身人诗人")["card"]["sheet"]
+    view = effective_sheet(sheet)
+    records = [record for record in [*view.applied, *view.stored] if record["key"] == "flags.midi-qol.ActivityOverTime"]
+    assert records, "Hideous Laughter 的 ActivityOverTime 应当有分级记录"
+    assert records[0]["tier"] == TIER_STORED
+    assert records[0]["reason"] == "inactive"  # 未激活，而不是「没有消费方」
+
+    # 激活后（``applied`` 手动施加）就真的落 full：分级口径已经升了。
+    import copy
+
+    activated = copy.deepcopy(sheet)
+    for entry in activated.get("effect_changes") or []:
+        if entry.get("name") == "Hideous Laughter":
+            entry["applied"] = True
+    active = effective_sheet(activated)
+    applied_keys = {record["key"] for record in active.applied}
+    assert "flags.midi-qol.ActivityOverTime" in applied_keys
+    assert active.value("flags.midi-qol.ActivityOverTime") == "hideousLaughterEndSave"
 
 
 def test_heroes_effect_warnings_only_for_alien_paths(heroes) -> None:
@@ -211,6 +250,173 @@ def test_heroes_effect_warnings_only_for_alien_paths(heroes) -> None:
     converted = heroes.converted
     assert not [text for text in converted["warnings"] if "效果" in text]
     assert converted["degradations"].get("effects.unsupported", 0) == 0
+
+
+# -- 刀 1：AE 的 duration 归一 + 回合末重复豁免 -----------------------------
+
+
+def _entry_of(duration: dict, *, changes=None, name: str = "Effect") -> dict:
+    """把一个 FVTT effect 文档过一遍导入器（只关心 duration 的转写）。"""
+    doc = {
+        "_id": "ACTOR.ITEM.EFFECT",
+        "name": name,
+        "transfer": False,
+        "disabled": False,
+        "duration": duration,
+        "changes": changes or [{"key": "system.attributes.ac.bonus", "mode": 2, "value": 1}],
+    }
+    return ca._effect_entry(doc, item_id="ACTOR.ITEM", source="spell", equipped=True)
+
+
+@pytest.mark.parametrize(
+    "duration,expected",
+    [
+        # v11 扁平形态：6 秒 = 1 轮，向上取整；不足 1 轮按 1 轮。
+        ({"seconds": 6}, {"unit": "round", "remaining": 1, "timing": "round_end"}),
+        ({"seconds": 60}, {"unit": "round", "remaining": 10, "timing": "round_end"}),
+        ({"seconds": 61}, {"unit": "round", "remaining": 11, "timing": "round_end"}),
+        ({"seconds": 0}, {"unit": "round", "remaining": 1, "timing": "round_end"}),
+        ({"rounds": 3}, {"unit": "round", "remaining": 3, "timing": "round_end"}),
+        ({"turns": 2}, {"unit": "turn", "remaining": 2, "timing": "turn_start"}),
+        # dnd5e 3.x/4.x 的 ``{value, units}``（units 大小写不敏感）。
+        ({"value": 5, "units": "round"}, {"unit": "round", "remaining": 5, "timing": "round_end"}),
+        ({"value": 2, "units": "Turns"}, {"unit": "turn", "remaining": 2, "timing": "turn_start"}),
+        (
+            {"value": 10, "units": "minute"},
+            {"unit": "minute", "remaining": 10, "timing": "time_advance"},
+        ),
+        (
+            {"value": 1, "units": "hour"},
+            {"unit": "minute", "remaining": 60, "timing": "time_advance"},
+        ),
+        (
+            {"value": 1, "units": "day"},
+            {"unit": "minute", "remaining": 1440, "timing": "time_advance"},
+        ),
+        # 不按时间推进的几种。
+        ({"units": "permanent"}, {"unit": "permanent"}),
+        ({"units": "inst"}, {"unit": "permanent"}),
+        ({"units": "spec"}, {"unit": "permanent"}),
+        ({"value": 0, "units": ""}, {"unit": "permanent"}),
+        # 专注由专注记录管：效果本身不按时间推进。
+        ({"concentration": True, "value": 1, "units": "minute"}, {"unit": "permanent"}),
+    ],
+)
+def test_effect_duration_normalization(duration, expected) -> None:
+    """两种 FVTT duration 形态都归一成 ``{unit, remaining, timing}``。"""
+    entry = _entry_of(duration)
+    assert entry["duration"] == expected
+    # 原值另存，换算错了还能追回原文。
+    assert entry["duration_raw"] == duration
+
+
+def test_effect_duration_absent_writes_no_key() -> None:
+    """两种形态都缺 → 不写 duration 键（不要凭空造一个 permanent）。"""
+    entry = _entry_of({})
+    assert "duration" not in entry
+    assert "duration_raw" not in entry
+
+
+def test_effect_entry_keeps_changes_verbatim() -> None:
+    """归一 duration 不影响 changes 三件套（数值口径仍由 effect_changes 负责）。"""
+    entry = _entry_of({"rounds": 1}, changes=[{"key": "flags.midi-qol.grants.advantage.attack.all", "mode": 2, "value": True}])
+    assert entry["changes"] == [
+        {"key": "flags.midi-qol.grants.advantage.attack.all", "mode": 2, "value": True}
+    ]
+
+
+def _repeat_save_doc(name: str, value: str, abilities: list, *, key: str = "flags.midi-qol.ActivityOverTime") -> dict:
+    """一个带「回合末重复豁免」标志的 FVTT 法术条目文档。"""
+    item = {
+        "_id": "ACTOR.ITEM",
+        "name": name,
+        "type": "spell",
+        "system": {"activities": {"act1": {"save": {"ability": abilities}}}},
+        "flags": {},
+    }
+    effect = {
+        "_id": "ACTOR.ITEM.EFFECT",
+        "name": name,
+        "transfer": False,
+        "disabled": False,
+        "duration": {"seconds": 60, "rounds": 10},
+        "changes": [{"key": key, "mode": 5, "value": value}],
+    }
+    rows = [ca._effect_entry(effect, item_id="ACTOR.ITEM", source="spell", equipped=True)]
+    return ca._item_document(item, effects=rows)
+
+
+def test_activity_over_time_becomes_repeat_save() -> None:
+    """midi-qol 的 ``ActivityOverTime`` → ``repeat_save``（属性取自活动上的 save）。"""
+    doc = _repeat_save_doc("Ray of Enfeeblement", "rayOfEnfeeblementEndSave", ["con"])
+    assert doc["repeat_save"] == {"ability": "con", "timing": "turn_end"}
+    # AE 自己带着 duration（非 transfer / 未禁用 → 可计时实例）。
+    assert [row["duration"] for row in doc["active_effects"]] == [
+        {"unit": "round", "remaining": 10, "timing": "round_end"}
+    ]
+    # ``effects`` 原样保留（卡面展示与三档统计走它）。
+    assert doc["effects"][0]["changes"][0]["key"] == "flags.midi-qol.ActivityOverTime"
+
+
+def test_activity_over_time_dnd5e_alias_and_defaults() -> None:
+    """dnd5e 的同义写法也认；读不到活动 save 时默认 ``con``。"""
+    doc = _repeat_save_doc("Blindness", "blindnessEndSave", [], key="flags.dnd5e.activityOverTime")
+    assert doc["repeat_save"] == {"ability": "con", "timing": "turn_end"}
+
+
+def test_no_activity_over_time_flag_means_no_repeat_save() -> None:
+    """没有这条 flag 就不写 ``repeat_save``（别把普通 AE 当成回合末豁免）。"""
+    # 值不以 EndSave 收尾 → 不是「回合末豁免」那条活动。
+    doc = _repeat_save_doc("Fireball", "fireball", ["dex"])
+    assert "repeat_save" not in doc
+    # 完全无关的 key 更不算。
+    other = _repeat_save_doc("Fireball", "fireballEndSave", ["dex"], key="flags.midi-qol.optional.fireball")
+    assert "repeat_save" not in other
+
+
+def test_transfer_effects_are_not_active_effects() -> None:
+    """``transfer`` 的 AE 是常驻修正，不进 ``active_effects``（避免施法时重复挂）。"""
+    item = {"_id": "ACTOR.ITEM", "name": "Ring", "type": "equipment", "system": {}, "flags": {}}
+    doc = {
+        "_id": "ACTOR.ITEM.EFFECT",
+        "name": "Ring",
+        "transfer": True,
+        "disabled": False,
+        "duration": {"seconds": 6},
+        "changes": [{"key": "system.attributes.ac.bonus", "mode": 2, "value": 1}],
+    }
+    rows = [ca._effect_entry(doc, item_id="ACTOR.ITEM", source="equipment", equipped=True)]
+    document = ca._item_document(item, effects=rows)
+    assert document["effects"] and "active_effects" not in document
+
+
+def test_sixian_end_save_effects_carry_duration(sixian) -> None:
+    """样本里的三条 EndSave 效果（Ray of Enfeeblement / Deafness / Blindness）带时长。"""
+    from dnd5e_plugin.effect_changes import TIER_FULL
+
+    found: dict[str, dict] = {}
+    for module in sixian.converted["npcs"]:
+        for entry in module["module"]["statblock"].get("effect_changes") or []:
+            name = str(entry.get("name") or "")
+            for needle in ("Ray of Enfeeblement", "Deafness", "Blindness"):
+                if needle in name:
+                    found[needle] = entry
+    assert set(found) == {"Ray of Enfeeblement", "Deafness", "Blindness"}
+    for name, entry in found.items():
+        assert entry["duration"] == {"unit": "round", "remaining": 10, "timing": "round_end"}, name
+        assert entry["duration_raw"]["seconds"] == 60
+        assert entry["transfer"] is False and entry["disabled"] is False
+    # 这条 flag 不再是「已记录但没有消费方」：三档计数从 12/4 变 15/1，
+    # 且各样例 key 里不会再把它列进 stored。
+    totals = sixian.converted["totals"]["effects"]
+    assert (totals["full"], totals["stored"]) == (SIXIAN_EFFECTS["full"], SIXIAN_EFFECTS["stored"])
+    sample_keys = {
+        key
+        for module in sixian.converted["npcs"]
+        for key in (module.get("effects") or {}).get("stored_keys") or []
+    }
+    assert "flags.midi-qol.ActivityOverTime" not in sample_keys
+    assert ca.effect_key_tier("flags.midi-qol.ActivityOverTime") == TIER_FULL
 
 
 # -- 真生效的那几条 --------------------------------------------------------

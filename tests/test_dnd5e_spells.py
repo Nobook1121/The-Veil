@@ -449,6 +449,168 @@ def test_concentration_break_removes_linked_effect(plugins):
     assert any("专注被打断" in note for note in notes)
 
 
+# ---------------------------------------------------------------------------
+# 刀 1：导入的条目级 AE → 可计时实例（kind=fvtt_effect）
+# ---------------------------------------------------------------------------
+
+
+def _imported_spell_document(name: str, *, ability: str = "wis", value: str = "holdPersonEndSave") -> dict:
+    """一个 FVTT 世界包导入的法术条目文档（形态与 ``convert_actors`` 产物一致）。
+
+    非 transfer 的 AE + midi-qol 的 ``ActivityOverTime``：这正是 sixian 包里
+    Ray of Enfeeblement / Blindness 那三条的样子。
+    """
+    return {
+        "id": "FVTTITEM0001",
+        "name": name,
+        "type": "spell",
+        "effects": [
+            {
+                "id": "EFFECT0001",
+                "name": name,
+                "transfer": False,
+                "disabled": False,
+                "changes": [
+                    {"key": "flags.midi-qol.ActivityOverTime", "mode": 5, "value": value}
+                ],
+                "duration": {"unit": "round", "remaining": 10, "timing": "round_end"},
+                "duration_raw": {"seconds": 60, "rounds": 10},
+            }
+        ],
+        # 导入器只把非 transfer / 未禁用的 AE 收集到 active_effects。
+        "active_effects": [
+            {
+                "id": "EFFECT0001",
+                "name": name,
+                "transfer": False,
+                "disabled": False,
+                "changes": [
+                    {"key": "flags.midi-qol.ActivityOverTime", "mode": 5, "value": value}
+                ],
+                "duration": {"unit": "round", "remaining": 10, "timing": "round_end"},
+                "duration_raw": {"seconds": 60, "rounds": 10},
+            }
+        ],
+        "repeat_save": {"ability": ability, "timing": "turn_end"},
+    }
+
+
+def _card_with_imported_spell(name: str = "Hold Person", **kwargs) -> dict:
+    """施法者卡 + 一条导入的法术条目（按名字对回 dnd5e-srd 的 ``hold-person``）。"""
+    sheet = {
+        "id": "wizard-imported",
+        "name": "Mira",
+        "level": 5,
+        "class": "Wizard",
+        "abilities": {"str": 8, "dex": 14, "con": 12, "int": 16, "wis": 10, "cha": 10},
+        "proficiencies": {"saves": ["int", "wis"], "skills": ["arcana"]},
+        "hp": {"current": 24, "max": 24},
+        "spellcasting": {"known": ["hold-person"]},
+        "equipment": [],
+        "item_documents": {"FVTTITEM0001": _imported_spell_document(name, **kwargs)},
+    }
+    return _plugin().schema.pack(sheet)
+
+
+def _caster_from_card(card: dict) -> dict:
+    combatant = {"name": "Mira", "is_player": True, "side": "player", "level": 5}
+    _plugin().combat.prepare_combatant(combatant, card=card, settings=None)
+    return combatant
+
+
+def test_imported_ae_is_mounted_as_timing_only_effect(plugins):
+    """施法后目标身上出现 ``kind="fvtt_effect"``：只计时，不派生数值。"""
+    card = _card_with_imported_spell("Hold Person", ability="wis")
+    caster = _caster_from_card(card)
+    spells = _plugin().spells
+    target = _goblin()
+    combat = {"combatants": {target["name"]: target}, "round": 1}
+    result = spells.cast(
+        caster,
+        card,
+        spell="hold-person",
+        targets=[target],
+        slot_level=2,
+        rng=lambda sides: 1,
+        combat=combat,
+    )
+    assert "error" not in result, result
+    mounted = [effect for effect in target["effects"] if effect.get("kind") == "fvtt_effect"]
+    assert len(mounted) == 1
+    effect = mounted[0]
+    assert effect["detail"]["timing_only"] is True
+    # AE 的时长优先于法术时长（这里是 10 轮，回合末推进）。
+    assert effect["duration"] == {"unit": "round", "remaining": 10, "timing": "round_end"}
+    # 回合末重复豁免：属性取自导入的 repeat_save，DC 用施法者 DC。
+    assert effect["detail"]["save_ends"] == {"ability": "wis", "dc": caster["spellcasting"]["spellSaveDC"], "timing": "turn_end"}
+    assert effect["detail"]["repeat_save"] == {"ability": "wis", "timing": "turn_end"}
+    # 只计时：不参与数值派生（数值由 effect_changes 从 changes 算，避免双算）。
+    assert effect["detail"]["changes"][0]["key"] == "flags.midi-qol.ActivityOverTime"
+    assert effect["modifiers"] == []
+    assert result["effects"] and any(item.get("kind") == "fvtt_effect" for item in result["effects"])
+
+
+def test_imported_ae_without_duration_on_instant_spell_is_skipped(plugins):
+    """瞬发法术 + AE 没有时长 → 不挂永久垃圾效果。"""
+    card = _plugin().schema.pack(
+        {
+            "id": "wizard-imported-2",
+            "name": "Mira",
+            "level": 5,
+            "class": "Wizard",
+            "abilities": {"str": 8, "dex": 14, "con": 12, "int": 16, "wis": 10, "cha": 10},
+            "proficiencies": {"saves": ["int", "wis"], "skills": ["arcana"]},
+            "hp": {"current": 24, "max": 24},
+            "spellcasting": {"known": ["sacred-flame"]},
+            "equipment": [],
+            "item_documents": {
+                "FVTTITEM0002": {
+                    "id": "FVTTITEM0002",
+                    "name": "Sacred Flame",
+                    "type": "spell",
+                    "active_effects": [{"name": "Sacred Flame", "changes": []}],
+                }
+            },
+        }
+    )
+    caster = _caster_from_card(card)
+    spells = _plugin().spells
+    target = _goblin()
+    combat = {"combatants": {target["name"]: target}, "round": 1}
+    spells.cast(
+        caster,
+        card,
+        spell="sacred-flame",
+        targets=[target],
+        slot_level=0,
+        rng=lambda sides: 1,
+        combat=combat,
+    )
+    assert [effect for effect in target.get("effects") or [] if effect.get("kind") == "fvtt_effect"] == []
+
+
+def test_non_concentration_save_spell_gets_end_save_from_repeat_save(plugins):
+    """非专注法术有 ``repeat_save`` 也落 ``save_ends``（放宽原来只认专注的条件）。"""
+    spells = _plugin().spells
+    entry = {
+        "id": "blindness",
+        "name": "Blindness",
+        "save": {"ability": "con"},
+        "duration_spec": {"value": 1, "unit": "minute"},
+        "repeat_save": {"ability": "con", "timing": "turn_end"},
+    }
+    effect = spells._condition_effect(entry, "blinded", source="mira:blindness", dc=14)
+    assert effect["detail"]["save_ends"] == {"ability": "con", "dc": 14, "timing": "turn_end"}
+    # 时长按法术自身（1 分钟 = 10 轮，回合末推进）。
+    assert effect["duration"] == {"unit": "round", "remaining": 10, "timing": "round_end"}
+
+    # 没有 repeat_save 也没有专注 → 不落 save_ends（旧行为不变）。
+    plain = dict(entry)
+    plain.pop("repeat_save")
+    plain["concentration"] = False
+    assert "save_ends" not in spells._condition_effect(plain, "blinded", source="mira:blindness", dc=14)["detail"]
+
+
 def test_concentration_survives_successful_save(plugins):
     caster = _caster(level=5, known=["hold-person"])
     spells = _plugin().spells

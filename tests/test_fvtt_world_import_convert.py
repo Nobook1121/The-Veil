@@ -646,21 +646,22 @@ def test_inspect_reports_sixian_plan(app_env):
     data = rv.get_json()["data"]
     assert data["scenes"] == 6 and data["convertible_scenes"] == 6
     assert data["tokens"] == 0 and data["walls"] == 482 and data["lights"] == 200
-    # actors 审计如实上报：14 条条目级效果（transfer buff）挂进产物，其中 11 条
+    # actors 审计如实上报：14 条条目级效果（transfer buff）挂进产物，其中 1 条
     # change 路径没有消费方——**信息级 notes**，不混进 warnings（正常降级不该
     # 长得像错误）；journal 第四刀：sixian 的 journal 是空库，仍如实警告。
     assert data["warnings"] == ["journal 集合为空库，没有可转换的 journal 条目。"]
     # 三档如实计数：真正进数值的 / 已记录暂无消费方的 / 镜像之外的。
+    # 刀 1 起 flags.midi-qol.ActivityOverTime（3 条）从 stored 升 full。
     assert data["notes"] == [
         "已导入 14 条条目级效果（transfer buff），共 16 条改动（change）："
-        "12 条接入数值（AC/先攻/豁免/攻击/抗性/速度…）、"
-        "4 条已记录但当前没有消费方（模块 flags / ATL / 物品活动 / 分速等，卡面效果页签可查）、"
+        "15 条接入数值（AC/先攻/豁免/攻击/抗性/速度…）、"
+        "1 条已记录但当前没有消费方（模块 flags / ATL / 物品活动 / 分速等，卡面效果页签可查）、"
         "0 条在镜像模型之外（原文保留）。"
     ]
     assert data["actor_item_effects"] == 14
     assert data["actor_item_effects_imported"] == 14
-    assert data["actor_item_effects_full"] == 12
-    assert data["actor_item_effects_stored"] == 4
+    assert data["actor_item_effects_full"] == 15
+    assert data["actor_item_effects_stored"] == 1
     assert data["actor_item_effects_unsupported"] == 0
 
 
