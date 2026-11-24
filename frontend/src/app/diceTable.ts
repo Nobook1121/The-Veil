@@ -40,6 +40,8 @@ const DiceTable = (() => {
 
     const handledRequests = new Set<string>();
     const rollBacklog = new Map<string, DiceRolledPayload>();
+    /** 玩家在骰桌上选中的「可选加值」id：投掷前一次性提交给服务端。 */
+    const bonusSelections = new Map<string, string[]>();
     const queue: DiceRequestPayload[] = [];
     let active: ActiveRoll | null = null;
     let pending: DiceRequestPayload | null = null;
@@ -572,6 +574,33 @@ const DiceTable = (() => {
         }
     }
 
+    /**
+     * 投掷前提交玩家选中的「可选加值」（祝福 +1d4 / 神导术 +1d4）。
+     *
+     * 什么都没选时**直接返回 true 且不发请求**：没有可选加值的投掷与老流程
+     * 逐字节一致（不多一次网络往返，也不多一个请求 ID）。
+     * 提交失败返回 false，调用方不会开始投掷——请求仍是 pending，可以重试。
+     */
+    async function submitBonusOptions(requestId: string): Promise<boolean> {
+        const ids = bonusSelections.get(requestId);
+        if (!ids || !ids.length) return true;
+        try {
+            const response = await TrpgApi.post<ApiResponse<{ options?: DiceBonusOption[] }>>(
+                `/api/rooms/${encodeURIComponent(roomId())}/dice-requests/${encodeURIComponent(requestId)}/options`,
+                { options: ids },
+            );
+            if (!response?.success) {
+                showNotification(response?.message || response?.error || "可选加值提交失败", "error");
+                return false;
+            }
+            bonusSelections.delete(requestId);
+            return true;
+        } catch (error) {
+            showNotification(`可选加值提交失败：${error instanceof Error ? error.message : String(error)}`, "error");
+            return false;
+        }
+    }
+
     async function submitFaces(requestId: string, faces: number[], fallback = false): Promise<void> {
         try {
             const response = await TrpgApi.post<ApiResponse<unknown>>(
@@ -726,6 +755,8 @@ const DiceTable = (() => {
         const result = snapshot || target.snapshot;
         if (result) target.overlay.setResult(result);
         target.overlay.freeze();
+        // 本次请求结束：没提交出去的选中也一并丢掉（下一次投掷重新选）。
+        bonusSelections.delete(target.requestId);
         active = null;
         pending = null;
         updateInputButton();
@@ -756,6 +787,14 @@ const DiceTable = (() => {
         target.overlay.setWaiting(payload.roller?.username || "玩家", isTarget(payload), () => {
             void rollRequest(payload.request_id);
         });
+        // 可选加值（祝福 / 神导术）：只有被点名的投掷者能选。清单为空时不渲染
+        // 任何东西——等待态与没有可选加值的老流程逐字节一致。
+        if (isTarget(payload) && payload.options && payload.options.length) {
+            target.overlay.setBonusOptions(payload.options, (ids) => {
+                if (ids.length) bonusSelections.set(payload.request_id, [...ids]);
+                else bonusSelections.delete(payload.request_id);
+            });
+        }
         void showIdleTable(target);
         armExpiry(target, payload);
         if (payload.seed !== null && payload.seed !== undefined) {
@@ -1129,6 +1168,8 @@ const DiceTable = (() => {
         }
         rolling = true;
         try {
+            // 先提交可选加值（选了才发请求），成功后才走原来的投掷流程。
+            if (!(await submitBonusOptions(requestId))) return;
             const current = active && active.requestId === requestId ? active : null;
             const usePhysics = current ? current.physics : Boolean(pending?.physics ?? physicsEnabled());
             if (usePhysics) {

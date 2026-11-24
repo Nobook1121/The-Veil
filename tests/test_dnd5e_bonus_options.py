@@ -1,0 +1,564 @@
+"""刀 2 收尾：5e「掷骰前可选加值」（祝福 / 神导术）的清单、投掷与选择接口。
+
+可选加值是**玩家显式选中才生效**的一次性加值骰，整条链分三段：
+
+1. :func:`dnd5e_plugin.checks.bonus_options` 只**清点**（不掷骰、不改派生值）；
+2. 选中后骰式进 ``CheckRequest.extra["bonus_terms"]``，``roll_outcome`` 真掷并
+   写进 ``detail["bonus_dice"]``；``check_service`` 再转成骰桌的额外骰组；
+3. 骰桌上的选择走 ``player_roll.apply_bonus_options``，只改结算参数、不动阻塞模型。
+
+覆盖：
+
+a. 没有 ``bonus_terms`` 时逐字回归（没有 terms/optional_bonuses/bonus_dice）；
+b. ``bonus_terms=["+1d4"]`` 注入 rng 后 total / detail / summary 精确断言；
+c. 非法加值骰式（``abc`` / 空串 / 超长 / 超过 5 条）跳过且不抛；
+d. ``bonus_options`` 的 ability/skill/save/attack 四类过滤（Bless + Guidance 样本）；
+e. ``flags.midi-qol.optional.*`` 分级为 full，其余子字段仍 stored；
+f. ``apply_bonus_options`` 只在 pending 态生效，非 pending 拒绝。
+
+随机数一律注入：``rng`` 在 d20 上回 10、在 d4 上回 3，于是期望值是算术题。
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from trpg_server.agents import player_roll
+from trpg_server.agents.tools import dice as dice_tools
+from trpg_server.plugins import runtime
+from trpg_server.plugins.registry import PluginRegistry
+from trpg_server.ruleset import builtin_registry, reset_builtin_registry
+from trpg_server.ruleset.contracts import CheckRequest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PLUGIN_ROOT = REPO_ROOT / "data" / "plugins"
+DND5E_DIR = PLUGIN_ROOT / "dnd5e"
+if str(DND5E_DIR) not in sys.path:
+    sys.path.insert(0, str(DND5E_DIR))
+
+from dnd5e_plugin import effect_changes as ec  # noqa: E402
+
+#: 力量 14 → +2；rng 在 d20 上回 10、在其它骰上回 3。
+STAT_MODIFIER = 2
+D20 = 10
+D4 = 3
+
+
+def _rng(sides: int) -> int:
+    return D20 if int(sides) == 20 else D4
+
+
+def _load_real_plugins() -> PluginRegistry:
+    runtime.clear_plugin_runtime()
+    reset_builtin_registry()
+    return PluginRegistry(PLUGIN_ROOT).load()
+
+
+@pytest.fixture
+def plugins():
+    registry = _load_real_plugins()
+    yield registry
+    runtime.clear_plugin_runtime()
+    reset_builtin_registry()
+
+
+def _plugin():
+    return builtin_registry().resolve("dnd5e")
+
+
+def _effect(
+    name: str,
+    changes: list[dict],
+    *,
+    transfer: bool = True,
+    disabled: bool = False,
+    applied: bool | None = None,
+) -> dict:
+    entry: dict = {
+        "id": f"eff-{name}",
+        "name": name,
+        "transfer": transfer,
+        "disabled": disabled,
+        "changes": changes,
+    }
+    if applied is not None:
+        entry["applied"] = applied
+    return entry
+
+
+def _change(key: str, value, mode: int = ec.MODE_ADD) -> dict:
+    return {"key": key, "mode": mode, "value": value}
+
+
+def _card(effects: list[dict] | None = None) -> dict:
+    return _plugin().schema.pack(
+        {
+            "id": "dnd5e-bonus-options",
+            "name": "皮普",
+            "sheet": {
+                "level": 5,
+                "class": "牧师",
+                "abilities": {"str": 14, "dex": 12, "con": 12, "int": 10, "wis": 15, "cha": 10},
+                "hp": {"current": 30, "max": 30},
+                "equipment": [],
+                "effect_changes": list(effects or []),
+            },
+        }
+    )
+
+
+def _bless_effect() -> dict:
+    """祝福：卡面效果把可选骰式写在 ``bonuses.abilities.check``（掷骰前认领）。"""
+    return _effect("祝福", [_change("system.bonuses.abilities.check", "1d4")])
+
+
+def _guidance_effect(*, count: int = 3) -> dict:
+    """神导术：midi-qol 的 ``flags.midi-qol.optional.guidance.*``。"""
+    return _effect(
+        "神导术",
+        [
+            _change("flags.midi-qol.optional.guidance.label", "神导术", ec.MODE_OVERRIDE),
+            _change("flags.midi-qol.optional.guidance.count", count, ec.MODE_OVERRIDE),
+            _change("flags.midi-qol.optional.guidance.check.all", "1d4", ec.MODE_OVERRIDE),
+        ],
+    )
+
+
+class FakeContext:
+    """只够工具层用的房间上下文：一个成员 + dnd5e 规则集。"""
+
+    def __init__(self, card: dict, room_id: str = "room-bonus", room_dir=None) -> None:
+        self.room_dir = room_dir
+        self.room_id = room_id
+        self.config_dir = None
+        self.user_id = "u-pip"
+        self.tool_state = {}
+        self._card = card
+
+    def room_info(self) -> dict:
+        return {
+            "id": self.room_id,
+            "ruleset_id": "dnd5e",
+            "house_rules": {},
+            "members": [
+                {
+                    "user_id": 1,
+                    "username": "皮普",
+                    "character_card": self._card,
+                    "character_state": {},
+                }
+            ],
+        }
+
+
+def _roll(arguments: dict, card: dict | None = None) -> dict:
+    return dice_tools.roll_room_check(arguments, FakeContext(card or _card()), rng=_rng)
+
+
+def _check_request(**kwargs) -> CheckRequest:
+    payload = {"kind": "check", "name": "力量检定", "target": 15}
+    payload.update(kwargs)
+    return CheckRequest(**payload)
+
+
+# ---------------------------------------------------------------------------
+# a. 没有 bonus_terms 的回归
+# ---------------------------------------------------------------------------
+
+
+def test_without_bonus_terms_nothing_changes(plugins) -> None:
+    """没传 ``bonus_terms``：数值、detail、summary、骰桌字段都与旧行为一致。"""
+    plugin = _plugin()
+    card = _card([_bless_effect()])
+    outcome = plugin.checks.roll_outcome(card, _check_request(), rng=_rng)
+    assert outcome.total == D20 + STAT_MODIFIER
+    assert "bonus_dice" not in outcome.detail
+    assert "bonus_notes" not in outcome.detail
+    assert outcome.presentation["summary"] == f"力量检定：d20 [{D20}] + {STAT_MODIFIER} = 12，DC 15，失败。"
+
+    result = _roll({"player_name": "皮普", "name": "力量检定", "dc": 15})
+    assert result["total"] == 12
+    assert result["success"] is False
+    # 骰桌只有 d20 一组：可选加值没选中时绝不凭空多出骰组。
+    assert "terms" not in result
+    assert "optional_bonuses" not in result
+    assert "bonus_notes" not in result
+    assert result["summary"] == f"力量检定：d20 [{D20}] + {STAT_MODIFIER} = 12，DC 15，失败。"
+
+
+@pytest.mark.parametrize("empty", [None, []])
+def test_empty_bonus_terms_is_identical_to_absent(plugins, empty) -> None:
+    """``bonus_terms=None`` / ``[]`` 与完全不传逐字段一致（空值不等于「掷 0」）。"""
+    baseline = _roll({"player_name": "皮普", "name": "力量检定", "dc": 15})
+    with_empty = _roll({"player_name": "皮普", "name": "力量检定", "dc": 15, "bonus_terms": empty})
+    # 整条结果（含 visible_message / metadata）逐字节相同，不只是数值相同。
+    assert _json_of(with_empty) == _json_of(baseline)
+    assert "terms" not in with_empty
+    assert "bonus_notes" not in with_empty
+
+
+def _json_of(payload: dict) -> str:
+    """整条结果序列化：用来断言「某个键根本不存在」（含嵌套）。"""
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+
+
+# ---------------------------------------------------------------------------
+# b. bonus_terms 真掷
+# ---------------------------------------------------------------------------
+
+
+def test_bonus_terms_are_rolled_into_total_and_summary(plugins) -> None:
+    plugin = _plugin()
+    card = _card()
+    outcome = plugin.checks.roll_outcome(
+        card, _check_request(extra={"bonus_terms": ["+1d4"]}), rng=_rng
+    )
+    # 10 + 2 + 3 = 15
+    assert outcome.total == D20 + STAT_MODIFIER + D4
+    assert outcome.detail["bonus_dice"] == [
+        {"label": "1d4", "formula": "1d4", "sides": 4, "value": D4}
+    ]
+    assert outcome.presentation["summary"] == "力量检定：d20 [10] + 2 + 3（1d4） = 15，DC 15，成功。"
+    # 骰子本体仍是那一枚 d20：加值骰不进 base dice（否则优势/大成功判定会被污染）。
+    assert outcome.dice == (D20,)
+    assert outcome.detail["natural"] == D20
+
+
+def test_bonus_terms_label_flows_into_summary(plugins) -> None:
+    plugin = _plugin()
+    outcome = plugin.checks.roll_outcome(
+        _card(),
+        _check_request(extra={"bonus_terms": [{"formula": "+1d4", "label": "祝福"}]}),
+        rng=_rng,
+    )
+    assert outcome.total == 15
+    assert outcome.detail["bonus_dice"][0]["label"] == "祝福"
+    assert outcome.presentation["summary"] == "力量检定：d20 [10] + 2 + 3（祝福） = 15，DC 15，成功。"
+
+
+def test_bonus_terms_reach_the_dice_table(plugins) -> None:
+    """工具层：加值骰在骰桌上是一组额外骰（+1d4 直接可见），摘要不重复括号。"""
+    result = _roll({"player_name": "皮普", "name": "力量检定", "dc": 15, "bonus_terms": ["+1d4"]})
+    assert result["total"] == 15
+    assert result["success"] is True
+    assert result["terms"] == [
+        {"expression": "1d20", "count": 1, "sides": 20, "rolls": [D20], "total": D20},
+        {"expression": "1d4", "count": 1, "sides": 4, "rolls": [D4], "total": D4, "label": "1d4"},
+    ]
+    assert result["optional_bonuses"] == [
+        {"label": "1d4", "formula": "1d4", "sides": 4, "value": D4}
+    ]
+    assert result["summary"] == "力量检定：d20 [10] + 2 + 3（1d4） = 15，DC 15，成功。"
+
+
+def test_use_optional_ids_resolve_to_formulas(plugins) -> None:
+    """``use_optional`` 点名清单里的 id：解析不到的不猜，解析到的才进 bonus_terms。"""
+    card = _card([_bless_effect(), _guidance_effect()])
+    result = _roll(
+        {
+            "player_name": "皮普",
+            "name": "力量检定",
+            "dc": 15,
+            "use_optional": ["midi:guidance", "midi:nope"],
+        },
+        card,
+    )
+    assert result["total"] == 15
+    assert result["optional_bonuses"] == [
+        {"label": "神导术", "formula": "1d4", "sides": 4, "value": D4}
+    ]
+    # 不认识的 id 只记一条说明，不改数值。
+    assert result["bonus_notes"] == ["可选加值「midi:nope」不在本次判定的可用清单里，已忽略。"]
+
+
+def test_dry_run_lists_options_without_rolling(plugins) -> None:
+    """``dry_run`` 只回清单：没有 total，也没有任何骰面。"""
+    card = _card([_bless_effect(), _guidance_effect()])
+    result = dice_tools.execute_roll_dnd5e_check(
+        {"player_name": "皮普", "name": "力量检定", "dry_run": True}, FakeContext(card)
+    )
+    assert result["dry_run"] is True
+    assert [item["id"] for item in result["bonus_options"]] == [
+        "dice:bonuses.abilities.check",
+        "midi:guidance",
+    ]
+    assert result["summary"] == "力量检定的可选加值：祝福（+1d4）、神导术。玩家选中后才掷（use_optional 或 bonus_terms）。"
+    for key in ("total", "rolls", "terms", "success", "visible_message"):
+        assert key not in result
+
+
+# ---------------------------------------------------------------------------
+# c. 非法加值骰式：跳过、记说明、绝不抛
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "term",
+    ["abc", "", "   ", "1d4+1d4", "1d", "d", "x" * 40, "1d4; DROP TABLE", True, None, 7],
+)
+def test_illegal_bonus_terms_are_skipped(plugins, term) -> None:
+    """非法条目一条条跳过：数值回落成「没有加值」，并留下可读说明。"""
+    plugin = _plugin()
+    outcome = plugin.checks.roll_outcome(
+        _card(), _check_request(extra={"bonus_terms": [term]}), rng=_rng
+    )
+    assert outcome.total == D20 + STAT_MODIFIER
+    assert "bonus_dice" not in outcome.detail
+    notes = outcome.detail["bonus_notes"]
+    assert isinstance(notes, list) and len(notes) == 1
+    assert notes[0].startswith("跳过")
+
+
+def test_illegal_terms_do_not_break_valid_ones(plugins) -> None:
+    result = _roll(
+        {"player_name": "皮普", "name": "力量检定", "dc": 15, "bonus_terms": ["abc", "+1d4"]}
+    )
+    assert result["total"] == 15
+    assert len(result["terms"]) == 2
+    assert result["bonus_notes"] == ["跳过可选加值「abc」：不是合法的骰式（如 1d4）。"]
+
+
+def test_more_than_five_terms_are_capped(plugins) -> None:
+    """一次检定最多 5 条加值骰式：条数上限写死在插件里，超出部分记说明。"""
+    result = _roll(
+        {"player_name": "皮普", "name": "力量检定", "dc": 15, "bonus_terms": ["+1d4"] * 6}
+    )
+    # 10 + 2 + 5×3（第 6 条被条数上限丢掉）
+    assert result["total"] == D20 + STAT_MODIFIER + 5 * D4
+    assert len(result["terms"]) == 1 + 5
+    assert result["bonus_notes"] == ["可选加值最多 5 条，其余已忽略。"]
+
+
+def test_empty_string_terms_are_dropped_before_the_roll(plugins) -> None:
+    """空串/空白在工具层就被丢掉：既不掷，也不进说明（不算「非法骰式」）。"""
+    result = _roll(
+        {"player_name": "皮普", "name": "力量检定", "dc": 15, "bonus_terms": ["", "  "]}
+    )
+    assert result["total"] == 12
+    assert "terms" not in result
+    assert "bonus_notes" not in result
+
+
+# ---------------------------------------------------------------------------
+# d. bonus_options 的四类过滤（Bless + Guidance 样本）
+# ---------------------------------------------------------------------------
+
+
+def _option_ids(card: dict, request: CheckRequest) -> list[str]:
+    return [str(item["id"]) for item in _plugin().checks.bonus_options(card, request)]
+
+
+def test_bonus_options_are_filtered_by_check_kind(plugins) -> None:
+    card = _card(
+        [
+            _bless_effect(),
+            _guidance_effect(),
+            _effect("守护", [_change("flags.midi-qol.optional.warding.save.all", "1d4", ec.MODE_OVERRIDE)]),
+            _effect("打击", [_change("flags.midi-qol.optional.strike.attack.all", "1d6", ec.MODE_OVERRIDE)]),
+        ]
+    )
+    # 属性检定：卡面 bonuses.abilities.check + midi optional 的 check 字段。
+    assert _option_ids(card, _check_request(kind="check", name="力量检定")) == [
+        "dice:bonuses.abilities.check",
+        "midi:guidance",
+    ]
+    # 技能检定：同一批路径 + skills.<skill>.check；神导术按 skill 归类。
+    skill_ids = _option_ids(card, _check_request(kind="check", name="察觉检定"))
+    assert skill_ids == ["dice:bonuses.abilities.check", "midi:guidance"]
+    skills = {item["id"]: item["kind"] for item in _plugin().checks.bonus_options(card, _check_request(name="察觉检定"))}
+    assert skills["midi:guidance"] == "skill"
+    # 豁免：只认 bonuses.abilities.save / optional 的 save 字段。
+    assert _option_ids(card, _check_request(kind="save", name="敏捷豁免")) == ["midi:warding"]
+    # 攻击：只认 bonuses.<kind>.attack / optional 的 attack 字段。
+    assert _option_ids(card, _check_request(kind="attack", name="攻击")) == ["midi:strike"]
+
+
+def test_bonus_options_describe_each_option(plugins) -> None:
+    options = _plugin().checks.bonus_options(_card([_bless_effect(), _guidance_effect()]), _check_request())
+    assert options[0] == {
+        "id": "dice:bonuses.abilities.check",
+        "label": "祝福（+1d4）",
+        "formula": "1d4",
+        "source": "祝福",
+        "kind": "check",
+        "count": 0,
+    }
+    assert options[1] == {
+        "id": "midi:guidance",
+        "label": "神导术",
+        "formula": "1d4",
+        "source": "optional.guidance",
+        "kind": "check",
+        "count": 3,
+    }
+
+
+def test_bonus_options_skip_inactive_and_plain_effects(plugins) -> None:
+    """没激活的效果、非骰式加值都不进清单（可选加值只能是「掷一次才知道」的骰式）。"""
+    inactive = _effect("未激活的祝福", [_change("system.bonuses.abilities.check", "1d4")], transfer=False)
+    disabled = _effect("关掉的祝福", [_change("system.bonuses.abilities.check", "1d4")], disabled=True)
+    flat = _effect("固定加值", [_change("system.bonuses.abilities.check", 2)])
+    card = _card([inactive, disabled, flat])
+    assert _plugin().checks.bonus_options(card, _check_request()) == []
+
+
+def test_bonus_options_are_empty_for_unknown_check_names(plugins) -> None:
+    """认不出检定名时清单为空：可选加值只出现在它真能生效的判定上。"""
+    card = _card([_bless_effect(), _guidance_effect()])
+    assert _plugin().checks.bonus_options(card, _check_request(name="皮普")) == []
+
+
+# ---------------------------------------------------------------------------
+# e. flags.midi-qol.optional.* 的分级
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "flags.midi-qol.optional.bless.label",
+        "flags.midi-qol.optional.bless.count",
+        "flags.midi-qol.optional.bless.activation",
+        "flags.midi-qol.optional.bless.check",
+        "flags.midi-qol.optional.bless.check.all",
+        "flags.midi-qol.optional.bless.save",
+        "flags.midi-qol.optional.bless.skill",
+        "flags.midi-qol.optional.bless.attack",
+    ],
+)
+def test_optional_flag_paths_are_full_tier(plugins, path) -> None:
+    assert ec.classify_path(path)[2] == ec.TIER_FULL
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["flags.midi-qol.optional.bless.damage.all", "flags.midi-qol.optional.bless.dnd5e.item"],
+)
+def test_unconsumed_optional_fields_stay_stored(plugins, path) -> None:
+    """其余子字段仍只记录：没有消费方就别假装生效。"""
+    assert ec.classify_path(path)[2] == ec.TIER_STORED
+
+
+def test_optional_records_are_full_in_the_effective_sheet(plugins) -> None:
+    """分级不只写在 schema 上：激活的神导术记录本身落 full。"""
+    view = ec.effective_sheet(_card([_guidance_effect()])["sheet"])
+    records = {record["key"]: record for record in view.records}
+    check_record = records["flags.midi-qol.optional.guidance.check.all"]
+    assert check_record["tier"] == ec.TIER_FULL
+    assert check_record["active"] is True
+    # 未被消费的字段仍如实留在 stored 里（同一条效果）。
+    stored = ec.effective_sheet(
+        _card([_effect("神导术", [_change("flags.midi-qol.optional.guidance.damage.all", "1d4", ec.MODE_OVERRIDE)])])[
+            "sheet"
+        ]
+    )
+    assert {record["key"] for record in stored.stored} == {"flags.midi-qol.optional.guidance.damage.all"}
+
+
+# ---------------------------------------------------------------------------
+# f. apply_bonus_options：只改结算参数，且只在 pending 态生效
+# ---------------------------------------------------------------------------
+
+
+def _plan() -> dict:
+    return {
+        "mode": "standard",
+        "expression": "1d20",
+        "count": 1,
+        "sides": 20,
+        "candidates": [],
+        "check": None,
+        "options": [{"id": "midi:guidance", "label": "神导术", "formula": "1d4"}],
+    }
+
+
+@pytest.fixture
+def pending_request(monkeypatch):
+    """造一个待投掷请求；返回 ``(room_id, request_id, 选中记录)``，结束时清理。"""
+    monkeypatch.setattr(player_roll, "_BROADCASTER", lambda event, payload: None)
+    selected: list[list[str]] = []
+    created: list[tuple[str, str]] = []
+
+    def make(*, with_callback: bool = True, room_id: str = "room-bonus-f") -> tuple[str, str]:
+        def on_bonus_select(ids: list[str]) -> list[dict]:
+            selected.append(list(ids))
+            return [
+                {"id": item, "label": "神导术", "formula": "1d4"}
+                for item in ids
+            ]
+
+        request_id, error = player_roll.create_roll_request(
+            # 请求本身不读角色卡：这一层只测「选择接口」，不需要规则集。
+            FakeContext({}, room_id=room_id),
+            _plan(),
+            lambda: {"summary": "力量检定：d20 [10] + 2 = 12"},
+            roller_user_id="u-pip",
+            roller_name="皮普",
+            tool_name="dnd5e.roll_check",
+            on_bonus_select=on_bonus_select if with_callback else None,
+        )
+        assert error == "" and request_id
+        created.append((room_id, request_id))
+        return room_id, request_id
+
+    yield make, selected
+    for room_id, request_id in created:
+        player_roll.cancel_roll(room_id, request_id)
+
+
+def test_apply_bonus_options_records_the_selection(pending_request) -> None:
+    make, selected = pending_request
+    room_id, request_id = make()
+    applied, error = player_roll.apply_bonus_options(room_id, request_id, "u-pip", ["midi:guidance"])
+    assert error == ""
+    assert applied == [{"id": "midi:guidance", "label": "神导术", "formula": "1d4"}]
+    assert selected == [["midi:guidance"]]
+    # 「不加」= 空列表，同样是一次合法选择（结算回默认状态）。
+    applied, error = player_roll.apply_bonus_options(room_id, request_id, "u-pip", [])
+    assert (applied, error) == ([], "")
+    assert selected[-1] == []
+
+
+def test_apply_bonus_options_rejects_after_the_roll(pending_request) -> None:
+    make, _selected = pending_request
+    room_id, request_id = make()
+    result, error = player_roll.resolve_roll(room_id, request_id, "u-pip")
+    assert error == "" and result["summary"] == "力量检定：d20 [10] + 2 = 12"
+    # 非 pending（已投掷 / 等待确认）态：拒绝，且不再调用结算闭包。
+    applied, error = player_roll.apply_bonus_options(room_id, request_id, "u-pip", ["midi:guidance"])
+    assert applied is None
+    assert error == "already_rolled"
+
+
+def test_apply_bonus_options_rejects_unknown_request_and_other_users(pending_request) -> None:
+    make, _selected = pending_request
+    room_id, request_id = make()
+    assert player_roll.apply_bonus_options(room_id, "roll-does-not-exist", "u-pip", []) == (None, "not_found")
+    # 只有被点名的投掷者能选；管理员走 force（这里不给）。
+    assert player_roll.apply_bonus_options(room_id, request_id, "u-other", ["midi:guidance"]) == (
+        None,
+        "forbidden",
+    )
+
+
+def test_apply_bonus_options_needs_a_bonus_callback(pending_request) -> None:
+    make, _selected = pending_request
+    room_id, request_id = make(with_callback=False)
+    assert player_roll.apply_bonus_options(room_id, request_id, "u-pip", ["midi:guidance"]) == (
+        None,
+        "unsupported",
+    )
+
+
+def test_pending_payload_lists_bonus_options(pending_request) -> None:
+    """清单随 pending 一起下发：前端据此渲染选项按钮（空数组 = 老流程不变）。"""
+    make, _selected = pending_request
+    room_id, request_id = make()
+    info = player_roll.list_pending(room_id)
+    assert [item["request_id"] for item in info] == [request_id]
+    state = player_roll.get_pending(room_id, request_id)
+    assert state["options"] == [{"id": "midi:guidance", "label": "神导术", "formula": "1d4"}]

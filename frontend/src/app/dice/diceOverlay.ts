@@ -10,6 +10,8 @@ class DiceOverlayView {
     private labelElement: HTMLElement;
     private statusElement: HTMLElement;
     private actionElement: HTMLElement;
+    /** 可选加值那一行：只有真给了可选项才创建（老流程的 DOM 不变）。 */
+    private bonusElement: HTMLElement | null = null;
     private plan: DicePlan;
 
     constructor(host: HTMLElement, plan: DicePlan, requestId: string, attach = true) {
@@ -43,7 +45,7 @@ class DiceOverlayView {
         this.labelElement.textContent = dicePlanLabel(this.plan);
     }
 
-    setWaiting(name: string, canThrow: boolean, onThrow: () => void): void {
+    setWaiting(name: string, canThrow: boolean, onThrow: () => void | Promise<unknown>): void {
         this.root.dataset.state = "pending";
         this.statusElement.textContent = canThrow
             ? `轮到你投掷：点击「投掷」或输入 /roll`
@@ -59,10 +61,77 @@ class DiceOverlayView {
             button.textContent = "投掷";
             button.addEventListener("click", () => {
                 button.disabled = true;
-                onThrow();
+                // 投掷没能开始（可选加值提交失败等）时把按钮恢复可点，别让玩家卡死；
+                // 正常投掷期间按钮已被 setRolling/freeze 移除，恢复它没有任何副作用。
+                void Promise.resolve(onThrow()).catch(() => {}).finally(() => {
+                    if (button.isConnected) button.disabled = false;
+                });
             });
             this.actionElement.appendChild(button);
         }
+    }
+
+    /**
+     * 掷骰前的可选加值（祝福 +1d4 / 神导术 +1d4）：多选按钮 + 「不加」。
+     *
+     * 只有服务端真的给了可选项才渲染——清单为空（或没这个字段）时连容器都不
+     * 创建，等待态与没有可选加值的老流程逐字节一致。默认一个都不选，
+     * 也就是「不加」；选中即回调，投掷前由调用方提交给服务端。
+     */
+    setBonusOptions(options: DiceBonusOption[] | null | undefined, onChange: (ids: string[]) => void): void {
+        const rows = (options || []).filter((item) => item && item.id && item.formula);
+        if (!rows.length) return;
+        if (!this.bonusElement) {
+            // 懒创建：没有可选项时 DOM 里不会多出这个节点。
+            this.bonusElement = document.createElement("div");
+            this.bonusElement.className = "dice-inline-bonus";
+            this.actionElement.parentElement?.insertBefore(this.bonusElement, this.actionElement);
+        }
+        const box = this.bonusElement;
+        box.innerHTML = "";
+        const hint = document.createElement("span");
+        hint.className = "dice-inline-bonus-hint";
+        hint.textContent = "可选加值（选中才掷）：";
+        box.appendChild(hint);
+        const selected = new Set<string>();
+        const chips: HTMLButtonElement[] = [];
+        const sync = (): void => {
+            chips.forEach((chip) => {
+                const on = selected.has(chip.dataset.optionId || "");
+                chip.classList.toggle("is-selected", on);
+                chip.setAttribute("aria-pressed", on ? "true" : "false");
+            });
+            onChange([...selected]);
+        };
+        const addChip = (label: string, title: string, optionId: string, onClick: () => void): HTMLButtonElement => {
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "btn btn-sm btn-outline-light dice-inline-option";
+            chip.textContent = label;
+            chip.title = title;
+            chip.dataset.optionId = optionId;
+            chip.setAttribute("aria-pressed", "false");
+            chip.addEventListener("click", () => {
+                onClick();
+                sync();
+            });
+            box.appendChild(chip);
+            return chip;
+        };
+        rows.forEach((option) => {
+            const id = String(option.id);
+            const formula = String(option.formula);
+            const count = Number(option.count || 0);
+            const label = `${option.label || id}（+${formula.replace(/^\+/, "")}）`;
+            const title = count > 0 ? `${label}，可用 ${count} 次` : label;
+            chips.push(
+                addChip(label, title, id, () => {
+                    if (selected.has(id)) selected.delete(id);
+                    else selected.add(id);
+                }),
+            );
+        });
+        addChip("不加", "不追加任何可选加值（默认）", "", () => selected.clear());
     }
 
     setRolling(): void {
@@ -72,6 +141,13 @@ class DiceOverlayView {
         this.actionElement.innerHTML = "";
         // 动画期间不展示结果数字：结果必须等于动画结束时朝上的骰面。
         this.result.innerHTML = "";
+        this.clearBonusOptions();
+    }
+
+    /** 清掉可选加值那一行（选中结果已经在提交前送到服务端）。 */
+    clearBonusOptions(): void {
+        this.bonusElement?.remove();
+        this.bonusElement = null;
     }
 
     setResult(snapshot: DiceResultSnapshot): void {
@@ -125,6 +201,7 @@ class DiceOverlayView {
         this.root.dataset.state = "finished";
         this.root.classList.add("is-finished");
         this.actionElement.innerHTML = "";
+        this.clearBonusOptions();
     }
 
     close(): void {

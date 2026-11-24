@@ -246,6 +246,32 @@
 .dice-inline-status.cancelled,
 .dice-inline-status.forced { color: var(--dice-danger-color, #ff9f8a); }
 
+/* 掷骰前的可选加值（祝福 / 神导术）：多选按钮 + 「不加」。没有可选项时该节点
+   根本不会被创建，等待态布局与老流程完全一致。 */
+.dice-inline-bonus {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 14px 0;
+}
+
+.dice-inline-bonus-hint {
+    font-size: 12px;
+    opacity: 0.75;
+}
+
+.dice-inline-option {
+    font-size: 12px;
+    padding: 2px 8px;
+}
+
+.dice-inline-option.is-selected {
+    border-color: var(--dice-warning-color, #ffd166);
+    color: var(--dice-warning-color, #ffd166);
+    opacity: 1;
+}
+
 .dice-inline-actions {
     display: flex;
     justify-content: flex-end;

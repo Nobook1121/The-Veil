@@ -66,6 +66,9 @@ class PendingRoll:
     confirmed: bool = False
     # 物理骰面结果：由客户端上报骰子落定后朝上的面，服务端只做结算。
     face_resolver: Callable[[list[int]], dict[str, Any]] | None = None
+    # 掷骰前的「可选加值」选择回调（神导术 / 祝福）：收到选中编号后由工具层
+    # 重建结算闭包（把 formula 合进 bonus_terms），返回实际生效的加值清单。
+    on_bonus_select: Callable[[list[str]], list[dict[str, Any]]] | None = None
     # AI 自动投掷：无需玩家点击，所有客户端收到请求后直接播放动画。
     auto_roll: bool = False
     throw_seed: int | None = None
@@ -179,6 +182,12 @@ def _reroll_state(pending: PendingRoll) -> dict[str, Any]:
     }
 
 
+def _bonus_options(pending: PendingRoll) -> list[dict[str, Any]]:
+    """本次投掷可用选的「可选加值」（没有就是空数组，老流程不受影响）。"""
+    rows = pending.plan.get("options")
+    return [dict(item) for item in rows if isinstance(item, dict)] if isinstance(rows, list) else []
+
+
 def _plan_payload(pending: PendingRoll) -> dict[str, Any]:
     return {
         "room_id": pending.room_id,
@@ -187,6 +196,8 @@ def _plan_payload(pending: PendingRoll) -> dict[str, Any]:
         "roller": {"user_id": pending.roller_user_id, "username": pending.roller_name},
         "check": pending.plan.get("check"),
         "plan": pending.plan,
+        # 掷骰前可选的加值骰（神导术 +1d4 / 祝福 +1d4）：玩家自己决定加不加。
+        "options": _bonus_options(pending),
         "reroll": _reroll_state(pending),
         "expires_at": pending.expires_at,
         # 物理结果模式下客户端需要知道是否自动投掷、以及本次投掷的确定性种子。
@@ -206,6 +217,7 @@ def _state_payload(pending: PendingRoll) -> dict[str, Any]:
         "roller": {"user_id": pending.roller_user_id, "username": pending.roller_name},
         "plan": pending.plan,
         "tool_name": pending.tool_name,
+        "options": _bonus_options(pending),
         "reroll": _reroll_state(pending),
         "expires_at": pending.expires_at,
         "physics": pending.face_resolver is not None,
@@ -296,6 +308,7 @@ def wait_for_player_roll(
     tool_name: str = "",
     face_resolver: Callable[[list[int]], dict[str, Any]] | None = None,
     auto_roll: bool = False,
+    on_bonus_select: Callable[[list[str]], list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """创建待投掷请求并阻塞等待玩家；返回解析后的工具结果。"""
     room_id = str(getattr(context, "room_id", "") or "")
@@ -344,6 +357,7 @@ def wait_for_player_roll(
         reroll_limit=limit,
         face_resolver=face_resolver,
         auto_roll=bool(auto_roll) and face_resolver is not None,
+        on_bonus_select=on_bonus_select,
     )
     with _LOCK:
         _PENDING[request_id] = pending
@@ -392,6 +406,7 @@ def create_roll_request(
     tool_name: str = "",
     face_resolver: Callable[[list[int]], dict[str, Any]] | None = None,
     auto_roll: bool = False,
+    on_bonus_select: Callable[[list[str]], list[dict[str, Any]]] | None = None,
 ) -> tuple[str | None, str]:
     """创建待投掷请求但不阻塞调用线程；返回 ``(request_id, error)``。
 
@@ -425,6 +440,7 @@ def create_roll_request(
         reroll_limit=limit,
         face_resolver=face_resolver,
         auto_roll=bool(auto_roll) and face_resolver is not None,
+        on_bonus_select=on_bonus_select,
     )
     with _LOCK:
         _PENDING[request_id] = pending
@@ -434,6 +450,44 @@ def create_roll_request(
     timer.daemon = True
     timer.start()
     return request_id, ""
+
+
+def apply_bonus_options(
+    room_id: str,
+    request_id: str,
+    user_id: Any,
+    options: list[Any] | None,
+    *,
+    force: bool = False,
+) -> tuple[list[dict[str, Any]] | None, str]:
+    """掷骰前记录玩家选中的「可选加值」，返回 ``(生效清单, error)``。
+
+    只改结算闭包里的参数（``bonus_terms``），不动阻塞模型：请求仍是
+    ``pending``，之后 ``/begin``、``/roll`` 或超时自动投掷都按新参数结算。
+    空列表 = 玩家明确选择「不加」，等价于默认状态。
+    """
+    pending = _find(room_id, request_id)
+    if pending is None:
+        return None, "not_found"
+    with pending.lock:
+        if pending.state != "pending":
+            return None, "already_rolled"
+        if pending.on_bonus_select is None:
+            return None, "unsupported"
+        if not force and str(user_id) != pending.roller_user_id:
+            return None, "forbidden"
+        ids = [str(item).strip() for item in (options or []) if str(item or "").strip()]
+        applied = list(pending.on_bonus_select(ids[:10]) or [])
+    _log(
+        pending.room_dir,
+        f"{pending.roller_name} 选择了可选加值：{'、'.join(str(item.get('label') or item.get('formula') or '') for item in applied) or '不加'}",
+        actor=pending.roller_name,
+        room_id=room_id,
+        请求ID=request_id,
+        工具=pending.tool_name,
+        可选加值=[dict(item) for item in applied],
+    )
+    return applied, ""
 
 
 def _expire(request_id: str) -> None:

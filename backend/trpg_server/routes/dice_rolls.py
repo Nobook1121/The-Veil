@@ -252,6 +252,48 @@ def _roll_state(room_id: str, request_id: str) -> dict[str, Any]:
     }
 
 
+@bp.route("/api/rooms/<room_id>/dice-requests/<request_id>/options", methods=["POST"])
+def select_dice_options(room_id, request_id):
+    """掷骰前选择「可选加值」（神导术 +1d4 / 祝福 +1d4）。
+
+    只改这次投掷的结算参数，不推进状态机：选完仍然要投掷（``/begin`` 或
+    ``/roll``）。空数组 = 明确选择「不加」。
+    """
+    login_error = _require_login()
+    if login_error:
+        return login_error
+    _path, info = _find_room(room_id)
+    if not info:
+        return error_response("Room not found", 404, "Room not found")
+    if not _can_access(info):
+        return _denied(room_id)
+    payload = request.get_json(silent=True) or {}
+    raw = payload.get("options")
+    if raw is None:
+        raw = []
+    if not isinstance(raw, list):
+        return error_response("options must be a list of option ids", 400, "Invalid options")
+    applied, error = player_roll.apply_bonus_options(
+        room_id,
+        request_id,
+        session.get("user_id"),
+        raw,
+        force=_can_manage(info),
+    )
+    if error == "not_found":
+        return error_response("Dice request not found", 404, "Dice request not found")
+    if error == "forbidden":
+        return error_response("Only the requested player may choose options", 403, "Forbidden")
+    if error == "already_rolled":
+        return error_response("Dice request already rolled", 409, "Already rolled")
+    if error == "unsupported":
+        return error_response("This dice request has no optional bonuses", 409, "No options")
+    return success_response(
+        {"request_id": request_id, "options": applied or [], **_roll_state(room_id, request_id)},
+        "Dice options applied",
+    )
+
+
 @bp.route("/api/rooms/<room_id>/dice-requests/<request_id>/reroll", methods=["POST"])
 def reroll_dice_request(room_id, request_id):
     login_error = _require_login()

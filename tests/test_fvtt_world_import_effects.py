@@ -7,8 +7,8 @@
 
 - heroes 包 41 条条目级效果全部收进 ``ActorIndex.item_effects``（三层复合键
   ``<actorId>.<itemId>.<effectId>``，``_id`` 写回，与 items 同款做法）；
-- 41 条全部挂到对应物品/角色卡，汇总计数如实（57 条 change：52 条接入数值 /
-  5 条已记录但没有消费方 / 0 条在镜像模型之外）；
+- 41 条全部挂到对应物品/角色卡，汇总计数如实（57 条 change：56 条接入数值 /
+  1 条已记录但没有消费方 / 0 条在镜像模型之外）；
 - flags/ATL/activities 这类模块/前端字段**不再丢弃**：引擎镜像模型照样
   记下，没有消费方的分级为 stored（「已记录·暂无消费方」）；``ATL.light.*``
   例外——它是棋子光源，有消费方（刀 3），分级 full；真正的外来命名空间才
@@ -54,11 +54,17 @@ SIXIAN_ZIP = REPO_ROOT / "docs" / "样本" / "sixianyuchanmian-1.0.1.zip"
 #: 刀 3 起 ``ATL.light.*``（heroes 4 条）同样从 stored 升 full：它的消费方是
 #: 地图棋子光源（``effect.detail.light`` → ``dnd5e_plugin.map_link`` →
 #: ``veil-map.set_token_light_for_user``）。于是 heroes 的账目从 48/9 变 52/5。
+#:
+#: 刀 2 起 ``flags.midi-qol.optional.*``（heroes 4 条：神导术的 label/count/
+#: check.all/skill.all）也升 full：它的消费方是「掷骰前可选加值」清单
+#: （``checks.bonus_options`` → ``dnd5e.roll_check`` 的 ``bonus_terms``）。
+#: 于是 heroes 的账目再变 56/1——只剩 ``flags.dnd5e.halflingNimbleness``
+#: 一条没有消费方（sixian 包不含 optional，仍是 15/1）。
 HEROES_EFFECTS = {
     "documents": 41,
     "changes": 57,
-    "full": 52,
-    "stored": 5,
+    "full": 56,
+    "stored": 1,
     "unsupported": 0,
     "transfer": 8,
 }
@@ -206,8 +212,10 @@ def test_heroes_stored_effects_are_kept_not_dropped(heroes) -> None:
     sheet = _character(heroes.converted, "半身人诗人")["card"]["sheet"]
     view = effective_sheet(sheet)
     stored_keys = {record["key"] for record in view.stored}
-    # 半身人幸运已接进战斗（full）；没有消费方的是灵巧/可选加值。
+    # 半身人幸运仍没有消费方（灵巧不参与战斗派生）；可选加值（神导术）从刀 2
+    # 起有了消费方（掷骰前清单），不再落在这里。
     assert "flags.dnd5e.halflingNimbleness" in stored_keys
+    assert not [key for key in stored_keys if ".optional." in key]
     # ATL.light.bright **有**消费方（棋子光源，刀 3）：它落在 stored 只因为承载
     # 它的 Faerie Fire 效果没激活——理由必须是 inactive，而不是「没有消费方」。
     light_records = [record for record in view.stored if record["key"] == "ATL.light.bright"]

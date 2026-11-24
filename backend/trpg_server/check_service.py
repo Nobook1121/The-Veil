@@ -280,6 +280,56 @@ def _rewrite_visible(result: Mapping[str, Any], summary: str) -> None:
         message["content"] = summary
 
 
+def _bonus_terms(dice_faces: list[int], bonus_items: list[Any]) -> list[dict[str, Any]]:
+    """``detail["bonus_dice"]`` → 骰桌 ``terms``（d20 组 + 每个可选加值骰一组）。
+
+    没有可选加值时返回空列表：``terms`` 不是必填键，老路径的骰桌照旧按
+    ``expression`` + ``rolls`` 渲染，行为逐字节不变。
+    """
+    rows = [item for item in bonus_items if isinstance(item, Mapping)]
+    if not rows:
+        return []
+    faces = [int(item) for item in dice_faces] or [0]
+    terms: list[dict[str, Any]] = [
+        {
+            "expression": f"{len(faces)}d20",
+            "count": len(faces),
+            "sides": 20,
+            "rolls": faces,
+            "total": sum(faces),
+        }
+    ]
+    for item in rows:
+        sides = int(item.get("sides") or 0)
+        if sides <= 0:
+            continue
+        value = int(item.get("value") or 0)
+        terms.append(
+            {
+                "expression": f"1d{sides}",
+                "count": 1,
+                "sides": sides,
+                "rolls": [value],
+                "total": value,
+                # 骰桌上给这一组标出来源（如「神导术」）。
+                "label": str(item.get("label") or ""),
+            }
+        )
+    return terms if len(terms) > 1 else []
+
+
+def _bonus_note(bonus_items: list[Any]) -> str:
+    """可选加值的一句话小结：``神导术 +3、祝福 +1``。"""
+    parts: list[str] = []
+    for item in bonus_items:
+        if not isinstance(item, Mapping):
+            continue
+        value = int(item.get("value") or 0)
+        label = str(item.get("label") or item.get("formula") or "可选加值")
+        parts.append(f"{label} {'+' if value >= 0 else '-'}{abs(value)}")
+    return "、".join(parts)
+
+
 def run_room_check_outcome(
     member: Mapping[str, Any],
     *,
@@ -317,15 +367,23 @@ def run_room_check_outcome(
     roller = rng
     if faces is not None:
         face_iter = iter(faces)
+        # 客户端只上报计划表达式里的 d20 骰面（1 枚，优势/劣势 2 枚）。玩家选中的
+        # 「可选加值骰」（+1d4 之类）不在计划表达式里，由服务端补掷——否则骰面不够
+        # 会把整次检定打掉。
+        d20_faces = 2 if (advantage or disadvantage) else 1
 
         def roller(sides: int) -> int:
-            try:
-                face = int(next(face_iter))
-            except StopIteration as exc:
-                raise ValueError("not enough dice faces for this check") from exc
-            if not 1 <= face <= int(sides):
-                raise ValueError("dice face out of range")
-            return face
+            nonlocal d20_faces
+            if int(sides) == 20 and d20_faces > 0:
+                d20_faces -= 1
+                try:
+                    face = int(next(face_iter))
+                except StopIteration as exc:
+                    raise ValueError("not enough dice faces for this check") from exc
+                if not 1 <= face <= 20:
+                    raise ValueError("dice face out of range")
+                return face
+            return dice.random.randint(1, int(sides))
 
     payload = dict(extra or {})
     payload.setdefault("advantage", bool(advantage))
@@ -360,6 +418,13 @@ def run_room_check_outcome(
     success = bool(result.get("success"))
     if not summary:
         summary = f"{label}：d20 {dice_faces} = {total}，DC {target_value}，{degree or '结果未知'}。"
+    # 可选加值（神导术 / 祝福）：detail.bonus_dice → 骰桌的额外骰组 + 摘要里的一句话。
+    bonus_items = detail.get("bonus_dice") if isinstance(detail.get("bonus_dice"), list) else []
+    bonus_terms = _bonus_terms(dice_faces, bonus_items)
+    if bonus_terms:
+        bonus_note = _bonus_note(bonus_items)
+        if bonus_note and not any(str(item.get("label") or "") in summary for item in bonus_items):
+            summary = f"{summary}（{bonus_note}）"
     result.update(
         {
             "player_name": resolved_name,
@@ -387,6 +452,15 @@ def run_room_check_outcome(
             "summary": summary,
         }
     )
+    if bonus_terms:
+        # 骰桌按 ``terms`` 渲染骰组：d20 组 + 每个可选加值骰一组（+1d4 直接可见）。
+        result["terms"] = bonus_terms
+        result["optional_bonuses"] = [dict(item) for item in bonus_items if isinstance(item, Mapping)]
+    plugin_notes = detail.get("bonus_notes")
+    if isinstance(plugin_notes, list) and plugin_notes:
+        # 被跳过的加值骰式（非法/求值失败/超条数）：如实回给工具层，
+        # 别让模型以为那条加值真的生效了。没有加值时这段不会触发。
+        result["bonus_notes"] = [str(item) for item in plugin_notes]
     result["visible_message"] = dice._result_message(
         summary,
         "check.roll_room_check",

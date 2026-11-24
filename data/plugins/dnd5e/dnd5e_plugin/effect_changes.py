@@ -203,6 +203,15 @@ ACTIVITY_OVER_TIME_DND5E_SEGMENT = ACTIVITY_OVER_TIME_MIDI_SEGMENT
 MIDI_QOL_CRITICAL_MIN = 2
 MIDI_QOL_CRITICAL_MAX = 20
 
+#: midi-qol 的「可选加值」（Guidance / Bless 这类掷骰前可选的一次性加值）。
+#: 真世界写在 ``flags.midi-qol.optional.<name>.{label,count,activation,check}``，
+#: 值通常是骰式（``1d4``）。它有消费方：``checks.bonus_options`` 把它列成
+#: 「掷骰前可选加值」，玩家选中后由 ``dnd5e.roll_check`` 的 ``bonus_terms`` 真掷。
+OPTIONAL_BONUS_PREFIX = f"{_MIDI_PREFIX}optional."
+OPTIONAL_BONUS_NOTE = "掷骰前作为可选加值呈现（checks.bonus_options → dnd5e.roll_check）"
+#: ``optional.<name>`` 下真正被「可选加值」消费的子字段（其余只记录）。
+OPTIONAL_BONUS_FIELDS = ("label", "count", "activation", "check", "save", "skill", "attack")
+
 #: 镜像文档的顶层键：这些开头的路径已经是「文档根路径」，不再补 ``system.``。
 _ROOT_KEYS = (
     "system",
@@ -280,8 +289,15 @@ def _txt(tier: str = TIER_STORED, note: str = "", *, scope: str = SCOPE_ACTOR) -
     return Node("text", tier, note, scope)
 
 
-def _any(tier: str = TIER_STORED, note: str = "", *, scope: str = SCOPE_ACTOR) -> Node:
-    return Node("any", tier, note, scope)
+def _any(
+    tier: str = TIER_STORED,
+    note: str = "",
+    *,
+    scope: str = SCOPE_ACTOR,
+    children: Mapping[str, Any] | None = None,
+) -> Node:
+    """``any``：模块命名空间里的「原样记下」。也可以带少量显式子节点。"""
+    return Node("any", tier, note, scope, children)
 
 
 def _per_ability(**kwargs: Any) -> Node:
@@ -606,9 +622,24 @@ def _flags_node() -> Node:
         TIER_FULL,
         "回合末重复豁免：导入为 repeat_save，施法时挂载（回合末掷豁免，成功即移除）",
     )
+    # 可选加值（Guidance / Bless）：整条 ``optional.<name>`` 与它的四个关键子字段
+    # 都有消费方（掷骰前的「可选加值」清单），其余子字段（damage/dnd5e…）仍然只记录。
+    midi.children["optional"] = _obj(
+        {
+            "*": _any(
+                TIER_FULL,
+                OPTIONAL_BONUS_NOTE,
+                children={
+                    **{field: _any(TIER_FULL, OPTIONAL_BONUS_NOTE) for field in OPTIONAL_BONUS_FIELDS},
+                    "*": _any(TIER_STORED, "optional 的其余子字段（damage/dnd5e…）：只记录"),
+                },
+            )
+        },
+        note="midi-qol 可选加值（optional.<name>）：掷骰前由玩家决定是否加",
+    )
     midi.children["*"] = _any(
         TIER_STORED,
-        "其余 midi-qol 标志（grants/optional/…）：只记录，不模拟模块运行时",
+        "其余 midi-qol 标志（grants…）：只记录，不模拟模块运行时",
     )
     dnd5e_flags = _obj(
         {
@@ -1100,15 +1131,19 @@ def _walk(parts: Iterable[str], root: Node | None = None) -> Node | None:
     """在镜像 schema 上走路径；任一段没声明返回 ``None``。
 
     ``any`` 节点是**终止节点**（``flags.*`` / ``ATL.*`` / ``activities[…].*``）：
-    命中它之后整条路径都算接住了，再往下走就是模块自己的命名空间。
+    没有显式声明的子路径都归它。它也可以带少量显式子节点（midi-qol 的
+    ``optional.<name>.{label,count,…}``）：声明的子路径按子节点分级，其余
+    照旧落回这个 ``any`` 节点——同一棵树上「精确声明」与「兜底记录」并存。
     """
     node: Node | None = root or MIRROR_SCHEMA
     for part in parts:
         if node is None:
             return None
-        if node.kind == "any":
-            return node
-        node = _child(node, part)
+        child = _child(node, part)
+        if child is not None:
+            node = child
+            continue
+        return node if node.kind == "any" else None
     return node
 
 
@@ -2385,6 +2420,33 @@ def effect_dice_bonus(view: EffectiveSheet, path: Any) -> str:
     return " + ".join(part for part in parts if part)
 
 
+def deferred_dice_bonus(
+    view: EffectiveSheet, paths: Iterable[Any]
+) -> list[tuple[str, dict[str, Any]]]:
+    """按路径筛出「被推迟的骰式加值」记录，返回 ``[(命中的路径, 记录), …]``。
+
+    给「掷骰前可选加值」用：``checks.bonus_options`` 传入本次检定可能命中的
+    路径（``bonuses.abilities.check`` / ``bonuses.skills.perception.check`` …），
+    这里只返回**已生效**（``deferred`` 只收激活效果）且值确实是骰式的记录。
+    路径比较走 :func:`_norm`，``system.`` 前缀有无都认。
+    """
+    wanted: dict[str, str] = {}
+    for path in paths:
+        norm = _norm(path)
+        if norm and norm not in wanted:
+            wanted[norm] = _text(path)
+    found: list[tuple[str, dict[str, Any]]] = []
+    for item in view.deferred:
+        if item.get("reason") != "formula":
+            continue
+        if not _text(item.get("value")):
+            continue
+        norm = _norm(item.get("key"))
+        if norm in wanted:
+            found.append((wanted[norm], item))
+    return found
+
+
 __all__ = [
     "ABILITY_KEYS",
     "ATTACK_KINDS",
@@ -2397,6 +2459,9 @@ __all__ = [
     "MIDI_QOL_CRITICAL_THRESHOLD_KEY",
     "MIDI_QOL_ROLL_MODES",
     "MIRROR_SCHEMA",
+    "OPTIONAL_BONUS_FIELDS",
+    "OPTIONAL_BONUS_NOTE",
+    "OPTIONAL_BONUS_PREFIX",
     "MODE_ADD",
     "MODE_CUSTOM",
     "MODE_DOWNGRADE",
@@ -2416,6 +2481,7 @@ __all__ = [
     "TIER_UNSUPPORTED",
     "annotate_sheet",
     "classify_path",
+    "deferred_dice_bonus",
     "effect_dice_bonus",
     "effect_entries",
     "effective_sheet",

@@ -95,6 +95,17 @@ interface DiceResultSnapshot {
     reroll?: DiceRerollState | null;
 }
 
+/**
+ * 掷骰前可选的加值骰（祝福 / 神导术）。服务端只清点，玩家选中才掷。
+ */
+interface DiceBonusOption {
+    id: string;
+    label: string;
+    formula: string;
+    /** 可用次数：0 = 不限。 */
+    count?: number;
+}
+
 interface DiceRequestPayload {
     room_id: string;
     request_id: string;
@@ -102,6 +113,8 @@ interface DiceRequestPayload {
     roller?: { user_id: string | number; username: string };
     check?: { name?: string | null; difficulty?: string | null; target?: number | null } | null;
     plan: DicePlan;
+    /** 可选的加值骰清单：空数组或缺失 = 本次投掷没有可选项（老流程不变）。 */
+    options?: DiceBonusOption[];
     expires_at?: number;
     state?: string;
     result?: DiceResultSnapshot | null;
