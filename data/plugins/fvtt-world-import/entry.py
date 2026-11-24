@@ -207,11 +207,12 @@ def run_import(room_id: str):
             )
 
         # 第六刀抽出的共用回调：与 scenario/import 的 stash 转换逐字节同口径。
-        resolve_background, companion_for = _scene_resolution_callbacks(pkg)
+        resolve_background, companion_for, resolve_token_img = _scene_resolution_callbacks(pkg)
         converted, skipped, warnings = convert_world_scenes(
             index,
             resolve_background=resolve_background,
             companion_for=companion_for,
+            resolve_token_img=resolve_token_img,
         )
 
         results: list[dict[str, Any]] = []
@@ -238,6 +239,8 @@ def run_import(room_id: str):
                     500,
                     "fvtt.asset_read_failed",
                 )
+            # 棋子纹理同样要在关包前读成字节（单张失败只丢该棋子的图）。
+            _attach_token_images(pkg, payload)
             activate = bool(activate_requested and payload is chosen)
             try:
                 outcome = service.import_scene(room_dir, info, payload, activate=activate)
@@ -1424,8 +1427,17 @@ def _write_stash(storage_dir: Path | str, payload: dict[str, Any]) -> None:
     write_json_atomic(target, payload)
 
 
+def _stash_asset_rel_ok(rel: str) -> bool:
+    """stash 资产相对路径白名单：只认 ``assets/`` 下、不带 ``..`` 的路径。"""
+    return rel.startswith("assets/") and ".." not in rel.split("/")
+
+
 def _stash_scene_asset_rels(stash: dict[str, Any] | None) -> set[str]:
-    """stash → 其中场景背景引用的资产相对路径集合（升版清理上一轮用）。"""
+    """stash → 其中场景背景图 + 棋子纹理引用的资产相对路径集合（升版清理用）。
+
+    棋子纹理也算 stash 资产：漏掉它们的话，升版后旧纹理文件会永远留在
+    剧本 ``assets/`` 里（内容寻址名不可猜，没人再引用得到）。
+    """
     if not isinstance(stash, dict):
         return set()
     rels: set[str] = set()
@@ -1434,15 +1446,26 @@ def _stash_scene_asset_rels(stash: dict[str, Any] | None) -> set[str]:
             continue
         background = row.get("background") if isinstance(row.get("background"), dict) else {}
         rel = str(background.get("asset") or "")
-        if rel.startswith("assets/") and ".." not in rel.split("/"):
+        if _stash_asset_rel_ok(rel):
             rels.add(rel)
+        for token in row.get("tokens") or []:
+            if not isinstance(token, dict):
+                continue
+            image = token.get("image") if isinstance(token.get("image"), dict) else {}
+            rel = str(image.get("asset") or "")
+            if _stash_asset_rel_ok(rel):
+                rels.add(rel)
     return rels
 
 
 def _scene_resolution_callbacks(
     pkg: Any,
-) -> tuple[Callable[[dict[str, Any]], dict[str, Any] | None], Callable[[dict[str, Any]], dict[str, Any] | None]]:
-    """``run`` 与登记台共用的场景解析回调：背景图 zip 路径 + 伴生 JSON。
+) -> tuple[
+    Callable[[dict[str, Any]], dict[str, Any] | None],
+    Callable[[dict[str, Any]], dict[str, Any] | None],
+    Callable[[str], str | None],
+]:
+    """``run`` 与登记台共用的场景解析回调：背景图 zip 路径 + 伴生 JSON + 棋子纹理。
 
     抽出来是第六刀复用——``rooms/<id>/run`` 与 ``scenario/import`` 的场景
     转换必须逐字节同口径（同一套 ``convert_world_scenes`` 输入）。
@@ -1480,7 +1503,56 @@ def _scene_resolution_callbacks(
             return None
         return data if isinstance(data, dict) else None
 
-    return resolve_background, companion_for
+    def resolve_token_img(src: str) -> str | None:
+        """棋子 ``texture.src`` / ``img`` → 包内相对路径；解析不到返回 None。
+
+        与背景图同一套 zip 资产解析（``worlds/<id>/`` 前缀剥除 + ``assets/``
+        兜底）。核心图标（``icons/``）、系统立绘（``systems/``）、模块资源都
+        不在世界包里，解析失败即「该棋子没有图」，转换层据此不写 ``img_src``
+        并累计警告。
+        """
+        return pkg.resolve_background(src)
+
+    return resolve_background, companion_for, resolve_token_img
+
+
+def _attach_token_images(pkg: Any, payload: dict[str, Any]) -> None:
+    """场景载荷里的棋子纹理 → ``image{bytes, name}``；**必须在关包前调用**。
+
+    逐棋子把 ``img_src``（包内相对路径）读成字节，交给 veil-map 的
+    ``import_scene`` 校验并落房间资产区。读不到 / 超单张上限 → 只丢这张图
+    （附警告），棋子仍按色块+首字导入，不中断整场景。
+
+    ``img_src`` 在本函数里消费完即从载荷中移除：zip 内部路径对下游没有意义，
+    留在载荷里只会在背景警告里漏出实现细节。
+    """
+    warnings = payload.get("warnings")
+    if not isinstance(warnings, list):
+        warnings = []
+        payload["warnings"] = warnings
+    limit = convert_scenes.MAX_TOKEN_IMAGE_BYTES
+    for token in payload.get("tokens") or []:
+        if not isinstance(token, dict):
+            continue
+        rel = str(token.pop("img_src", "") or "")
+        if not rel:
+            continue
+        label = str(token.get("name") or "棋子")[:40]
+        if pkg.asset_size(rel) > limit:
+            warnings.append(
+                f"棋子「{label}」的纹理图超过 {limit // (1024 * 1024)} MB 上限，"
+                "按色块+首字显示。"
+            )
+            continue
+        try:
+            data = pkg.read_asset(rel)
+        except (OSError, KeyError, RuntimeError) as exc:  # noqa: BLE001 - 单棋子降级
+            warnings.append(f"棋子「{label}」的纹理图读取失败（{exc}），按色块+首字显示。")
+            continue
+        if not data or len(data) > limit:
+            warnings.append(f"棋子「{label}」的纹理图不可用，按色块+首字显示。")
+            continue
+        token["image"] = {"bytes": data, "name": os.path.basename(rel)}
 
 
 def _convert_stash_npcs(pkg: Any) -> tuple[list[dict[str, Any]], list[str], str]:
@@ -1525,14 +1597,77 @@ def _convert_stash_npcs(pkg: Any) -> tuple[list[dict[str, Any]], list[str], str]
     return rows, npc_warnings, ""
 
 
+def _stash_token_assets(
+    pkg: Any, storage_dir: Path, scene: Mapping[str, Any], title: str
+) -> tuple[list[dict[str, Any]], list[str], int]:
+    """场景棋子纹理 → 剧本 ``assets/`` 的内容寻址副本（stash 只存引用）。
+
+    必须在**关包前**执行。单张失败（读取/超限/落盘）只丢这张图并写警告，
+    棋子本身照常进 stash（装配时按阵营色块+名字首字显示），不拒收整场景。
+    返回 (stash 棋子行, 警告, 字节数)。
+    """
+    tokens: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    total_bytes = 0
+    limit = convert_scenes.MAX_TOKEN_IMAGE_BYTES
+    for item in scene.get("tokens") or []:
+        if not isinstance(item, dict):
+            continue
+        token = dict(item)
+        rel_path = str(token.pop("img_src", "") or "")
+        label = str(token.get("name") or "棋子")[:40]
+        if not rel_path:
+            tokens.append(token)
+            continue
+        if pkg.asset_size(rel_path) > limit:
+            warnings.append(
+                f"场景「{title}」棋子「{label}」的纹理图超过 {limit // (1024 * 1024)} MB"
+                " 上限，未暂存（按色块+首字显示）。"
+            )
+            tokens.append(token)
+            continue
+        try:
+            data = pkg.read_asset(rel_path)
+        except (OSError, KeyError, RuntimeError) as exc:  # noqa: BLE001 - 单棋子降级
+            warnings.append(
+                f"场景「{title}」棋子「{label}」的纹理图读取失败（{exc}），未暂存。"
+            )
+            tokens.append(token)
+            continue
+        if not data:
+            warnings.append(f"场景「{title}」棋子「{label}」的纹理图是空文件，未暂存。")
+            tokens.append(token)
+            continue
+        try:
+            asset_rel = _write_content_addressed_asset(
+                storage_dir, data, os.path.splitext(rel_path)[1].lower()
+            )
+        except OSError as exc:  # noqa: BLE001 - 单棋子降级
+            warnings.append(
+                f"场景「{title}」棋子「{label}」的纹理图落盘失败（{exc}），未暂存。"
+            )
+            tokens.append(token)
+            continue
+        total_bytes += len(data)
+        token["image"] = {
+            "asset": asset_rel,
+            "name": os.path.basename(rel_path),
+            "bytes": len(data),
+            "source_path": rel_path,
+        }
+        tokens.append(token)
+    return tokens, warnings, total_bytes
+
+
 def _write_stash_scene_assets(
     pkg: Any, storage_dir: Path, scenes: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], list[str], int]:
-    """逐场景把背景图内容寻址复制进剧本 ``assets/``，返回 (stash 场景行, 警告, 字节数)。
+    """逐场景把背景图与棋子纹理内容寻址复制进剧本 ``assets/``。
 
-    必须在**关包前**执行（字节留在内存 zip 里按需读取）。同图多场景 / 同图
-    重导 → 同一 hash 文件零增长；单场景读取失败 → 该场景不进 stash（警告
-    如实上报，不拒收整包）。
+    返回 (stash 场景行, 警告, 字节数)。必须在**关包前**执行（字节留在内存
+    zip 里按需读取）。同图多场景 / 同图重导 → 同一 hash 文件零增长；单场景
+    背景图读取失败 → 该场景不进 stash（警告如实上报，不拒收整包）；棋子纹理
+    单张失败只丢那张图。
     """
     rows: list[dict[str, Any]] = []
     warnings: list[str] = []
@@ -1566,6 +1701,14 @@ def _write_stash_scene_assets(
             if background.get(key):
                 stored_background[key] = int(background[key])
         row["background"] = stored_background
+        # 棋子纹理：同样在关包前读字节，落剧本 assets/ 后只留引用（stash 不
+        # 内嵌图片字节，装配时再按引用回读）。
+        token_rows, token_warnings, token_bytes = _stash_token_assets(
+            pkg, storage_dir, scene, title
+        )
+        warnings.extend(token_warnings)
+        total_bytes += token_bytes
+        row["tokens"] = token_rows
         rows.append(row)
     return rows, warnings, total_bytes
 
@@ -1583,6 +1726,47 @@ def _stash_scene_image(storage_dir: Path, scene: Mapping[str, Any]) -> dict[str,
     if not data:
         return None
     return {"bytes": data, "name": str(background.get("name") or os.path.basename(rel))}
+
+
+def _stash_token_images(
+    storage_dir: Path, scene: Mapping[str, Any], title: str = ""
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """stash 场景行 → ``import_scene`` 的 tokens（``image{asset}`` 回读成字节）。
+
+    返回 (棋子行, 警告)。纹理资产缺失/空文件只丢该棋子的图（警告如实上报），
+    棋子本身照常装配——地图上按阵营色块+名字首字显示，不会因为一张图丢了
+    整个场景。
+    """
+    tokens: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    for item in scene.get("tokens") or []:
+        if not isinstance(item, dict):
+            continue
+        token = dict(item)
+        image = token.pop("image", None)
+        image = image if isinstance(image, dict) else {}
+        rel = str(image.get("asset") or "")
+        label = str(token.get("name") or "棋子")[:40]
+        if not _stash_asset_rel_ok(rel):
+            tokens.append(token)
+            continue
+        try:
+            data = (Path(storage_dir) / rel).read_bytes()
+        except OSError:  # noqa: BLE001 - 资产缺失按单棋子降级
+            warnings.append(
+                f"场景「{title}」棋子「{label}」的纹理资产缺失（{rel}），按色块+首字显示。"
+            )
+            tokens.append(token)
+            continue
+        if not data:
+            warnings.append(
+                f"场景「{title}」棋子「{label}」的纹理资产是空文件，按色块+首字显示。"
+            )
+            tokens.append(token)
+            continue
+        token["image"] = {"bytes": data, "name": str(image.get("name") or os.path.basename(rel))}
+        tokens.append(token)
+    return tokens, warnings
 
 
 def _load_provision_marker(room_dir: Path | str) -> dict[str, Any] | None:
@@ -1706,11 +1890,12 @@ def run_scenario_import():
         except Exception as exc:  # noqa: BLE001 - LevelDB 结构问题转可读错误
             logger.warning("fvtt_scenario_scenes_read_failed", exc_info=True)
             return error_response(f"世界包场景读取失败：{exc}", 400, "fvtt.leveldb_invalid")
-        resolve_background, companion_for = _scene_resolution_callbacks(pkg)
+        resolve_background, companion_for, resolve_token_img = _scene_resolution_callbacks(pkg)
         stash_scenes_converted, stash_skipped, stash_scene_warnings = convert_world_scenes(
             stash_scene_index,
             resolve_background=resolve_background,
             companion_for=companion_for,
+            resolve_token_img=resolve_token_img,
         )
         try:
             stash_npcs, stash_npc_warnings, stash_actor_note = _convert_stash_npcs(pkg)
@@ -2160,6 +2345,10 @@ def auto_provision_room(room_id: str):
             continue
         payload = dict(row)
         payload["image"] = image
+        # 棋子纹理按 stash 里的资产引用回读成字节（缺图只丢该棋子的图）。
+        token_rows, token_warnings = _stash_token_images(storage_dir, row, title)
+        warnings.extend(token_warnings)
+        payload["tokens"] = token_rows
         activate = row is chosen
         try:
             outcome = service.import_scene(room_dir, info, payload, activate=activate)

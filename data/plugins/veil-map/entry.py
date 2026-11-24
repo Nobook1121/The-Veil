@@ -59,6 +59,10 @@ MAX_BOUNDS = 200
 DM_AGENT_IDS = {"kp"}
 SUPPORTED_RULESETS = {"dnd5e"}
 TOKEN_COLORS = ("#c8a35a", "#6fa8dc", "#93c47d", "#e06666", "#8e7cc3", "#76a5af", "#f6b26b", "#a64d79")
+# 棋子纹理单张上限：棋子是棋盘上的小贴图，8 MB 已能放下 2048px 立绘；底图
+# 走 media.MAX_IMAGE_BYTES（40 MB），两者的用途与风险不同，不共用一个数。
+# 改动需同步 fvtt-world-import 的 convert_scenes.MAX_TOKEN_IMAGE_BYTES。
+TOKEN_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 MAX_WALLS = 200
 MAX_WALL_POINTS = 64
 WALL_KINDS = {"wall", "door", "window", "terrain"}
@@ -527,6 +531,9 @@ def _normalize_token(raw: Any, grid: int, offset_x: int, offset_y: int) -> dict[
         "combat": _normalize_token_combat(raw.get("combat")),
         # 角色卡头像（仅本地资源路径）；空字符串时前端保持旧的色块+首字表现。
         "avatar": _token_avatar(raw.get("avatar")),
+        # 棋子纹理（FVTT texture.src 导入或 DM 手填的站内路径）；前端优先用它，
+        # 空字符串时回退 avatar，再回退色块+首字。老数据没有该键 → 写空串。
+        "img": _token_image(raw.get("img")),
         # 0 表示跟随场景迷雾的默认视野；>0 时为该棋子的视野半径（格）。
         "vision_cells": _clamp(_as_int(raw.get("vision_cells"), 0), 0, MAX_VISION_CELLS),
         "light": _normalize_token_light(raw.get("light")),
@@ -1506,6 +1513,21 @@ def _token_avatar(value: Any) -> str:
     if not avatar.startswith("/") or avatar.startswith("//"):
         return ""
     return avatar[:512]
+
+
+def _token_image(value: Any) -> str:
+    """棋子纹理：站内路径或 ``data:image/`` URI；其余（含外链）一律丢弃。
+
+    与 ``_token_avatar`` 同口径（``/`` 开头、非协议相对 ``//``、截断 512），
+    额外允许内嵌 ``data:image/`` —— 纹理可能来自导入时内联的小图。外链
+    （``http(s)://``、``//host/x.png``）不接：地图是站内页面，引入第三方
+    图片等于把玩家的 IP/来源泄给外部站点。没有纹理时返回空串，前端回退
+    「阵营色块 + 名字首字」。
+    """
+    image = str(value or "").strip()
+    if image.startswith("data:image/"):
+        return image[:512]
+    return _token_avatar(image)
 
 
 def _reconcile_tokens(state: dict[str, Any], info: dict[str, Any]) -> bool:
@@ -3802,6 +3824,9 @@ def add_token(room_id: str):
             "owner_user_id": owner_user_id,
             "kind": "pc" if owner_user_id else "npc",
             "combatant": name,
+            # 可选纹理：DM 手填站内路径（或 data:image/），与导入走同一套校验；
+            # 留空时前端按色块+首字显示。
+            "img": _token_image(payload.get("img")),
         }
         _set_token_cell(token, cell_x, cell_y, fraction_x, fraction_y, grid, offset_x, offset_y)
         state["tokens"].append(token)
@@ -5404,6 +5429,55 @@ def _notify_area_move(
         logger.warning("veil_map_area_move_trigger_failed", exc_info=True)
 
 
+def _store_token_images(
+    asset_dir: Path, room_id: str, tokens: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[Path], list[str]]:
+    """载荷里的棋子纹理 ``image{bytes, name}`` → 房间资产区 + 站内 URL。
+
+    纹理落在 ``<assets/maps>/tokens/<uuid>.<ext>``（扩展名按魔数归一，
+    后缀由 ``media.inspect_image`` 给出），写入 ``token["img"]`` 后把 ``image``
+    从 token 里去掉——内嵌字节不落场景分片。
+
+    返回 ``(棋子列表, 已落盘文件, 警告)``：单张失败（非图片 / 超 8MB 单张上限 /
+    尺寸越界 / 写盘失败）只丢那一张图并写警告，棋子仍按阵营色块+名字首字导入，
+    整场景导入不中断。
+    """
+    prepared: list[dict[str, Any]] = []
+    written: list[Path] = []
+    warnings: list[str] = []
+    limit = TOKEN_IMAGE_MAX_BYTES
+    for item in tokens:
+        token = dict(item)
+        image = token.pop("image", None)
+        if isinstance(image, dict) and image.get("bytes"):
+            raw = image.get("bytes") or b""
+            name = str(image.get("name") or "棋子纹理")[:120]
+            label = str(token.get("name") or "棋子")[:40]
+            try:
+                if len(raw) > limit:
+                    raise media.ImageError(
+                        "map.token_image_too_large",
+                        f"纹理图超过 {limit // (1024 * 1024)} MB 上限。",
+                    )
+                meta = media.inspect_image(raw, name)
+                target_dir = asset_dir / "tokens"
+                target_dir.mkdir(parents=True, exist_ok=True)
+                stored_name = f"tokens/{uuid4().hex}.{meta['suffix']}"
+                (asset_dir / stored_name).write_bytes(raw)
+            except (media.ImageError, OSError) as exc:
+                detail = str(getattr(exc, "message", "") or exc)
+                warnings.append(
+                    f"棋子「{label}」的纹理图未导入（{detail}），按色块+首字显示。"
+                )
+            else:
+                written.append(asset_dir / stored_name)
+                token["img"] = (
+                    f"/api/plugins/veil-map/rooms/{room_id}/assets/maps/{stored_name}"
+                )
+        prepared.append(token)
+    return prepared, written, warnings
+
+
 def _import_external_scene(
     room_dir: Path, info: dict[str, Any], scene: dict[str, Any], *, activate: bool = False
 ) -> dict[str, Any]:
@@ -5415,6 +5489,7 @@ def _import_external_scene(
         grid{size, origin_x, origin_y}  # 图内网格原点（shift/offset 直供）
         image{name, bytes}              # 背景图，走 media 校验后落房间资产区
         walls[]/lights[]/tokens[]       # 见 convert 端的稳定字段
+        tokens[].image{name, bytes}     # 棋子纹理，校验后落 ``assets/maps/tokens/``
         ambient{enabled, color, intensity, darkness, baked}
         warnings[]                      # 转换警告，进 background_meta.import
 
@@ -5495,6 +5570,11 @@ def _import_external_scene(
             # 棋子自带光源 / 视线（暗视）：转换器给了就透传，没给就不写。
             "light": item.get("light"),
             "sight": item.get("sight"),
+            # 纹理：``image{bytes, name}`` 是内嵌图片（导入端读出的纹理字节，
+            # 下方校验后落房间资产区换成本地 URL）；``img`` 是调用方已经给好
+            # 的站内 URL（二次装配 / 手工指定），两者都受 ``_token_image`` 约束。
+            "img": item.get("img"),
+            "image": item.get("image"),
         }
         for item in scene.get("tokens") or []
         if isinstance(item, dict)
@@ -5504,6 +5584,9 @@ def _import_external_scene(
     stored_name = f"{uuid4().hex}.{meta['suffix']}"
     asset_path = asset_dir / stored_name
     room_id = Path(room_dir).name
+    # 棋子纹理落盘的文件（写场景失败时一起回滚，别留孤儿贴图）。
+    token_assets: list[Path] = []
+    stored_tokens = tokens
 
     with room_lock(room_dir):
         exists = scene_store.has_scene(room_dir, scene_id)
@@ -5518,6 +5601,12 @@ def _import_external_scene(
         try:
             asset_dir.mkdir(parents=True, exist_ok=True)
             asset_path.write_bytes(raw)
+            # 棋子纹理：校验后落 ``assets/maps/tokens/``，失败的只丢那张图；
+            # 警告并进 import.warnings（needs_review 随之置真）。
+            stored_tokens, token_assets, token_warnings = _store_token_images(
+                asset_dir, room_id, tokens
+            )
+            scene_warnings.extend(token_warnings)
             state["background"] = (
                 f"/api/plugins/veil-map/rooms/{room_id}/assets/maps/{stored_name}"
             )
@@ -5576,10 +5665,12 @@ def _import_external_scene(
             state["walls"] = _normalize_walls(walls)
             state["lights"] = _normalize_lights(lights)
             state["ambient_light"] = _normalize_ambient(scene.get("ambient") or {})
-            state["tokens"] = tokens
+            state["tokens"] = stored_tokens
             saved = _save_map(room_dir, state, activate=activate)
-        except Exception:  # noqa: BLE001 - 写失败必须回滚已落盘的背景资产
+        except Exception:  # noqa: BLE001 - 写失败必须回滚已落盘的图片资产
             asset_path.unlink(missing_ok=True)
+            for orphan in token_assets:
+                orphan.unlink(missing_ok=True)
             raise
     if activate:
         _broadcast(room_id, saved)

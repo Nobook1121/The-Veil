@@ -42,6 +42,10 @@ MAX_LIGHTS = 100
 MAX_TOKENS = 200
 # 背景图单张上限（沿用 veil-map media.MAX_IMAGE_BYTES）。
 MAX_BACKGROUND_BYTES = 40 * 1024 * 1024
+# 棋子纹理单张上限：棋子只是棋盘上的小贴图，8MB 足够放一张 2048px 的高清
+# 立绘，同时挡住「把一个模组的大图误当 token 纹理」这类明显误标（背景图
+# 走的 40MB 上限不适用于 token）。导入端按这个常量丢弃超大纹理、写警告。
+MAX_TOKEN_IMAGE_BYTES = 8 * 1024 * 1024
 FEET_PER_CELL = 5
 # veil-map 的 bounds_cells 语义：**正方形边长（格）**，世界坐标以原点为中心，
 # 可玩格 = [-half, bounds_cells - half)。一张图只能取「横/竖格数的较大值」，
@@ -349,8 +353,48 @@ def convert_token_sight(raw: Any, distance: float) -> dict[str, Any] | None:
     }
 
 
+_EXTERNAL_ASSET_SRC = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*:|//)")
+
+
+def token_texture_src(doc: dict[str, Any]) -> str:
+    """FVTT 棋子纹理引用：v10+ ``texture.src`` 优先，回退 v9- 的 ``img``。
+
+    都没有（或都是空串）时返回空串——调用方据此不写 ``img_src``。
+    """
+    texture = doc.get("texture") if isinstance(doc.get("texture"), dict) else {}
+    for candidate in (texture.get("src"), doc.get("img")):
+        text = str(candidate or "").strip()
+        if text:
+            return text
+    return ""
+
+
+def package_relative_asset(src: Any) -> str | None:
+    """资产引用 → **包内相对路径**候选（不做存在性检查）。
+
+    只做纯文本归一：剥前导斜杠、剥 ``worlds/<worldId>/`` 前缀（世界包内
+    资产的实测形态）。``data:`` / ``http(s):`` / 协议相对 ``//`` 一律返回
+    ``None``——外链图片不进地图（安全隐患），也不该写进 ``img_src``。
+    生产路径上由调用方注入的 ``resolve_token_img`` 负责存在性判断。
+    """
+    text = str(src or "").strip()
+    # 协议相对 ``//host/x.png`` 要先挡掉：lstrip("/") 会把它变成一段普通相对路径。
+    if not text or _EXTERNAL_ASSET_SRC.match(text):
+        return None
+    text = text.lstrip("/")
+    if not text:
+        return None
+    if text.startswith("worlds/"):
+        # worlds/<worldId>/assets/foo.jpg → assets/foo.jpg
+        text = text.split("/", 2)[-1]
+    return text or None
+
+
 def convert_tokens(
-    token_docs: list[dict[str, Any]], distance: float = 5.0
+    token_docs: list[dict[str, Any]],
+    distance: float = 5.0,
+    *,
+    resolve_img: Any = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """棋子 ``x/y``（图片像素）+ ``width/height``（格）+ disposition → veil-map 棋子。
 
@@ -358,9 +402,16 @@ def convert_tokens(
     disposition → ``color``（阵营色环）；``kind`` 一律 npc（玩家棋子由房间
     成员入座逻辑管理，不与导入棋子混绑）。``hidden`` 棋子照常导入（计数对账）。
     棋子自带光源（``light``）与视线（``sight``）原样透传，没有就不写。
+
+    纹理：``texture.src``（v10+）/ ``img``（v9-）解析成**包内相对路径**写进
+    ``img_src``，真正读字节由导入端（包还开着时）负责——这里不碰 zip，也不
+    写 FVTT 原始路径（``worlds/xxx/...`` 这类路径对下游没有意义）。解析不到
+    （核心 ``icons/``、系统 ``systems/``、模块目录都不在世界包里）就不写键，
+    并按 hidden 同款口径累计成一条警告。
     """
     tokens: list[dict[str, Any]] = []
     hidden = 0
+    missing_img = 0
     for index, doc in enumerate(token_docs):
         x, y = _number(doc.get("x"), math.nan), _number(doc.get("y"), math.nan)
         if not (math.isfinite(x) and math.isfinite(y)):
@@ -384,11 +435,23 @@ def convert_tokens(
         sight = convert_token_sight(doc.get("sight"), distance)
         if sight is not None:
             token["sight"] = sight
+        src = token_texture_src(doc)
+        if src:
+            rel = resolve_img(src) if resolve_img is not None else package_relative_asset(src)
+            if rel:
+                token["img_src"] = str(rel)
+            else:
+                missing_img += 1
         tokens.append(token)
     warnings: list[str] = []
     if hidden:
         warnings.append(
             f"{hidden} 个棋子在源包中为 GM 隐藏态；当前按普通棋子导入，可按需移除。"
+        )
+    if missing_img:
+        warnings.append(
+            f"{missing_img} 个棋子的纹理图（texture.src / img）在包内找不到"
+            "（核心/系统/模块目录不在世界包里），这些棋子按阵营色块+名字首字显示。"
         )
     if len(tokens) > MAX_TOKENS:
         warnings.append(f"棋子 {len(tokens)} 个超过 {MAX_TOKENS} 上限，已截断。")
@@ -480,11 +543,14 @@ def convert_scene(
     tokens: list[dict[str, Any]] | None = None,
     companion: dict[str, Any] | None = None,
     background: dict[str, Any] | None = None,
+    resolve_token_img: Any = None,
 ) -> dict[str, Any]:
     """一个 FVTT 场景 → veil-map 导入载荷（图片像素坐标 + 直供网格原点）。
 
     ``background`` 是调用方解析好的 ``{"path", "name"}``（zip 内资产）；
-    ``None`` 表示包内找不到背景图。抛 :class:`SceneSkip` 表示不可转换。
+    ``None`` 表示包内找不到背景图。``resolve_token_img`` 同理由调用方注入
+    （``texture.src`` → 包内相对路径），缺省只做路径归一。抛
+    :class:`SceneSkip` 表示不可转换。
     """
     title = str(scene.get("name") or scene_id).strip()[:80]
     grid = scene_grid(scene, companion)
@@ -524,7 +590,9 @@ def convert_scene(
     light_docs = lights if lights is not None else companion_lights(companion or {})
     out_walls, wall_warnings = convert_walls(wall_docs)
     out_lights, light_warnings = convert_lights(light_docs, grid["distance"])
-    out_tokens, token_warnings = convert_tokens(tokens or [], grid["distance"])
+    out_tokens, token_warnings = convert_tokens(
+        tokens or [], grid["distance"], resolve_img=resolve_token_img
+    )
     origin_x, origin_y = scene_grid_origin(scene, companion)
     warnings = wall_warnings + light_warnings + token_warnings
 
@@ -576,13 +644,16 @@ def convert_world_scenes(
     *,
     resolve_background: Any = None,
     companion_for: Any = None,
+    resolve_token_img: Any = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
     """整包转换：``SceneIndex`` → (可导入载荷, 跳过记录, 全局警告)。
 
     ``resolve_background(scene_doc) -> {"path","name"} | None`` 由调用方
     注入（zip 资产解析）；``companion_for(scene_doc)`` 返回伴生 JSON（没有
-    传 None）。子集合缺位时用伴生 JSON 兜底——两个样例包实测伴生 JSON 与
-    LevelDB 逐场景完全一致（墙折线 100% 重合），LevelDB 为主、伴生兜底。
+    传 None）；``resolve_token_img(src)`` 把棋子 ``texture.src`` 解析成包内
+    相对路径（同样是 zip 资产解析，缺省只做路径归一）。子集合缺位时用伴生
+    JSON 兜底——两个样例包实测伴生 JSON 与 LevelDB 逐场景完全一致（墙折线
+    100% 重合），LevelDB 为主、伴生兜底。
     """
     converted: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -616,6 +687,7 @@ def convert_world_scenes(
                 tokens=tokens,
                 companion=companion if used_companion else None,
                 background=background,
+                resolve_token_img=resolve_token_img,
             )
         except SceneSkip as exc:
             skipped.append({"title": exc.title or title, "code": exc.code, "message": exc.message})
@@ -638,6 +710,7 @@ __all__ = [
     "GRID_MIN",
     "MAX_LIGHTS",
     "MAX_TOKENS",
+    "MAX_TOKEN_IMAGE_BYTES",
     "MAX_WALLS",
     "SceneSkip",
     "companion_lights",
@@ -650,10 +723,12 @@ __all__ = [
     "convert_tokens",
     "convert_walls",
     "convert_world_scenes",
+    "package_relative_asset",
     "safe_scene_id",
     "scene_background_src",
     "scene_bounds_cells",
     "scene_grid",
     "scene_grid_origin",
+    "token_texture_src",
     "verify_wall_extent",
 ]

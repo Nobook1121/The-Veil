@@ -288,8 +288,9 @@ def test_import_heroes_stashes_scenes_and_npcs(tmp_path, plugins):
     # 墙断言换到真的有墙的场景（孤儿院 23 段墙）。
     walled = [row for row in stash["scenes"] if row["walls"]]
     assert walled and walled[0]["walls"]
-    # 背景图内容寻址复制进剧本 assets/，stash 只引用相对路径不内嵌字节。
+    # 背景图 + 棋子纹理内容寻址复制进剧本 assets/，stash 只引用相对路径不内嵌字节。
     total_bytes = 0
+    token_textures = 0
     for row in stash["scenes"]:
         background = row["background"]
         assert background["asset"].startswith("assets/")
@@ -299,6 +300,20 @@ def test_import_heroes_stashes_scenes_and_npcs(tmp_path, plugins):
         assert "bytes" not in background or not isinstance(background.get("data"), (bytes, str))
         assert row.get("image") is None
         total_bytes += asset.stat().st_size
+        for token in row["tokens"]:
+            # 纹理只留资产引用（刀 4）；zip 内路径不外泄、字节不内嵌。
+            assert "img_src" not in token
+            image = token.get("image")
+            if image is None:
+                continue
+            token_textures += 1
+            assert image["asset"].startswith("assets/")
+            texture = storage / image["asset"]
+            assert texture.is_file()
+            assert texture.stat().st_size == image["bytes"]
+            total_bytes += texture.stat().st_size
+    # heroes 的 17 个棋子里 11 个有世界包内纹理，6 个用系统立绘（无图）。
+    assert token_textures == 11
     assert total_bytes == data["stash"]["assets_bytes"]
 
     # NPC statblock：12 个，fvtt_actor_id 幂等键 + statblock 数值锚点。
@@ -377,6 +392,23 @@ def test_auto_provision_hydrates_room_end_to_end(tmp_path, plugins):
     assert len(active_state["tokens"]) == active_summary["tokens"] > 0
     # active 场景（雨中伏击）本身 0 段墙——墙在孤儿院场景，只对账计数相等。
     assert len(active_state["walls"]) == active_summary["walls"]
+
+    # 刀 4：stash 里的纹理引用在装配时回读成字节 → veil-map 落房间资产区 + token.img。
+    textured = [token for token in active_state["tokens"] if token.get("img")]
+    assert textured
+    for token in textured:
+        url = str(token["img"])
+        assert url.startswith("/api/plugins/veil-map/rooms/room1/assets/maps/tokens/")
+        stored = (
+            room_dir
+            / "plugins"
+            / "veil-map"
+            / "assets"
+            / "maps"
+            / "tokens"
+            / url.rsplit("/", 1)[1]
+        )
+        assert stored.is_file() and stored.stat().st_size > 0
 
     # stash 逐场景与 veil-map 落库对账（全部 4 个场景都在房间场景库，含 282px 大格）。
     on_disk = {
@@ -564,3 +596,44 @@ def test_explicit_refresh_flag_reruns_scenes(tmp_path, plugins):
     assert rv.status_code == 200
     assert payload["refreshed"] is True
     assert len(payload["scenes"]) >= 1
+
+
+# -- 刀 4：stash 里的棋子纹理 ------------------------------------------------
+
+
+def test_stash_token_images_rehydrates_bytes_and_drops_missing_assets(tmp_path):
+    """装配前回读：引用能读就还原成字节，读不到只丢那张图 + 警告。"""
+    storage = tmp_path / "scenario-1"
+    (storage / "assets").mkdir(parents=True)
+    stored = storage / "assets" / "aaa.gif"
+    stored.write_bytes(b"GIF89a-texture")
+    scene = {
+        "tokens": [
+            {"id": "t1", "name": "狼", "image": {"asset": "assets/aaa.gif", "name": "wolf.gif"}},
+            {"id": "t2", "name": "熊", "image": {"asset": "assets/missing.png", "name": "bear.png"}},
+            {"id": "t3", "name": "鹿"},
+        ]
+    }
+    tokens, warnings = fvtt._stash_token_images(storage, scene, "雨中伏击")
+    assert tokens[0]["image"] == {"bytes": b"GIF89a-texture", "name": "wolf.gif"}
+    # 缺失 / 越界引用一律丢图，棋子本身保留（按色块+首字显示）。
+    assert "image" not in tokens[1] and "image" not in tokens[2]
+    assert len(tokens) == 3
+    assert any("熊" in text and "缺失" in text for text in warnings)
+
+
+def test_stash_asset_rels_include_token_textures():
+    """升版清理集合必须并入棋子纹理，否则旧纹理永远留在剧本 assets/ 里。"""
+    stash = {
+        "scenes": [
+            {
+                "background": {"asset": "assets/bg.png"},
+                "tokens": [
+                    {"id": "t1", "image": {"asset": "assets/wolf.png"}},
+                    {"id": "t2"},
+                    {"id": "t3", "image": {"asset": "../escape.png"}},
+                ],
+            }
+        ]
+    }
+    assert fvtt._stash_scene_asset_rels(stash) == {"assets/bg.png", "assets/wolf.png"}

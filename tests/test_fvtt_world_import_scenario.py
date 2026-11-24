@@ -233,8 +233,10 @@ def test_import_heroes_is_idempotent_upgrades_in_place(tmp_path, plugins):
     assets_before = {
         path.name for path in (scenarios / f"scenario-{scenario_id}" / "assets").iterdir()
     }
-    # 第六刀后 assets/ 除封面外还有 stash 场景背景（heroes 4 个可转换场景）。
-    assert len(assets_before) == 5
+    # 第六刀后 assets/ 除封面外还有 stash 场景背景（heroes 4 个可转换场景）；
+    # 刀 4 再加棋子纹理：17 个棋子里 11 个有包内纹理，其中「虫群」两只共用同
+    # 一张图 → 内容寻址去重后 10 个文件。合计 1 封面 + 4 背景 + 10 纹理 = 15。
+    assert len(assets_before) == 15
 
     second = _import(client, HEROES_ZIP)
     assert second.status_code == 200

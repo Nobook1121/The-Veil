@@ -119,6 +119,8 @@ def _convert_package(zip_path: Path, tmp_path_factory: pytest.TempPathFactory):
             index,
             resolve_background=resolve_background,
             companion_for=companion_for,
+            # 与生产 ``_scene_resolution_callbacks`` 同口径：纹理也按 zip 资产解析。
+            resolve_token_img=pkg.resolve_background,
         )
         return converted, skipped, warnings, _IndexSnapshot(index)
     finally:
@@ -520,6 +522,100 @@ def test_safe_scene_id_shape():
     assert cs.safe_scene_id("").startswith("fvtt-")
 
 
+# -- 刀 4：棋子纹理（texture.src / img）-------------------------------------
+
+
+def _textured_token_doc(**overrides):
+    doc = {
+        "_id": "scene.1",
+        "name": "狼",
+        "x": 100,
+        "y": 200,
+        "width": 1,
+        "height": 1,
+        "disposition": -1,
+    }
+    doc.update(overrides)
+    return doc
+
+
+def test_convert_tokens_prefers_texture_src_and_strips_world_prefix():
+    """v10+ 的 ``texture.src`` 优先于 v9- 的 ``img``，并剥掉 ``worlds/<id>/`` 前缀。"""
+    tokens, warnings = cs.convert_tokens(
+        [
+            _textured_token_doc(
+                texture={"src": "worlds/heroes-to-yuanshan/assets/tokens/wolf.webp"},
+                img="assets/tokens/legacy.png",
+            )
+        ]
+    )
+    assert tokens[0]["img_src"] == "assets/tokens/wolf.webp"
+    assert warnings == []
+
+
+def test_convert_tokens_falls_back_to_img_field():
+    """v9- 包只有 ``img``：照样能取到纹理。"""
+    tokens, warnings = cs.convert_tokens([_textured_token_doc(img="assets/tokens/wolf.png")])
+    assert tokens[0]["img_src"] == "assets/tokens/wolf.png"
+    assert warnings == []
+
+
+def test_convert_tokens_omits_img_src_without_texture():
+    """两个字段都没有 → 不写 ``img_src``，也不算「图丢了」（本来就没图）。"""
+    tokens, warnings = cs.convert_tokens([_textured_token_doc(), _textured_token_doc(_id="scene.2")])
+    assert len(tokens) == 2
+    assert all("img_src" not in token for token in tokens)
+    assert warnings == []
+
+
+def test_convert_tokens_reports_unresolved_texture_as_single_warning():
+    """解析不到（核心/系统/模块目录不在世界包里）→ 不写键 + 一条汇总警告。"""
+    tokens, warnings = cs.convert_tokens(
+        [
+            _textured_token_doc(texture={"src": "systems/dnd5e/tokens/beast/Wolf.webp"}),
+            _textured_token_doc(_id="scene.2", img="icons/svg/mystery-man.svg"),
+        ],
+        resolve_img=lambda _src: None,
+    )
+    assert all("img_src" not in token for token in tokens)
+    assert len(warnings) == 1 and "2 个棋子的纹理图" in warnings[0]
+
+
+def test_convert_tokens_injected_resolver_wins_over_path_normalisation():
+    """生产路径注入的解析回调是权威：它给出的包内相对路径就是最终值。"""
+    tokens, _warnings = cs.convert_tokens(
+        [_textured_token_doc(img="modules/xx/tokens/a.png")],
+        resolve_img=lambda _src: "assets/tokens/a.png",
+    )
+    assert tokens[0]["img_src"] == "assets/tokens/a.png"
+
+
+def test_convert_tokens_rejects_external_texture_sources():
+    """外链 / data URI 不进 ``img_src``（外链图片有隐私与安全问题）。"""
+    tokens, warnings = cs.convert_tokens(
+        [
+            _textured_token_doc(img="https://example.com/token.png"),
+            _textured_token_doc(_id="scene.2", img="data:image/png;base64,AAAA"),
+            _textured_token_doc(_id="scene.3", img="//cdn.example.com/token.png"),
+        ]
+    )
+    assert all("img_src" not in token for token in tokens)
+    assert len(warnings) == 1 and "3 个棋子的纹理图" in warnings[0]
+
+
+def test_heroes_token_textures_resolve_inside_package(heroes_convert):
+    """真实包对账：11 个棋子的纹理解析到包内 ``assets/``，6 个用系统立绘（无图）。"""
+    converted, _skipped, _warnings, _index = heroes_convert
+    textured = [token for item in converted for token in item["tokens"] if token.get("img_src")]
+    assert len(textured) == 11
+    assert all(token["img_src"].startswith("assets/") for token in textured)
+    # 原始 FVTT 路径（``worlds/<id>/...``）不外泄。
+    assert all(not token["img_src"].startswith("worlds/") for token in textured)
+    bare = [token for item in converted for token in item["tokens"] if not token.get("img_src")]
+    assert len(bare) == 6
+    assert any("6 个棋子的纹理图" in text for item in converted for text in item["warnings"])
+
+
 # -- HTTP 端点装置 ---------------------------------------------------------
 
 
@@ -796,6 +892,38 @@ def test_run_imports_heroes_scenes_into_room(app_env):
         )
         assert asset.is_file() and asset.stat().st_size > 0
         assert state["background_meta"]["width"] > 0
+
+
+def test_run_stores_token_textures_under_room_assets(app_env):
+    """刀 4：棋子纹理在关包前读成字节 → 落房间 ``assets/maps/tokens/`` → token.img 指向它。"""
+    client, _app, rooms, _socket = app_env()
+    rv = _run(client, HEROES_ZIP)
+    assert rv.status_code == 200, rv.get_data(as_text=True)
+    data = rv.get_json()["data"]
+    # 17 个棋子计数不变（纹理不影响棋子入选/落库）。
+    assert data["totals"]["tokens"] == 17
+
+    room_dir = rooms / "room1"
+    token_dir = room_dir / "plugins" / "veil-map" / "assets" / "maps" / "tokens"
+    stored: list[str] = []
+    textured = 0
+    for item in data["scenes"]:
+        state = veil_map._normalize_map(veil_map.scene_store.load_scene(room_dir, item["scene_id"]))
+        for token in state["tokens"]:
+            url = str(token.get("img") or "")
+            if not url:
+                assert token.get("avatar") == ""  # 没图的棋子仍按色块+首字渲染
+                continue
+            textured += 1
+            assert url.startswith("/api/plugins/veil-map/rooms/room1/assets/maps/tokens/")
+            filename = url.rsplit("/", 1)[1]
+            assert filename.endswith(".jpg")  # 后缀按魔数归一（源图是 jpg）
+            stored.append(filename)
+            assert (token_dir / filename).is_file()
+    # 真实包对账：heroes 11 个棋子用世界包内纹理，6 个用系统立绘（读不到图）。
+    assert textured == 11 == len(set(stored))
+    assert len(list(token_dir.iterdir())) == 11
+    assert any("6 个棋子的纹理图" in text for text in data["warnings"])
 
 
 def test_run_reconciles_grid_offset_calibration_and_token_cells(app_env, heroes_convert):

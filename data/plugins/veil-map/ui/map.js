@@ -1194,17 +1194,17 @@
                 context.globalAlpha = 1;
                 context.restore();
 
-                // 绑定角色卡且有头像时用头像填满棋子（等比裁剪，缩放与多格棋子都按外接矩形铺满）。
-                var avatar = avatarImage(token);
-                if (avatar) {
+                // 有纹理（导入的 token.img）或角色卡头像时铺满棋子（等比裁剪，缩放与多格棋子都按外接矩形铺满）。
+                var texture = tokenImage(token);
+                if (texture) {
                     context.save();
                     roundRect(context, rect.x, rect.y, rect.width, rect.height, radius);
                     context.clip();
-                    var scale = Math.max(rect.width / avatar.naturalWidth, rect.height / avatar.naturalHeight);
-                    var drawWidth = avatar.naturalWidth * scale;
-                    var drawHeight = avatar.naturalHeight * scale;
+                    var scale = Math.max(rect.width / texture.naturalWidth, rect.height / texture.naturalHeight);
+                    var drawWidth = texture.naturalWidth * scale;
+                    var drawHeight = texture.naturalHeight * scale;
                     context.drawImage(
-                        avatar,
+                        texture,
                         rect.x + (rect.width - drawWidth) / 2,
                         rect.y + (rect.height - drawHeight) / 2,
                         drawWidth,
@@ -1232,7 +1232,7 @@
                 }
 
                 var name = String(token.name || "?");
-                if (!avatar) {
+                if (!texture) {
                     var initial = name.slice(0, 1) || "?";
                     var fontSize = clamp(rect.width * 0.42, 10, 30);
                     context.fillStyle = "rgba(16, 16, 16, 0.88)";
@@ -1258,12 +1258,13 @@
             drawCoordinates(camera);
         }
 
-        // 角色卡头像按 URL 缓存，加载完成后重绘；失败时回退到色块+首字。
-        var avatarCache = {};
-        function avatarImage(token) {
-            var url = String(token.avatar || "");
+        // 棋子贴图：优先世界包导入的纹理（token.img），其次角色卡头像（token.avatar）。
+        // 按 URL 缓存，加载完成后重绘；非法来源（外链）或加载失败时回退到色块+首字。
+        var tokenImageCache = {};
+        function tokenImage(token) {
+            var url = String(token.img || token.avatar || "");
             if (!url || (url.charAt(0) !== "/" && url.indexOf("data:image/") !== 0)) return null;
-            var entry = avatarCache[url];
+            var entry = tokenImageCache[url];
             if (!entry) {
                 entry = { image: new Image(), ready: false };
                 entry.image.onload = function () {
@@ -1271,7 +1272,7 @@
                     if (entry.ready) scheduleDraw();
                 };
                 entry.image.src = url;
-                avatarCache[url] = entry;
+                tokenImageCache[url] = entry;
             }
             return entry.ready ? entry.image : null;
         }

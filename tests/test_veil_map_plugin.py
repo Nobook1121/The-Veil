@@ -2805,3 +2805,202 @@ def test_token_light_keeps_cone_and_animation_fields(client):
     assert light["rotation"] == 45
     assert light["animation"]["type"] == "torch"
     assert light["bright_cells"] == 3 and light["dim_cells"] == 6
+
+
+# -- 刀 4：棋子纹理（token.img）---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        # 站内绝对路径（导入落盘后由服务端写进 token.img）。
+        (
+            "/api/plugins/veil-map/rooms/room1/assets/maps/tokens/wolf.png",
+            "/api/plugins/veil-map/rooms/room1/assets/maps/tokens/wolf.png",
+        ),
+        # 内嵌小图。
+        ("data:image/png;base64,iVBORw0KGgo=", "data:image/png;base64,iVBORw0KGgo="),
+        # 协议相对路径 / 外链：一律丢弃（地图是站内页面，不引第三方图）。
+        ("//cdn.example.com/token.png", ""),
+        ("http://example.com/token.png", ""),
+        ("https://example.com/token.png", ""),
+        # 相对路径不是站内绝对路径，页面上下文一变就指向别处。
+        ("assets/tokens/wolf.png", ""),
+        ("", ""),
+        (None, ""),
+    ],
+)
+def test_normalize_token_img_accepts_only_station_paths_and_data_uri(value, expected):
+    token = veil_map._normalize_token(
+        {"id": "t1", "name": "狼", "cell_x": 0, "cell_y": 0, "img": value}, 64, 0, 0
+    )
+    assert token is not None
+    assert token["img"] == expected
+
+
+def test_normalize_token_img_truncates_at_512():
+    token = veil_map._normalize_token(
+        {"id": "t1", "name": "狼", "cell_x": 0, "cell_y": 0, "img": "/" + "a" * 900}, 64, 0, 0
+    )
+    assert len(token["img"]) == 512 and token["img"].startswith("/")
+
+
+def test_normalize_token_without_img_writes_empty_string():
+    """向后兼容：老数据没有 img 键 → 写空串，前端回退色块+名字首字。"""
+    token = veil_map._normalize_token(
+        {"id": "t1", "name": "狼", "cell_x": 0, "cell_y": 0}, 64, 0, 0
+    )
+    assert token["img"] == ""
+
+
+def _external_scene_payload(tokens: list[dict]) -> dict:
+    return {
+        "scene_id": "fvtt-token-texture",
+        "title": "纹理导入",
+        "grid": {"size": 64, "origin_x": 0.0, "origin_y": 0.0},
+        "image": {"name": "bg.png", "bytes": _png(64, 64)},
+        "walls": [],
+        "lights": [],
+        "tokens": tokens,
+        "ambient": {
+            "enabled": False,
+            "color": "#ffffff",
+            "intensity": 1.0,
+            "darkness": 0.0,
+            "baked": False,
+        },
+    }
+
+
+def test_import_external_scene_stores_token_textures_and_drops_invalid(client):
+    """``token.image`` → ``assets/maps/tokens/<uuid>.<ext>``；非法图只丢图不丢棋子。"""
+    _manager, app = client
+    room_dir = Path(app.config["ROOMS_DIR"]) / "room1"
+    info = json.loads((room_dir / "info.json").read_text(encoding="utf-8"))
+    outcome = veil_map._import_external_scene(
+        room_dir,
+        info,
+        _external_scene_payload(
+            [
+                {
+                    "id": "t1",
+                    "name": "狼",
+                    "x": 10,
+                    "y": 10,
+                    "w": 1,
+                    "h": 1,
+                    "kind": "npc",
+                    "color": "#c8a35a",
+                    "image": {"bytes": _png(128, 128), "name": "wolf.png"},
+                },
+                {
+                    "id": "t2",
+                    "name": "熊",
+                    "x": 70,
+                    "y": 10,
+                    "w": 1,
+                    "h": 1,
+                    "kind": "npc",
+                    "color": "#e06666",
+                    "image": {"bytes": b"definitely not an image", "name": "bear.png"},
+                },
+                {
+                    "id": "t3",
+                    "name": "鹿",
+                    "x": 130,
+                    "y": 10,
+                    "w": 1,
+                    "h": 1,
+                    "kind": "npc",
+                    "color": "#93c47d",
+                },
+            ]
+        ),
+    )
+    assert outcome["ok"], outcome
+    # 非法纹理不导致棋子或场景丢失。
+    assert outcome["tokens"] == 3
+    state = veil_map._normalize_map(
+        veil_map.scene_store.load_scene(room_dir, outcome["scene_id"])
+    )
+    tokens = {token["id"]: token for token in state["tokens"]}
+    assert set(tokens) == {"t1", "t2", "t3"}
+    url = tokens["t1"]["img"]
+    assert url.startswith("/api/plugins/veil-map/rooms/room1/assets/maps/tokens/")
+    filename = url.rsplit("/", 1)[1]
+    assert filename.endswith(".png")  # 后缀按魔数归一，不看源文件名
+    asset = room_dir / "plugins" / "veil-map" / "assets" / "maps" / "tokens" / filename
+    assert asset.is_file() and asset.stat().st_size > 0
+    assert tokens["t2"]["img"] == "" and tokens["t3"]["img"] == ""
+    # 丢弃原因进 import.warnings（needs_review 随之置真）。
+    import_meta = state["background_meta"]["import"]
+    assert any("棋子「熊」" in text for text in import_meta["warnings"])
+    assert import_meta["needs_review"] is True
+
+
+def test_import_external_scene_passes_through_station_img_url(client):
+    """调用方已给好站内 URL 时直接透传（二次装配/手工修正），外链被丢弃。"""
+    _manager, app = client
+    room_dir = Path(app.config["ROOMS_DIR"]) / "room1"
+    info = json.loads((room_dir / "info.json").read_text(encoding="utf-8"))
+    outcome = veil_map._import_external_scene(
+        room_dir,
+        info,
+        _external_scene_payload(
+            [
+                {
+                    "id": "t1",
+                    "name": "狼",
+                    "x": 10,
+                    "y": 10,
+                    "w": 1,
+                    "h": 1,
+                    "kind": "npc",
+                    "color": "#c8a35a",
+                    "img": "/api/plugins/veil-map/rooms/room1/assets/maps/tokens/keep.png",
+                },
+                {
+                    "id": "t2",
+                    "name": "熊",
+                    "x": 70,
+                    "y": 10,
+                    "w": 1,
+                    "h": 1,
+                    "kind": "npc",
+                    "color": "#e06666",
+                    "img": "//evil.example.com/bear.png",
+                },
+            ]
+        ),
+    )
+    assert outcome["ok"], outcome
+    state = veil_map._normalize_map(
+        veil_map.scene_store.load_scene(room_dir, outcome["scene_id"])
+    )
+    tokens = {token["id"]: token for token in state["tokens"]}
+    assert tokens["t1"]["img"] == "/api/plugins/veil-map/rooms/room1/assets/maps/tokens/keep.png"
+    assert tokens["t2"]["img"] == ""
+
+
+def test_add_token_accepts_img_and_rejects_external_url(client):
+    """DM 手填纹理走同一套校验：站内路径收、外链丢。"""
+    manager, _app = client
+    _login(manager, "u1")
+    rv = _write(
+        manager,
+        "post",
+        "/api/plugins/veil-map/rooms/room1/tokens",
+        {"name": "狼", "img": "/api/plugins/veil-map/rooms/room1/assets/maps/tokens/wolf.png"},
+    )
+    assert rv.status_code == 200, rv.get_data(as_text=True)
+    token = rv.get_json()["data"]["token"]
+    assert token["img"] == "/api/plugins/veil-map/rooms/room1/assets/maps/tokens/wolf.png"
+
+    rv = _write(
+        manager,
+        "post",
+        "/api/plugins/veil-map/rooms/room1/tokens",
+        {"name": "熊", "img": "https://example.com/bear.png"},
+    )
+    assert rv.status_code == 200
+    assert rv.get_json()["data"]["token"]["img"] == ""

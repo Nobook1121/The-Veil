@@ -3178,7 +3178,7 @@ function mountStageTools(ctx, roomObserver) {
         var token = card.token;
         var cardData = (data && data.card) || {};
         var hp = tokenHpView(token, data);
-        var avatarImage = (token && token.avatar) || cardData.avatar || "";
+        var avatarImage = (token && (token.img || token.avatar)) || cardData.avatar || "";
         var initial = String((token && token.name) || cardData.name || "?").slice(0, 1) || "?";
         var avatarHtml = avatarImage
             ? '<img src="' + escapeHtml(avatarImage) + '" alt="" loading="lazy">'
