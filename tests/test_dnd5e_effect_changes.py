@@ -358,6 +358,9 @@ def test_actor_level_effect_needs_transfer_or_applied() -> None:
 def test_supported_paths_have_consumers_and_unknown_ones_do_not() -> None:
     supported = [
         "system.attributes.ac.bonus",
+        # 刀 5：AC 公式与 AC 下限都由 armor_class 真实读取（不再只是记录）。
+        "system.attributes.ac.formula",
+        "system.attributes.ac.min",
         "system.attributes.init.bonus",
         "system.bonuses.abilities.save",
         "system.bonuses.abilities.check",
@@ -403,6 +406,10 @@ def test_supported_paths_have_consumers_and_unknown_ones_do_not() -> None:
         "system.attributes.movement.hover",
         "system.damage.base.number",
         "system.properties",
+        # AC 的 flat / cover 仍然没有消费方：卡面显式 armorClass 优先，半掩蔽
+        # 由战斗结算自己处理，不在这条路径上。
+        "system.attributes.ac.flat",
+        "system.attributes.ac.cover",
     ):
         kind, path, tier, _note, _scope = ec.classify_path(key)
         assert kind != "unsupported", key
@@ -773,6 +780,160 @@ def test_statblock_without_effects_keeps_pack_values(plugins) -> None:
     assert spec["attacks"]
 
 
+# --- AC 公式（system.attributes.ac.formula） -------------------------------
+#
+# FVTT 的 ``attributes.ac`` 是「算法选择 + 公式」，不是数值。导入的公式
+# （``@abilities.dex.mod + 13``）现在真的求值；但只结算**确定性**公式——
+# 含骰式的一律不掷（掷了每次打包都会变出不同 AC，幂等就没了）。
+#
+# 优先级（写死在 ``EffectiveSheet.armor_class``）：
+#   1. 卡面显式 ``armorClass`` → 按 base 走（导入卡算好的 AC 最权威）；
+#   2. ``ac.formula``（``ac.calc`` ∈ custom/formula/空）→ 求值；
+#   3. ``ac.calc`` 的无甲算法（mage/natural）；
+# 求出结果后加 ``ac.bonus``，再夹 ``ac.min`` 下限。
+
+
+def _ac_formula_change(key: str, value) -> dict:
+    return {"key": f"system.attributes.ac.{key}", "mode": ec.MODE_OVERRIDE, "value": value}
+
+
+def _ac_formula_sheet(
+    formula,
+    *,
+    calc: str = "custom",
+    min_ac: int | None = None,
+    armor_class: int | None = None,
+    bonus: int = 0,
+) -> dict:
+    """只有一条 AC 公式效果的卡面（敏捷 16 → +3；不给 ``armorClass``）。"""
+    changes = [_ac_formula_change("calc", calc)]
+    if formula is not None:
+        changes.append(_ac_formula_change("formula", formula))
+    if min_ac is not None:
+        changes.append(_ac_formula_change("min", min_ac))
+    if bonus:
+        changes.append({"key": "system.attributes.ac.bonus", "mode": ec.MODE_ADD, "value": bonus})
+    sheet: dict = {
+        "level": 5,
+        "abilities": {"str": 10, "dex": 16, "con": 12, "int": 10, "wis": 10, "cha": 10},
+        "hp": {"current": 30, "max": 30},
+        "speed": 30,
+        "effect_changes": [_effect(changes, name="AC 公式")],
+    }
+    if armor_class is not None:
+        sheet["armorClass"] = armor_class
+    return sheet
+
+
+def test_ac_formula_is_evaluated_for_custom_calc(plugins) -> None:
+    """``calc=custom`` + ``@abilities.dex.mod + 13`` → AC 精确等于 3 + 13。"""
+    sheet = _ac_formula_sheet("@abilities.dex.mod + 13")
+    view = ec.effective_sheet(sheet)
+    assert not view.empty
+    assert view.ac_calc == "custom"
+    # 基础值给 13（10 + 敏捷 3）：公式求值后才应该是 16，不能被 base 顶掉。
+    assert view.armor_class(13, explicit=False, dex_mod=3) == 16
+    assert view.ac_formula == {"formula": "@abilities.dex.mod + 13", "value": 16, "reason": ""}
+    # 派生面（derive 直接吃卡面，不先写回基础 AC）同样是 16。
+    assert Dnd5eCharacterSchema().derive(sheet)["armorClass"] == 16
+
+
+def test_ac_formula_accepts_a_plain_number(plugins) -> None:
+    """样本里的写法：树肤术把 ``ac.formula`` 写成 ``"16"``（纯数字也算确定性）。"""
+    sheet = _ac_formula_sheet("16")
+    view = ec.effective_sheet(sheet)
+    assert view.armor_class(12, explicit=False, dex_mod=3) == 16
+    assert view.ac_formula == {"formula": "16", "value": 16, "reason": ""}
+
+
+def test_ac_formula_with_dice_is_never_rolled_and_stays_idempotent(plugins) -> None:
+    """含骰式的公式不在派生阶段掷：回退基础值，且两次结果相同（幂等）。"""
+    sheet = _ac_formula_sheet("10 + 1d4")
+    view = ec.effective_sheet(sheet)
+    assert view.armor_class(12, explicit=False, dex_mod=3) == 12
+    # 如实记成「骰式，暂不结算」，而不是假装算出一个数。
+    assert view.ac_formula == {"formula": "10 + 1d4", "value": None, "reason": "dice"}
+
+    schema = Dnd5eCharacterSchema()
+    first = schema.derive(sheet)["armorClass"]
+    second = schema.derive(sheet)["armorClass"]
+    assert (first, second) == (13, 13)  # 10 + 敏捷 3：base 原样，不掷骰
+    card = schema.pack({"id": "ac-dice", "name": "皮普", "sheet": dict(sheet)})
+    again = schema.pack(card)
+    assert card["armorClass"] == again["armorClass"] == 13
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        "@abilities.nope.mod + 13",  # 引用不存在的路径
+        "13 +* 2",  # 语法错
+        "floor(",  # 函数没闭合
+        "见备注",  # 根本不是公式（描述文字）
+    ],
+)
+def test_ac_formula_failure_falls_back_to_base_without_raising(plugins, formula) -> None:
+    sheet = _ac_formula_sheet(formula)
+    view = ec.effective_sheet(sheet)
+    assert view.armor_class(14, explicit=False, dex_mod=3) == 14
+    assert view.ac_formula["formula"] == formula
+    assert view.ac_formula["value"] is None and view.ac_formula["reason"] == "formula"
+    # 派生面不抛、按基础值走（10 + 敏捷 3）。
+    assert Dnd5eCharacterSchema().derive(sheet)["armorClass"] == 13
+
+
+def test_explicit_card_armor_class_wins_over_formula(plugins) -> None:
+    """卡面有显式 ``armorClass`` 时公式不参与（导入卡算好的 AC 优先）。"""
+    sheet = _ac_formula_sheet("@abilities.dex.mod + 13", armor_class=18)
+    view = ec.effective_sheet(sheet)
+    assert view.armor_class(18, explicit=True, dex_mod=3) == 18
+    assert view.ac_formula == {
+        "formula": "@abilities.dex.mod + 13",
+        "value": None,
+        "reason": "explicit",
+    }
+    assert Dnd5eCharacterSchema().derive(sheet)["armorClass"] == 18
+
+
+def test_ac_formula_ignores_calc_algorithms_other_than_custom(plugins) -> None:
+    """``calc=mage`` 时公式不参与，无甲算法照旧（13 + 敏捷）。"""
+    sheet = _ac_formula_sheet("@abilities.dex.mod + 13", calc="mage")
+    view = ec.effective_sheet(sheet)
+    assert view.armor_class(10, explicit=False, dex_mod=3) == 16  # 13 + 3
+    assert view.ac_formula["reason"] == "calc"
+    assert view.ac_formula["value"] is None
+
+
+def test_ac_min_clamps_the_formula_result(plugins) -> None:
+    """``ac.min`` 是下限：公式算得更低时抬到下限，更高时不压。"""
+    low = _ac_formula_sheet("8", min_ac=16)
+    view = ec.effective_sheet(low)
+    assert view.ac_min == 16
+    assert view.armor_class(10, explicit=False, dex_mod=3) == 16
+    assert Dnd5eCharacterSchema().derive(low)["armorClass"] == 16
+
+    high = _ac_formula_sheet("@abilities.dex.mod + 13", min_ac=12)
+    assert ec.effective_sheet(high).armor_class(10, explicit=False, dex_mod=3) == 16
+
+
+def test_ac_bonus_is_added_on_top_of_the_formula(plugins) -> None:
+    """公式求出结果后仍加 ``ac.bonus``，且夹下限在加值之后。"""
+    sheet = _ac_formula_sheet("@abilities.dex.mod + 13", bonus=2)
+    view = ec.effective_sheet(sheet)
+    assert view.armor_class(10, explicit=False, dex_mod=3) == 18  # 3 + 13 + 2
+    clamped = _ac_formula_sheet("8", min_ac=16, bonus=2)
+    assert ec.effective_sheet(clamped).armor_class(10, explicit=False, dex_mod=3) == 16
+
+
+def test_formula_number_keeps_the_deferred_contract() -> None:
+    """刀 5 只给 AC 加了消费者：``formula_number`` 的「含骰式一律 deferred」不变。"""
+    roll_data = ec.effective_sheet(_ac_formula_sheet("@abilities.dex.mod + 13")).roll_data
+    assert ec.formula_number("@abilities.dex.mod + 13", roll_data) == (16, "")
+    assert ec.formula_number("10 + 1d4", roll_data) == (None, "formula")
+    assert ec.formula_number("见备注", roll_data) == (None, "formula")
+    assert ec.deterministic_formula_number("10 + 1d4", roll_data) == (None, "dice")
+
+
 # --- 镜像 schema：路径 → 镜像值 --------------------------------------------
 #
 # 「完整镜像 + 通用路径求值」的账本：每条路径写进镜像的哪一格、什么类型、
@@ -783,6 +944,15 @@ MIRROR_PATH_TABLE = [
     ("system.attributes.ac.bonus", ec.MODE_ADD, "+1", "system.attributes.ac.bonus", 1, ec.TIER_FULL),
     ("system.attributes.init.bonus", ec.MODE_ADD, 2, "system.attributes.init.bonus", 2, ec.TIER_FULL),
     ("system.attributes.ac.calc", ec.MODE_OVERRIDE, "mage", "system.attributes.ac.calc", "mage", ec.TIER_FULL),
+    (
+        "system.attributes.ac.formula",
+        ec.MODE_OVERRIDE,
+        "@abilities.dex.mod + 13",
+        "system.attributes.ac.formula",
+        "@abilities.dex.mod + 13",
+        ec.TIER_FULL,
+    ),
+    ("system.attributes.ac.min", ec.MODE_OVERRIDE, 16, "system.attributes.ac.min", 16, ec.TIER_FULL),
     ("system.attributes.hp.bonus", ec.MODE_ADD, 5, "system.attributes.hp.bonus", 5, ec.TIER_FULL),
     ("system.attributes.movement.walk", ec.MODE_ADD, 10, "system.attributes.movement.walk", 10, ec.TIER_FULL),
     ("system.attributes.movement.fly", ec.MODE_ADD, 60, "system.attributes.movement.fly", 60, ec.TIER_FULL),

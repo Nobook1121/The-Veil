@@ -15,7 +15,8 @@
   算 unsupported，并且**导入器的分级口径 = 引擎镜像 schema 的口径**
   （两边不许漂移）；
 - 「战斗风格：防御」这类真能生效的 transfer buff 真的改派生值（AC 12 → 13）；
-- sixian 包 14 条同样全挂载（16 条 change：15 条接入数值 / 1 条已记录）；
+- sixian 包 14 条同样全挂载（16 条 change：16 条接入数值 / 0 条已记录——
+  刀 5 起树肤术的 ``ac.formula`` 也有消费方，由 AC 派生求值）；
 - kiwee 深库补强只在**同名**物品上生效（防护戒指 → AC+1/豁免+1），
   模糊命中的魔法物品不会把加值算到凡品身上。
 
@@ -59,7 +60,12 @@ SIXIAN_ZIP = REPO_ROOT / "docs" / "样本" / "sixianyuchanmian-1.0.1.zip"
 #: check.all/skill.all）也升 full：它的消费方是「掷骰前可选加值」清单
 #: （``checks.bonus_options`` → ``dnd5e.roll_check`` 的 ``bonus_terms``）。
 #: 于是 heroes 的账目再变 56/1——只剩 ``flags.dnd5e.halflingNimbleness``
-#: 一条没有消费方（sixian 包不含 optional，仍是 15/1）。
+#: 一条没有消费方。
+#:
+#: 刀 5 起 ``system.attributes.ac.formula``（sixian 树肤术 1 条）从 stored 升
+#: full：它的消费方是 AC 派生（``EffectiveSheet.armor_class`` 求出结果后当
+#: AC 用，含骰式的公式不掷、回退基础值）。于是 sixian 的账目从 15/1 变 16/0；
+#: heroes 不变（56/1，那 1 条是半身人灵巧）。
 HEROES_EFFECTS = {
     "documents": 41,
     "changes": 57,
@@ -71,8 +77,8 @@ HEROES_EFFECTS = {
 SIXIAN_EFFECTS = {
     "documents": 14,
     "changes": 16,
-    "full": 15,
-    "stored": 1,
+    "full": 16,
+    "stored": 0,
     "unsupported": 0,
     "transfer": 0,
 }
@@ -807,3 +813,47 @@ def test_item_document_truncation_is_reported():
     assert doc.get("_truncated"), "超限文档应标记截断层"
     size = len(json.dumps(doc, ensure_ascii=False).encode("utf-8"))
     assert size <= ca.ITEM_DOC_MAX_BYTES + 2048
+
+
+def test_sixian_barkskin_ac_formula_is_consumed_by_armor_class(sixian) -> None:
+    """样本里唯一的 ``system.attributes.ac.formula``（树肤术 ``"16"``）真的被消费。
+
+    刀 5 之前它只是 stored（「已记录·暂无消费方」）；现在 ``armor_class`` 会读
+    公式：纯数字公式直接当 AC 用，含骰式的才不掷、回退基础值。
+
+    源包里这条树肤术 effect 是 ``disabled: true``（导入照实转写，激活交给
+    引擎），所以下面先激活一份副本再验算——这正是「效果被打开时 AC 变成 16」
+    的路径。
+    """
+    import copy
+
+    from dnd5e_plugin.effect_changes import effective_sheet
+
+    def _has_ac_formula(module: dict) -> bool:
+        return any(
+            str(change.get("key")) == "system.attributes.ac.formula"
+            for entry in module["module"]["statblock"].get("effect_changes") or []
+            for change in entry.get("changes") or []
+        )
+
+    statblock = next(
+        (module["module"]["statblock"] for module in sixian.converted["npcs"] if _has_ac_formula(module)),
+        None,
+    )
+    assert statblock is not None
+    # 分级口径：导入器认的档 = 引擎镜像 schema 的档，公式现在是 full（有消费方）。
+    assert ca.effect_key_tier("system.attributes.ac.formula") == "full"
+
+    activated = copy.deepcopy(statblock)
+    for entry in activated.get("effect_changes") or []:
+        if str(entry.get("name")) == "Barkskin":
+            entry["disabled"] = False
+            entry["transfer"] = True
+    view = effective_sheet(activated)
+    formula_keys = [
+        record["key"] for record in view.applied if str(record["key"]).endswith("attributes.ac.formula")
+    ]
+    assert formula_keys == ["system.attributes.ac.formula"]
+    # 树肤术 = calc「custom」+ formula「16」：没有显式 AC 时 AC 就是 16。
+    assert view.armor_class(13, explicit=False, dex_mod=1) == 16
+    assert view.ac_formula == {"formula": "16", "value": 16, "reason": ""}

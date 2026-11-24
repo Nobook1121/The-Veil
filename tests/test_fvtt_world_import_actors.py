@@ -301,16 +301,16 @@ def test_sixian_run_imports_npc_modules(tmp_path, plugins):
     data = rv.get_json()["data"]
     totals = data["totals"]
     assert (totals["characters"], totals["npcs"], totals["vehicles"]) == (0, 14, 0)
-    # 条目级效果（transfer buff）现在真的进产物：14 条全部挂到对应物品，
-    # 其中 1 条 change 路径没有引擎消费方（flags.midi-qol / damage.base /
-    # ac.formula 这类），如实计数 + 出 2 条告警（不是导入失败）。
+    # 条目级效果（transfer buff）现在真的进产物：14 条全部挂到对应物品。
     assert totals["effects"]["documents"] == 14
     assert totals["effects"]["changes"] == 16
-    # 三档：15 条真正有消费方、1 条已记录暂无消费方（模块 flags/物品活动等）、
-    # 0 条在镜像模型之外——原来的「unsupported 11」语义已由引擎镜像替代。
+    # 三档：16 条真正有消费方、0 条已记录暂无消费方、0 条在镜像模型之外
+    # ——原来的「unsupported 11」语义已由引擎镜像替代。
     # 刀 1 起 ActivityOverTime（3 条）从 stored 升 full：导入为 repeat_save。
-    assert totals["effects"]["full"] == 15
-    assert totals["effects"]["stored"] == 1
+    # 刀 5 起 system.attributes.ac.formula（树肤术 1 条）从 stored 升 full：
+    # 它现在真被 armor_class 求值，不再是「已记录·暂无消费方」。
+    assert totals["effects"]["full"] == 16
+    assert totals["effects"]["stored"] == 0
     assert totals["effects"]["unsupported"] == 0
     assert len(data["warnings"]) == 2  # 两条 NPC 法术位「剩余值视为上限」提示
 
@@ -382,3 +382,61 @@ def test_run_rejects_package_without_actors(tmp_path, plugins):
     )
     assert rv.status_code == 400
     assert rv.get_json()["error"] == "fvtt.actors_missing"
+
+
+# -- armor_calc：AC 公式的告警口径 -----------------------------------------
+#
+# 刀 5：``system.attributes.ac.formula`` 由**运行时**效果引擎求值
+# （``dnd5e_plugin.effect_changes.armor_class``）。导入期不再谎称「无法求值」：
+# ``calc == "custom"``（FVTT 里公式驱动的写法）压根不告警，只把公式记进 AC
+# 来源说明；只有 calc 不是 custom 却又写了公式时才告警，且文案说清「已记录，
+# 运行时由效果引擎求值」。
+
+
+def _ac_actor(*, calc: str, formula: str = "", flat: int | None = None) -> dict:
+    ac: dict[str, Any] = {"calc": calc}
+    if formula:
+        ac["formula"] = formula
+    if flat is not None:
+        ac["flat"] = flat
+    return {
+        "name": "AC 测试",
+        "system": {
+            "attributes": {"ac": ac, "hp": {"value": 10, "max": 10}},
+            "abilities": {"dex": {"value": 14}},
+        },
+    }
+
+
+def test_custom_ac_formula_is_not_reported_as_unsupported(tmp_path, plugins):
+    from fvtt_world_import.armor_calc import armor_class as compute_ac
+
+    value, note, warnings = compute_ac(_ac_actor(calc="custom", formula="@abilities.dex.mod + 13"), [])
+    codes = [code for code, _text in warnings]
+    assert "ac.formula_ignored" not in codes
+    # 卡面数值仍按无甲推导落一个可用的 base（10 + 敏捷 2），公式交给运行时。
+    assert value == 12
+    assert "ac.unarmored" in codes
+    assert "运行时由效果引擎求值" in note
+    assert "@abilities.dex.mod + 13" in note
+
+
+def test_ac_calc_unsupported_still_warns_when_no_formula(tmp_path, plugins):
+    from fvtt_world_import.armor_calc import armor_class as compute_ac
+
+    _value, _note, warnings = compute_ac(_ac_actor(calc="exotic"), [])
+    codes = [code for code, _text in warnings]
+    assert "ac.calc_unsupported" in codes
+    assert "ac.formula_ignored" not in codes
+
+
+def test_ac_formula_outside_custom_calc_records_runtime_evaluation(tmp_path, plugins):
+    """calc 不是 custom 却写了公式：告警口径改成「已记录，运行时求值」。"""
+    from fvtt_world_import.armor_calc import armor_class as compute_ac
+
+    _value, _note, warnings = compute_ac(_ac_actor(calc="default", formula="16"), [])
+    codes = [code for code, _text in warnings]
+    assert codes.count("ac.formula_ignored") == 1
+    message = next(text for code, text in warnings if code == "ac.formula_ignored")
+    assert "已记录，运行时由效果引擎求值" in message
+    assert "无法求值" not in message

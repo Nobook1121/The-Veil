@@ -17,7 +17,13 @@
    - 多件护甲取算出值最高者（样本无多件实例，防御分支）；
    - 无任何已装备护甲 → ``10 + 敏捷调整值`` + 警告（按无甲推导）。
 
-3. 样本外取值（``formula`` 非空等）→ 落到 2 的无甲分支并出警告。
+3. ``ac.formula`` 非空 → 公式由**运行时**效果引擎求值
+   （``dnd5e_plugin.effect_changes.armor_class``），导入期不重复算一遍：
+
+   - ``calc == "custom"``（FVTT 里「AC 由公式驱动」的写法）→ 不告警，只把
+     公式记进 AC 来源说明（info 级），卡面数值仍按 1/2 落一个可用的 base；
+   - ``calc`` 不是 ``custom`` 却写了公式 → 出 ``ac.formula_ignored`` 告警：
+     公式已原样记录、运行时仍会被求值，导入卡面按 1/2 算。
 
 ``magicalBonus`` 可能是字符串（"1"）；非数字公式串按 0 计并出警告，不引入
 FVTT 公式求值。
@@ -31,6 +37,8 @@ ARMOR_TYPES = ("light", "medium", "heavy")
 #: 类型 → 敏捷加值上限；``armor.dex`` 为 null 时按此表，数字则为显式上限。
 DEX_CAPS: dict[str, int | None] = {"light": None, "medium": 2, "heavy": 0}
 DEFAULT_SHIELD_BONUS = 2
+#: ``ac.calc`` 里「AC 由公式驱动」的取值（FVTT 口径）：公式由运行时求值。
+RUNTIME_FORMULA_CALC = "custom"
 
 ABILITY_KEYS = ("str", "dex", "con", "int", "wis", "cha")
 
@@ -70,6 +78,11 @@ def _equipped_armors(items: list[Mapping[str, Any]]) -> list[tuple[Mapping[str, 
     return found
 
 
+def _with_formula_note(note: str, formula_note: str) -> str:
+    """AC 来源说明 + 「公式由运行时求值」的 info 级附注（没有公式时原样返回）。"""
+    return f"{note}；{formula_note}" if formula_note else note
+
+
 def _int_or_none(value: Any) -> int | None:
     if isinstance(value, bool):
         return None
@@ -93,19 +106,26 @@ def armor_class(
     ac = attributes.get("ac") if isinstance(attributes.get("ac"), Mapping) else {}
     calc = str(ac.get("calc") or "").strip().lower()
     formula = str(ac.get("formula") or "").strip()
+    formula_note = ""
     if formula:
-        warnings.append(
-            (
-                "ac.formula_ignored",
-                f"AC 计算式「{formula[:60]}」无法求值，按护甲重算处理。",
+        if calc == RUNTIME_FORMULA_CALC:
+            # 公式驱动：数值由运行时效果引擎（armor_class）求值，导入期不重复
+            # 算一遍，也不告警——只把公式记进 AC 来源说明（info 级）。
+            formula_note = f"AC 由公式「{formula[:60]}」驱动（已记录，运行时由效果引擎求值）"
+        else:
+            warnings.append(
+                (
+                    "ac.formula_ignored",
+                    f"AC 计算式「{formula[:60]}」已记录，运行时由效果引擎求值；"
+                    f"导入卡面按护甲重算（calc「{calc or '未填'}」不是 custom）。",
+                )
             )
-        )
     elif calc not in {"default", "natural"} and calc:
         warnings.append(("ac.calc_unsupported", f"AC 算法「{calc}」不在支持列表，按护甲重算处理。"))
 
     flat = _int_or_none(ac.get("flat"))
     if flat is not None:
-        return flat, "卡面直接填写", warnings
+        return flat, _with_formula_note("卡面直接填写", formula_note), warnings
 
     dex_mod = ability_modifier(actor_dexterity(actor))
     best: tuple[int, str] | None = None
@@ -155,7 +175,7 @@ def armor_class(
         parts = [best[1]]
         if shield_names:
             parts.append(f"盾牌 +{shield_total}（{'、'.join(shield_names)}）")
-        return total, "，".join(parts), warnings
+        return total, _with_formula_note("，".join(parts), formula_note), warnings
 
     warnings.append(
         (
@@ -163,7 +183,7 @@ def armor_class(
             "没有已装备护甲，AC 按无甲（10 + 敏捷调整值）推导。",
         )
     )
-    return 10 + dex_mod, "无甲推导（10 + 敏捷调整值）", warnings
+    return 10 + dex_mod, _with_formula_note("无甲推导（10 + 敏捷调整值）", formula_note), warnings
 
 
 __all__ = ["armor_class", "ability_modifier", "actor_dexterity", "DEX_CAPS"]

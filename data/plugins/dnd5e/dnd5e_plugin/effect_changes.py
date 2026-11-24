@@ -203,6 +203,11 @@ ACTIVITY_OVER_TIME_DND5E_SEGMENT = ACTIVITY_OVER_TIME_MIDI_SEGMENT
 MIDI_QOL_CRITICAL_MIN = 2
 MIDI_QOL_CRITICAL_MAX = 20
 
+#: ``attributes.ac.calc`` 里「AC 由 formula 驱动」的取值（FVTT 口径）。
+#: 空串也算：卡面没填 ``calc`` 但却写了公式时，用户的意思同样是「按公式算」。
+#: ``default`` / ``natural`` / ``mage`` / ``flat`` 不走公式（各有各的算法）。
+AC_FORMULA_CALCS = frozenset({"custom", "formula", ""})
+
 #: midi-qol 的「可选加值」（Guidance / Bless 这类掷骰前可选的一次性加值）。
 #: 真世界写在 ``flags.midi-qol.optional.<name>.{label,count,activation,check}``，
 #: 值通常是骰式（``1d4``）。它有消费方：``checks.bonus_options`` 把它列成
@@ -750,11 +755,16 @@ MIRROR_SCHEMA: Node = Node(
                                 ),
                                 "calc": _txt(
                                     TIER_FULL,
-                                    "无甲 AC 算法覆盖（mage/natural），schema.derive",
+                                    "无甲 AC 算法覆盖（mage/natural；custom/formula 走 attributes.ac.formula），"
+                                    "schema.derive",
                                 ),
                                 "flat": _num(TIER_STORED, "固定 AC 覆盖：卡面显式 armorClass 优先，未接"),
-                                "formula": _txt(TIER_STORED),
-                                "min": _num(TIER_STORED, "AC 下限未接"),
+                                "formula": _txt(
+                                    TIER_FULL,
+                                    "AC 公式：运行时由 armor_class 求值"
+                                    "（只结算确定性公式，含骰式的不掷、回退基础值）",
+                                ),
+                                "min": _num(TIER_FULL, "AC 下限：armor_class 求出结果后夹下限"),
                                 "cover": _num(TIER_STORED),
                             }
                         ),
@@ -1484,6 +1494,10 @@ class EffectiveSheet:
         # 公式求值用的 roll data（卡面摊平后的 ``@levels/@abilities…``）；
         # 没有效果时为空字典，公式路径不参与。
         self.roll_data: dict[str, Any] = {}
+        #: 上一次 :meth:`armor_class` 里 AC 公式的结算结论
+        #: ``{"formula": 原文, "value": 数值|None, "reason": 原因}``；空 dict = 还没算过。
+        #: 只做诊断（卡面/日志如实说明「公式为什么没用上」），不参与派生。
+        self.ac_formula: dict[str, Any] = {}
         #: 生效（``full``）的 change 记录。
         self.applied: list[dict[str, Any]] = []
         #: 已记录但没有数值消费方的 change 记录。
@@ -1541,6 +1555,11 @@ class EffectiveSheet:
     @property
     def ac_calc(self) -> str:
         return _text(self.value("attributes.ac.calc", "")).casefold()
+
+    @property
+    def ac_min(self) -> int:
+        """``attributes.ac.min`` → AC 下限（没写就是 0）。"""
+        return max(0, self.number("attributes.ac.min"))
 
     @property
     def initiative_bonus(self) -> int:
@@ -1839,18 +1858,62 @@ class EffectiveSheet:
     def armor_class(self, base: int, *, explicit: bool, dex_mod: int = 0) -> int:
         """基础 AC → 效果处理后的 AC。
 
-        ``ac.calc`` 覆盖（``mage`` = 13 + 敏捷、``natural`` = 10 + 敏捷）只在
-        卡面没有显式 AC 时改写基础值：导入卡把算好的 AC 写进了
-        ``sheet.armorClass``，那已经包含护甲，不能再被无甲公式推翻。
+        优先级（从高到低，一个值只由一条规则决定）：
+
+        1. ``explicit``（卡面有显式 ``armorClass``）：导入卡把算好的 AC 写进了
+           ``sheet.armorClass``，那已经包含护甲/公式结果，先按 ``base`` 走——
+           AC 公式与无甲算法都不推翻它；
+        2. ``attributes.ac.formula`` 驱动（``attributes.ac.calc`` ∈
+           :data:`AC_FORMULA_CALCS`，即 ``custom`` / ``formula`` / 空）：用
+           :mod:`dnd5e_plugin.formula` 求值，**只结算确定性公式**——含骰式的
+           公式一律不掷、回退 ``base``（见 :meth:`_ac_from_formula`）；
+        3. ``ac.calc`` 的无甲算法覆盖（``mage`` = 13 + 敏捷、``natural`` =
+           10 + 敏捷）；
+        4. 其余情况原样用 ``base``。
+
+        求出结果后统一加 ``attributes.ac.bonus``，再夹 ``attributes.ac.min``
+        下限（两条路径都是效果引擎的 ``full`` 级）。
         """
         value = _as_int(base, 10)
-        if not explicit:
+        computed = self._ac_from_formula(explicit=explicit)
+        if computed is not None:
+            value = computed
+        elif not explicit:
             calc = self.ac_calc
             if calc == "mage":
                 value = 13 + dex_mod
             elif calc == "natural":
                 value = 10 + dex_mod
-        return max(0, value + self.ac_bonus)
+        return max(0, self.ac_min, value + self.ac_bonus)
+
+    def _ac_from_formula(self, *, explicit: bool) -> int | None:
+        """``attributes.ac.formula`` → AC 数值；``None`` = 本次不用公式。
+
+        结算结论同时记进 :attr:`ac_formula`（``{formula, value, reason}``），
+        ``reason`` 为空表示成功，其余如实说明为什么回退到基础值：
+
+        - ``explicit``：卡面有显式 AC（优先级更高）；
+        - ``calc``：``ac.calc`` 是 ``default`` / ``natural`` / ``mage`` / ``flat``
+          这类自带算法的取值，公式不参与；
+        - ``empty``：镜像里没有公式；
+        - ``dice``：公式含骰式——FVTT 在使用时机掷，派生阶段不掷（掷了每次
+          打包都会算出不同 AC，幂等就没了）；
+        - ``formula``：语法错 / 引用不存在的路径 / 结果不是数字。
+        """
+        text = _text(self.value("attributes.ac.formula", ""))
+        reason = ""
+        if not text:
+            reason = "empty"
+        elif explicit:
+            reason = "explicit"
+        elif self.ac_calc not in AC_FORMULA_CALCS:
+            reason = "calc"
+        if reason:
+            self.ac_formula = {"formula": text, "value": None, "reason": reason}
+            return None
+        number, failure = deterministic_formula_number(text, self.roll_data)
+        self.ac_formula = {"formula": text, "value": number, "reason": failure}
+        return number
 
     def apply_attacks(self, attacks: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         """给攻击表补上攻击/伤害加值（近战 mwak、远程 rwak）。"""
@@ -2111,6 +2174,46 @@ def _split_dice(value: Any) -> tuple[int, int]:
 _DICE_FORMULA = re.compile(r"\d*\s*d\s*\d+", re.IGNORECASE)
 
 
+def deterministic_formula_number(
+    value: Any, roll_data: Mapping[str, Any] | None
+) -> tuple[int | None, str]:
+    """公式串 → 数值（只结算**确定性**公式），并把「为什么没算」分开报。
+
+    口径与 :func:`formula_number` 完全一致，区别只在失败原因——AC 这类派生值
+    要如实告诉卡面「公式是掷骰式、暂不结算」还是「公式写错了」：
+
+    - 纯数字（``"16"``、``"+13"``）→ 直接当数值；
+    - 不含骰式的公式（``@abilities.dex.mod + 2``、``max(16, @attributes.ac.value)``）：
+      用 :mod:`dnd5e_plugin.formula` 求值后返回数字（四舍五入）；
+    - 含骰式的公式（``10 + 1d4``）：FVTT 是每次使用时掷，不在派生阶段掷——
+      ``(None, "dice")``，避免把随机数烘进卡面（幂等也靠这条）；
+    - 公式模块缺席 / 语法错 / 引用不存在的路径 / 结果不是数字：
+      ``(None, "formula")``。
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None, "formula"
+    if _DICE_FORMULA.search(value):
+        return None, "dice"
+    literal, _ = parse_number(value)
+    if literal is not None:
+        return int(round(literal)), ""
+    try:
+        from dnd5e_plugin import formula as _formula
+    except Exception:  # noqa: BLE001 - 模块缺席按不可结算处理
+        return None, "formula"
+    if not _formula.is_formula(value):
+        return None, "formula"
+    try:
+        # ``evaluate_number`` 已经承诺「失败抛 FormulaError、非数字抛错」，
+        # 但这里仍然兜住任何异常：派生阶段不允许 500（KP 的回合不能挂）。
+        number = _formula.evaluate_number(value, dict(roll_data or {}))
+    except Exception:  # noqa: BLE001 - 求值失败一律回退基础值
+        return None, "formula"
+    if isinstance(number, bool) or not isinstance(number, (int, float)):
+        return None, "formula"
+    return int(round(float(number))), ""
+
+
 def formula_number(
     value: Any, roll_data: Mapping[str, Any] | None
 ) -> tuple[int | None, str]:
@@ -2122,21 +2225,16 @@ def formula_number(
       返回 ``(None, "formula")`` 如实记成「使用时机结算」，避免把随机数
       烘进卡面。
     - 公式模块缺席/求值失败：``(None, "formula")``。
+
+    结算口径与 :func:`deterministic_formula_number` 是同一份实现（不复制
+    第二套规则），这里只把失败原因统一收敛成 ``"formula"``。
     """
     if not isinstance(value, str) or not value.strip():
         return None, "formula"
-    if _DICE_FORMULA.search(value):
+    number, _reason = deterministic_formula_number(value, roll_data)
+    if number is None:
         return None, "formula"
-    try:
-        from dnd5e_plugin import formula as _formula
-    except Exception:  # noqa: BLE001 - 模块缺席按不可结算处理
-        return None, "formula"
-    if not _formula.is_formula(value):
-        return None, "formula"
-    result = _formula.evaluate(value, dict(roll_data or {}))
-    if not result.get("ok") or not isinstance(result.get("value"), (int, float)):
-        return None, "formula"
-    return int(round(float(result["value"]))), ""
+    return number, ""
 
 
 def _apply_number(
