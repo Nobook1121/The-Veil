@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>veil-map 光照引擎性能基线</title>
+<style>
+  body { font: 14px/1.6 system-ui, sans-serif; margin: 24px; color: #222; }
+  h1 { font-size: 18px; margin: 0 0 12px; }
+  table { border-collapse: collapse; margin-top: 12px; }
+  td, th { border: 1px solid #ccc; padding: 4px 10px; text-align: right; }
+  th { background: #f4f4f4; text-align: left; }
+  canvas { position: absolute; left: -9999px; top: 0; }
+  code { background: #f4f4f4; padding: 1px 4px; }
+</style>
+</head>
+<body>
+<h1>veil-map 光照引擎性能基线</h1>
+<p>
+  直接驱动 <code>lighting.js</code> 的 <code>render()</code>（每帧离屏合成的那一步），
+  不经过登录、socket 与地图挂载。墙体会让引擎走可见多边形，更能代表真实战斗场景。
+</p>
+<p>参数在 URL 上：<code>?lights=40&amp;walls=24&amp;frames=120&amp;width=1280&amp;height=800</code></p>
+<table id="out"><thead><tr><th>指标</th><th>值</th></tr></thead><tbody></tbody></table>
+<canvas id="stage"></canvas>
+<script src="../../data/plugins/veil-map/ui/lighting.js"></script>
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  function int(name, fallback) {
+    var value = parseInt(params.get(name), 10);
+    return isFinite(value) && value > 0 ? value : fallback;
+  }
+  var lightCount = int("lights", 40);
+  var wallCount = int("walls", 24);
+  var frames = int("frames", 120);
+  var width = int("width", 1280);
+  var height = int("height", 800);
+  var grid = 100;
+  var scale = 1;
+
+  var canvas = document.getElementById("stage");
+  canvas.width = width;
+  canvas.height = height;
+  var context = canvas.getContext("2d");
+
+  function lights() {
+    var rows = [];
+    for (var i = 0; i < lightCount; i += 1) {
+      rows.push({
+        id: "light-" + i,
+        x: (i % 8) * (width / 8) + width / 16,
+        y: Math.floor(i / 8) * (height / 5) + height / 10,
+        bright_cells: 4,
+        dim_cells: 9,
+        color: ["#ffaa00", "#88ccff", "#ff8866"][i % 3],
+        intensity: 0.8,
+        enabled: true,
+        angle: 360,
+        rotation: 0,
+        shadows: true
+      });
+    }
+    return rows;
+  }
+
+  // 引擎按折线取遮挡：wall.points = [{x,y}, ...]，不是 x1/y1/x2/y2。
+  function walls() {
+    var rows = [];
+    for (var i = 0; i < wallCount; i += 1) {
+      var x = (i % 6) * (width / 6) + 40;
+      var y = Math.floor(i / 6) * (height / 4) + 40;
+      rows.push({ id: "w-" + i + "-h", kind: "wall", blocksLight: true,
+        points: [{ x: x, y: y }, { x: x + 180, y: y }] });
+      rows.push({ id: "w-" + i + "-v", kind: "wall", blocksLight: true,
+        points: [{ x: x, y: y }, { x: x, y: y + 140 }] });
+    }
+    return rows;
+  }
+
+  function measure(engine, context, options, frames, varyIds) {
+    var samples = [];
+    var stats = null;
+    // 预热两帧，避免把首次分配算进去。
+    engine.render(context, options);
+    engine.render(context, options);
+    for (var frame = 0; frame < frames; frame += 1) {
+      var current = options;
+      if (varyIds) {
+        // 每条光的 id 每帧都变 → 缓存必然失效，相当于「所有光源都在动」的最坏情况。
+        current = Object.assign({}, options, {
+          lights: options.lights.map(function (row) {
+            return Object.assign({}, row, { id: row.id + "-" + frame });
+          })
+        });
+      }
+      var started = performance.now();
+      stats = engine.render(context, current);
+      samples.push(performance.now() - started);
+    }
+    samples.sort(function (a, b) { return a - b; });
+    var middle = samples[Math.floor(samples.length / 2)];
+    return {
+      median_ms: Number(middle.toFixed(2)),
+      p95_ms: Number(samples[Math.min(samples.length - 1, Math.floor(samples.length * 0.95))].toFixed(2)),
+      max_ms: Number(samples[samples.length - 1].toFixed(2)),
+      drawn: stats && stats.drawn,
+      polygons: stats && stats.polygons,
+      computed: stats && stats.computed
+    };
+  }
+
+  function run() {
+    if (!window.VeilLighting || typeof window.VeilLighting.createEngine !== "function") {
+      return { error: "lighting.js 未加载" };
+    }
+    var options = {
+      width: width, height: height, scale: scale, tx: 0, ty: 0, grid: grid,
+      lights: lights(), walls: walls(), ambient: 0.15
+    };
+    var warm = measure(window.VeilLighting.createEngine(), context, options, frames, false);
+    var cold = measure(window.VeilLighting.createEngine(), context, options, frames, true);
+    return {
+      lights: lightCount,
+      walls: wallCount * 2,
+      frames: frames,
+      warm_median_ms: warm.median_ms,
+      warm_p95_ms: warm.p95_ms,
+      warm_fps: warm.median_ms > 0 ? Number((1000 / warm.median_ms).toFixed(1)) : null,
+      cold_median_ms: cold.median_ms,
+      cold_p95_ms: cold.p95_ms,
+      cold_max_ms: cold.max_ms,
+      cold_fps: cold.median_ms > 0 ? Number((1000 / cold.median_ms).toFixed(1)) : null,
+      drawn: warm.drawn,
+      polygons: cold.polygons,
+      computed: cold.computed
+    };
+  }
+
+  function render(result) {
+    var body = document.querySelector("#out tbody");
+    body.innerHTML = "";
+    Object.keys(result).forEach(function (key) {
+      var tr = document.createElement("tr");
+      var th = document.createElement("th");
+      th.textContent = key;
+      var td = document.createElement("td");
+      td.textContent = typeof result[key] === "object" ? JSON.stringify(result[key]) : String(result[key]);
+      tr.appendChild(th);
+      tr.appendChild(td);
+      body.appendChild(tr);
+    });
+  }
+
+  window.__bench = null;
+  window.addEventListener("load", function () {
+    try {
+      window.__bench = run();
+    } catch (error) {
+      window.__bench = { error: String(error && error.message || error) };
+    }
+    render(window.__bench);
+  });
+})();
+</script>
+</body>
+</html>
