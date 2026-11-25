@@ -1,12 +1,18 @@
 """D&D 5e（SRD 5.1）法术：法术位、已知/准备、升环、攻击/豁免与专注。
 
-所有法术事实都来自 ``dnd5e-srd`` 的 ``spell`` / ``class`` 条目：环阶、施法时间、
+法术事实优先来自 ``dnd5e-srd`` 的 ``spell`` / ``class`` 条目：环阶、施法时间、
 豁免属性、伤害/治疗骰、升环方式、专注与施加的条件。伤害与治疗复用 E4 的
 ``_apply_damage`` 管线；攻击与豁免通过 ``Dnd5eChecks.roll_outcome`` 走 E0 判定壳。
+
+世界包导入的法术（FVTT 世界包）不在 ``dnd5e-srd`` 里，它们的条目文档随卡面存
+在 ``sheet.item_documents``。``spell.cast`` 在数据包查不到时回落到那份文档，
+由 :func:`_spell_document_entry` 翻译成同一套字段后走**完全相同**的结算路径；
+翻译不出来的字段写进返回的 ``notes``，绝不静默补数。
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Mapping
 from uuid import uuid4
 
@@ -238,6 +244,669 @@ def _matches(entries: list[str], entry: Mapping[str, Any]) -> bool:
     return bool({item.casefold() for item in entries} & {item for item in names if item})
 
 
+# ---------------------------------------------------------------------------
+# 卡面条目文档 → 法术条目（世界包导入的法术不在 dnd5e-srd 里）
+# ---------------------------------------------------------------------------
+#
+# 导入器（fvtt_world_import.convert_actors）把每条非装备物品原样存进
+# ``sheet.item_documents``：``{id, name, type, system, effects, activities, …}``。
+# 其中 ``system`` 是 FVTT dnd5e 的原始文档（4.x 的机制字段在 ``activities``
+# 里，3.x 的在 ``system.damage`` / ``system.save`` 上），而 ``dnd5e-srd`` 的
+# spell 条目是另一套扁平字段。这里做的是**形状翻译**，不是重新实现规则：
+# 输出对齐 SRD spell 条目的字段名，让 ``spell_schema`` 的
+# ``activation_spec`` / ``range_spec`` / ``duration_spec`` / ``target_spec`` /
+# ``area_spec`` / ``resolution_spec`` / ``upcast_rules`` / ``apply_upcast``
+# 直接吃（它们的兜底与护栏全部照旧）。
+#
+# 两条硬规矩：
+# - **只翻译文档真实声明过的字段**。读不出来的一律留空并进一条可读 note，
+#   绝不填一个「看起来合理」的数值（伤害、豁免、升环尤其如此）。
+# - 文档里的 ``active_effects`` / ``repeat_save`` 仍由
+#   :func:`_imported_effect_fields` 合并，本函数不碰。
+
+#: FVTT 学派代码 → dnd5e-srd 的 ``spell.school`` 口径（英文全称）。
+SPELL_SCHOOLS = {
+    "abj": "abjuration",
+    "con": "conjuration",
+    "div": "divination",
+    "enc": "enchantment",
+    "evo": "evocation",
+    "ill": "illusion",
+    "nec": "necromancy",
+    "trs": "transmutation",
+}
+
+#: FVTT 物品 ``activation.type`` → 引擎的 ``activation.type``。
+SPELL_ACTIVATIONS = {
+    "action": "action",
+    "bonus": "bonus_action",
+    "reaction": "reaction",
+    "legendary": "legendary",
+    "mythic": "legendary",
+    "lair": "legendary",
+    "crew": "special",
+    "special": "special",
+}
+
+#: ``activation.type`` → 旧字段 ``casting_time`` 的人读文案
+#: （``required_slot`` 与 ``activation_spec`` 都读这一份）。
+SPELL_ACTIVATION_TEXT = {
+    "action": "1 action",
+    "bonus_action": "1 bonus action",
+    "reaction": "1 reaction",
+    "legendary": "legendary action",
+    "special": "special",
+}
+
+#: FVTT ``duration.units`` → 引擎的 ``duration_spec.unit``。
+SPELL_DURATION_UNITS = {
+    "inst": "instant",
+    "instant": "instant",
+    "instantaneous": "instant",
+    "round": "round",
+    "rounds": "round",
+    "minute": "minute",
+    "minutes": "minute",
+    "hour": "hour",
+    "hours": "hour",
+    "day": "day",
+    "days": "day",
+    "perm": "permanent",
+    "permanent": "permanent",
+    "spec": "special",
+    "special": "special",
+}
+
+#: FVTT ``target.affects.type`` → 引擎的 ``target_spec.type``。
+#: ``space`` 是「一块空地」（区域法术的落点），不是生物——按 ``any`` 放行。
+SPELL_TARGET_TYPES = {
+    "creature": "creature",
+    "object": "object",
+    "self": "self",
+    "any": "any",
+    "space": "any",
+    "": "any",
+}
+
+#: FVTT ``target.template.type`` → 核心区域形状（``workflows.areas.SHAPES``）。
+SPELL_AREA_SHAPES = {
+    "radius": "sphere",
+    "sphere": "sphere",
+    "circle": "sphere",
+    "cube": "cube",
+    "cone": "cone",
+    "line": "line",
+    "square": "square",
+    "rect": "square",
+    "cylinder": "cylinder",
+}
+
+#: 有结算含义的活动类型（其余 utility/summon/enchant 只带效果与时长）。
+SPELL_RESOLUTION_ACTIVITIES = ("attack", "save", "damage", "heal")
+
+#: 3.x 的 ``system.actionType`` → 本引擎的结算口径。
+SPELL_ACTION_TYPES = {
+    "mwak": "melee",
+    "rwak": "ranged",
+    "msak": "ranged",
+    "rsak": "ranged",
+    "save": "save",
+    "heal": "heal",
+    "damage": "damage",
+}
+
+#: 双语名主名：剥掉尾部 ASCII 段（「妖火 Faerie Fire」→「妖火」）。
+_BILINGUAL_SUFFIX_RE = re.compile(r"\s+[A-Za-z][A-Za-z0-9 ,.'’/()&+:-]*$")
+#: 纯数字加值（``"1"`` / ``"+2"``）：能拼进骰式；其余（``"@mod"``）当公式。
+_NUMERIC_BONUS_RE = re.compile(r"^[+-]?\d+$")
+
+
+def _main_name(value: Any) -> str:
+    """双语名的主名；纯 ASCII 名原样返回（不去猜它的「主名」）。"""
+    text = _text(value)
+    stripped = _BILINGUAL_SUFFIX_RE.sub("", text).strip()
+    if not stripped or stripped.isascii():
+        return text
+    return stripped
+
+
+def _name_keys(value: Any) -> set[str]:
+    """一个名字的匹配键集合（大小写归一 / 双语主名 / 连字符与空格互通）。
+
+    导入卡的法术名是 ``<中文> <英文>``，条目文档里存的是 ``_main_name`` 之后
+    的主名（``妖火 Faerie Fire`` → ``妖火``），而 ``spellcasting.known`` 保留
+    原始全名。两边都要能对上，所以键里既有全名也有主名。
+    """
+    text = _text(value)
+    if not text:
+        return set()
+    forms = {text.casefold(), _main_name(text).casefold()}
+    keys: set[str] = set()
+    for form in forms:
+        if not form:
+            continue
+        keys.add(form)
+        keys.add(re.sub(r"[-_]+", " ", form).strip())
+    return {key for key in keys if key}
+
+
+def _spell_activities(document: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """物品文档的活动清单（规范位置 ``document["activities"]`` 优先）。"""
+    raw = document.get("activities")
+    if not isinstance(raw, Mapping) or not raw:
+        system = document.get("system")
+        raw = system.get("activities") if isinstance(system, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return []
+    return [dict(row) for row in raw.values() if isinstance(row, Mapping)]
+
+
+def _activity_kind(activity: Mapping[str, Any]) -> str:
+    return _text(activity.get("type")).casefold()
+
+
+def _primary_activity(
+    activities: list[dict[str, Any]],
+    notes: list[str],
+) -> dict[str, Any] | None:
+    """挑一个「有结算含义」的活动当主活动；其余如实进 note。
+
+    文档可以有多个活动（Ice Knife 就是 attack 1d10 + save 2d6 两段），而本引擎
+    的条目只有一套 ``save``/``attack``/``damage``。按源顺序取第一个有结算含义
+    的，剩下的**不猜**——写成一条 note 让 DM 手动结算。
+    """
+    if not activities:
+        return None
+    primary = next(
+        (row for row in activities if _activity_kind(row) in SPELL_RESOLUTION_ACTIVITIES),
+        activities[0],
+    )
+    skipped = [
+        row
+        for row in activities
+        if row is not primary and _activity_kind(row) in SPELL_RESOLUTION_ACTIVITIES
+    ]
+    for row in skipped:
+        detail = _activity_damage_summary(row)
+        label = _activity_kind(row) or "activity"
+        notes.append(
+            f"源条目另有活动「{label}」{detail}，本引擎只翻译主活动，需手动结算。"
+        )
+    return primary
+
+
+def _activity_damage_summary(activity: Mapping[str, Any]) -> str:
+    """活动伤害的可读摘要（``（1d6 cold）``）；没有伤害时是空串。"""
+    parts, _rules, _notes = _damage_translation(activity.get("damage"), notes=None)
+    if not parts:
+        return ""
+    return "（" + "、".join(
+        f"{row.get('dice') or '?'} {row.get('type') or '?'}" for row in parts
+    ) + "）"
+
+
+def _damage_translation(
+    raw_damage: Any,
+    *,
+    notes: list[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """``damage`` 文档 → ``(entry["damage"], 升环规则, notes)``。
+
+    认两种形态：dnd5e 4.x 的 ``{parts: [{number, denomination, bonus, custom,
+    scaling, types}]}`` 与 3.x 的 ``{parts: [["1d6", "fire"]]}``。升环只在
+    **单段伤害 + 单条规则** 时输出——``apply_upcast`` 会把同一份 ``per_level``
+    加到每条伤害上，多段时那样做就是凭空放大数值。
+    """
+    notes = notes if notes is not None else []
+    raw = raw_damage if isinstance(raw_damage, Mapping) else {}
+    rows = raw.get("parts") if isinstance(raw.get("parts"), list) else []
+    damage: list[dict[str, Any]] = []
+    rules: list[dict[str, Any]] = []
+    for row in rows:
+        dice = ""
+        types: list[str] = []
+        scaling: Mapping[str, Any] = {}
+        number = 0
+        denomination = 0
+        if isinstance(row, Mapping):
+            number = _as_int(row.get("number"), 0)
+            denomination = _as_int(row.get("denomination"), 0)
+            custom = row.get("custom") if isinstance(row.get("custom"), Mapping) else {}
+            formula = _text(custom.get("formula")) if custom.get("enabled") else ""
+            dice = formula or (f"{number}d{denomination}" if number and denomination else "")
+            bonus = _text(row.get("bonus"))
+            if bonus and _NUMERIC_BONUS_RE.match(bonus):
+                dice = f"{dice}{int(bonus):+d}" if dice else f"{int(bonus):+d}"
+            elif bonus:
+                notes.append(f"伤害加值「{bonus}」是公式，未并入骰式。")
+            types = [_text(item).casefold() for item in row.get("types") or [] if _text(item)]
+            scaling = row.get("scaling") if isinstance(row.get("scaling"), Mapping) else {}
+        elif isinstance(row, (list, tuple)) and row:
+            dice = _text(row[0])
+            types = [_text(item).casefold() for item in row[1:] if _text(item)]
+        if not dice:
+            notes.append("伤害条目没有可读的骰式，已跳过。")
+            continue
+        if len(types) > 1:
+            notes.append(
+                f"伤害条目声明了多种类型（{'、'.join(types)}），只按第一种结算。"
+            )
+        if not types:
+            notes.append("伤害条目没有声明伤害类型，按引擎默认（force）结算。")
+        damage.append({"dice": dice, "type": types[0] if types else ""})
+        scale_formula = _text(scaling.get("formula"))
+        mode = _text(scaling.get("mode")).casefold()
+        if scale_formula:
+            rules.append({"kind": "damage_dice", "per_level": scale_formula})
+        elif mode == "whole" and number and denomination:
+            # dnd5e 4.x 口径：``mode=whole`` + ``number=N`` = 每高一环多 N 颗骰。
+            rules.append(
+                {
+                    "kind": "damage_dice",
+                    "per_level": f"{max(1, _as_int(scaling.get('number'), 1))}d{denomination}",
+                }
+            )
+        elif mode:
+            notes.append(f"伤害的升环方式「{mode}」未翻译，未自动升环。")
+    if len(damage) > 1 and rules:
+        notes.append("多段伤害的升环方式无法用单条规则表达，未自动升环。")
+        rules = []
+    return damage, rules, notes
+
+
+def _healing_translation(
+    raw_healing: Any,
+    *,
+    notes: list[str],
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """``healing`` 文档 → ``(entry["healing"], 升环规则)``（认 4.x 与 3.x）。"""
+    raw = raw_healing if isinstance(raw_healing, Mapping) else {}
+    if not raw:
+        return None, []
+    number = _as_int(raw.get("number"), 0)
+    denomination = _as_int(raw.get("denomination"), 0)
+    custom = raw.get("custom") if isinstance(raw.get("custom"), Mapping) else {}
+    formula = _text(custom.get("formula")) if custom.get("enabled") else ""
+    dice = formula or (f"{number}d{denomination}" if number and denomination else "")
+    if not dice:
+        notes.append("治疗条目没有可读的骰式，已跳过。")
+        return None, []
+    bonus = _text(raw.get("bonus"))
+    add_modifier = False
+    if bonus and _NUMERIC_BONUS_RE.match(bonus):
+        dice = f"{dice}{int(bonus):+d}"
+    elif bonus:
+        # ``@mod`` / ``@abilities.xxx.mod`` = 加上施法属性调整值（引擎支持的开关）。
+        add_modifier = bool(re.search(r"@[A-Za-z]+", bonus))
+        if not add_modifier:
+            notes.append(f"治疗加值「{bonus}」未翻译。")
+    healing: dict[str, Any] = {"dice": dice}
+    if add_modifier:
+        healing["add_spellcasting_modifier"] = True
+    rules: list[dict[str, Any]] = []
+    scaling = raw.get("scaling") if isinstance(raw.get("scaling"), Mapping) else {}
+    scale_formula = _text(scaling.get("formula"))
+    if scale_formula:
+        rules.append({"kind": "healing_dice", "per_level": scale_formula})
+    elif _text(scaling.get("mode")).casefold() == "whole" and number and denomination:
+        rules.append(
+            {
+                "kind": "healing_dice",
+                "per_level": f"{max(1, _as_int(scaling.get('number'), 1))}d{denomination}",
+            }
+        )
+    return healing, rules
+
+
+def _range_translation(raw_range: Any, notes: list[str]) -> dict[str, Any]:
+    """``range`` 文档 → ``entry["range_spec"]``（5e 里只有这几类）。"""
+    raw = raw_range if isinstance(raw_range, Mapping) else {}
+    units = _text(raw.get("units")).casefold()
+    value = _as_int(raw.get("value"), 0)
+    if units in {"touch", "触碰"}:
+        return {"type": "touch", "feet": None}
+    if units in {"self", "自身"}:
+        return {"type": "self", "feet": None}
+    if units in {"ft", "feet", "foot", "尺", "英尺"}:
+        return {"type": "ranged", "feet": max(0, value)} if value > 0 else {"type": "special", "feet": None}
+    if units in {"mi", "mile", "miles"}:
+        return {"type": "ranged", "feet": max(0, value) * 5280} if value > 0 else {"type": "special", "feet": None}
+    if units in {"spec", "special"}:
+        return {"type": "special", "feet": None}
+    if units in {"any", "unlimited", "sight"}:
+        return {"type": "unlimited", "feet": None}
+    if units:
+        notes.append(f"射程单位「{units}」未翻译，按 special 处理。")
+    return {"type": "special", "feet": None}
+
+
+def _range_text(raw_range: Any) -> str:
+    """``range`` 文档 → 旧字段 ``range`` 的人读文案（``target_mode`` 读它判自身）。"""
+    raw = raw_range if isinstance(raw_range, Mapping) else {}
+    units = _text(raw.get("units")).casefold()
+    value = _as_int(raw.get("value"), 0)
+    if units in {"self", "自身"}:
+        return "self"
+    if units in {"touch", "触碰"}:
+        return "touch"
+    if units in {"ft", "feet", "foot", "尺", "英尺"} and value > 0:
+        return f"{value} feet"
+    if units in {"mi", "mile", "miles"} and value > 0:
+        return f"{value} mile"
+    return units or ""
+
+
+def _duration_translation(
+    raw_duration: Any,
+    *,
+    concentration: bool,
+    notes: list[str],
+) -> dict[str, Any]:
+    """``duration`` 文档 → ``entry["duration_spec"]``。"""
+    raw = raw_duration if isinstance(raw_duration, Mapping) else {}
+    units = _text(raw.get("units")).casefold()
+    unit = SPELL_DURATION_UNITS.get(units)
+    if unit is None:
+        if units:
+            notes.append(f"持续时间单位「{units}」未翻译，按 special 处理。")
+        unit = "special" if units else "instant"
+    value = max(0, _as_int(raw.get("value"), 0)) if unit not in {"instant", "permanent"} else 0
+    # ``anchor`` 故意不写：交给 ``spell_schema.duration_spec`` 按 unit 与专注
+    # 自己推（它与数据包条目走同一份推断，两边不会漂移）。
+    return {"value": value, "unit": unit, "concentration": concentration}
+
+
+def _target_translation(
+    raw_target: Any,
+    *,
+    notes: list[str],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """``target`` 文档 → ``(entry["target_spec"], entry["area_spec"])``。
+
+    4.x 形态是 ``{affects: {type, count}, template: {type, size}}``，3.x 是扁平的
+    ``{type, value, units}``；两种都认。
+    """
+    raw = raw_target if isinstance(raw_target, Mapping) else {}
+    affects = raw.get("affects") if isinstance(raw.get("affects"), Mapping) else raw
+    kind_raw = _text(affects.get("type")).casefold()
+    kind = SPELL_TARGET_TYPES.get(kind_raw)
+    if kind is None:
+        notes.append(f"目标类型「{kind_raw}」未翻译，按 any 放行。")
+        kind = "any"
+    count_raw = affects.get("count", affects.get("value"))
+    count: int | None = None
+    if count_raw not in (None, ""):
+        parsed = _as_int(count_raw, -1)
+        if parsed >= 0:
+            count = parsed
+        else:
+            notes.append(f"目标数量「{_text(count_raw)}」是公式，未翻译（不限制数量）。")
+    template = raw.get("template") if isinstance(raw.get("template"), Mapping) else {}
+    shape_raw = _text(template.get("type")).casefold()
+    area: dict[str, Any] | None = None
+    if shape_raw:
+        shape = SPELL_AREA_SHAPES.get(shape_raw)
+        if shape is None:
+            notes.append(f"区域形状「{shape_raw}」未翻译，按 sphere 处理。")
+            shape = "sphere"
+        size = _as_int(template.get("size"), 0)
+        if size <= 0:
+            notes.append("区域没有声明尺寸，按 0 尺记录。")
+        area = {"shape": shape, "size_ft": max(0, size), "moves_with_caster": False}
+    if kind == "self":
+        scope = "self"
+    elif area is not None:
+        scope = "area"
+    elif count is not None and count > 1:
+        scope = "multi"
+    else:
+        scope = "single"
+    spec = {
+        "type": kind,
+        "count": count,
+        "voluntary": False,
+        "visible": True,
+        "scope": scope,
+        "exclude_types": [],
+    }
+    return spec, area
+
+
+def _spell_document_entry(document: Mapping[str, Any]) -> dict[str, Any]:
+    """一条 FVTT 物品文档（``type == "spell"``）→ 本引擎的法术条目。
+
+    只读文档真实声明的内容；翻译不出来的字段留空并写进 ``_notes``
+    （``cast`` 把它们放进返回的 ``notes``，DM 能看到缺了什么）。
+    """
+    system = document.get("system") if isinstance(document.get("system"), Mapping) else {}
+    notes: list[str] = []
+    activities = _spell_activities(document)
+    activity = _primary_activity(activities, notes)
+    system_like = activity if isinstance(activity, Mapping) else system
+    action_type = _text(system.get("actionType")).casefold()
+    legacy = SPELL_ACTION_TYPES.get(action_type, "")
+
+    level = _as_int(system.get("level"), -1)
+    if level < 0:
+        notes.append("源条目没有声明法术环阶，按 0 环处理。")
+        level = 0
+    school_raw = _text(system.get("school")).casefold()
+    school = SPELL_SCHOOLS.get(school_raw, school_raw)
+    if school_raw and school_raw not in SPELL_SCHOOLS:
+        notes.append(f"法术学派「{school_raw}」未翻译，按原文记录。")
+
+    raw_activation = system.get("activation") if isinstance(system.get("activation"), Mapping) else {}
+    if not raw_activation and isinstance(activity, Mapping):
+        candidate = activity.get("activation")
+        raw_activation = candidate if isinstance(candidate, Mapping) else {}
+    activation_raw = _text(raw_activation.get("type")).casefold()
+    activation = SPELL_ACTIVATIONS.get(activation_raw)
+    activation_value = _as_int(raw_activation.get("value", raw_activation.get("cost")), 0)
+    if activation is None:
+        if activation_raw:
+            notes.append(f"激活类型「{activation_raw}」未翻译，按 special 处理。")
+            activation = "special"
+        else:
+            activation = "action"
+    casting_time = SPELL_ACTIVATION_TEXT[activation]
+    if activation == "special" and activation_raw:
+        casting_time = f"{activation_value} {activation_raw}".strip()
+
+    properties = {
+        _text(item).casefold() for item in system.get("properties") or [] if _text(item)
+    }
+    raw_duration = system.get("duration") if isinstance(system.get("duration"), Mapping) else {}
+    if not raw_duration and isinstance(activity, Mapping):
+        candidate = activity.get("duration")
+        raw_duration = candidate if isinstance(candidate, Mapping) else {}
+    activity_duration = (
+        activity.get("duration") if isinstance(activity, Mapping) and isinstance(activity.get("duration"), Mapping) else {}
+    )
+    concentration = bool(
+        "concentration" in properties
+        or raw_duration.get("concentration")
+        or activity_duration.get("concentration")
+    )
+    ritual = "ritual" in properties
+
+    raw_range = system.get("range") if isinstance(system.get("range"), Mapping) else {}
+    if not raw_range and isinstance(activity, Mapping):
+        candidate = activity.get("range")
+        raw_range = candidate if isinstance(candidate, Mapping) else {}
+    raw_target = system.get("target") if isinstance(system.get("target"), Mapping) else {}
+    if isinstance(activity, Mapping):
+        candidate = activity.get("target")
+        if isinstance(candidate, Mapping) and candidate:
+            raw_target = candidate
+
+    target_spec, area_spec = _target_translation(raw_target, notes=notes)
+
+    # -- 结算：攻击 / 豁免 / 自动伤害 / 治疗 ------------------------------
+    save: dict[str, Any] | None = None
+    attack: dict[str, Any] | None = None
+    automatic = False
+    raw_save = system_like.get("save") if isinstance(system_like.get("save"), Mapping) else {}
+    if not raw_save and isinstance(system.get("save"), Mapping):
+        raw_save = system.get("save")
+    ability = raw_save.get("ability")
+    if isinstance(ability, (list, tuple)):
+        ability = ability[0] if ability else ""
+    ability = _text(ability).casefold()
+    if ability:
+        raw_damage_doc = system_like.get("damage") if isinstance(system_like.get("damage"), Mapping) else {}
+        save = {
+            "ability": ability,
+            "half_on_success": _text(raw_damage_doc.get("onSave")).casefold() == "half",
+        }
+    raw_attack = system_like.get("attack") if isinstance(system_like.get("attack"), Mapping) else {}
+    attack_type_raw = raw_attack.get("type")
+    if isinstance(attack_type_raw, Mapping):
+        attack_type_raw = attack_type_raw.get("value")
+    attack_text = _text(attack_type_raw).casefold()
+    activity_kind = _activity_kind(activity) if isinstance(activity, Mapping) else ""
+    if attack_text or legacy in {"melee", "ranged"} or activity_kind == "attack":
+        kind = attack_text or legacy
+        attack = {"type": "melee" if "melee" in kind else "ranged"}
+
+    damage_rows, upcast_rules, _ = _damage_translation(
+        system_like.get("damage"), notes=notes
+    )
+    healing, healing_rules = _healing_translation(
+        system_like.get("healing"), notes=notes
+    )
+    if healing is None and legacy == "heal":
+        # 3.x 的治疗法术用 ``damage.parts`` 承载治疗骰（``actionType=heal``）。
+        heal_damage, heal_rules, _ = _damage_translation(
+            system_like.get("damage"), notes=notes
+        )
+        if heal_damage:
+            healing = {"dice": heal_damage[0]["dice"]}
+            healing_rules = [
+                {"kind": "healing_dice", "per_level": row["per_level"]}
+                for row in heal_rules
+                if row.get("per_level")
+            ]
+            damage_rows = []
+    if healing is not None:
+        damage_rows = damage_rows[:0]
+    if not save and not attack and damage_rows:
+        # 既没有攻击也没有豁免的伤害（Magic Missile 那类「damage」活动）：
+        # 引擎的施法循环默认会为「有伤害但没豁免」的条目掷一次攻击骰，
+        # 这里显式标成自动命中，免得把必然命中打成一次攻击检定。
+        automatic = True
+    legacy_scaling = system.get("scaling") if isinstance(system.get("scaling"), Mapping) else {}
+    if _text(legacy_scaling.get("type")).casefold() == "slot_level":
+        per_level = _text(legacy_scaling.get("per_level"))
+        if per_level:
+            target_rules = healing_rules if healing is not None else upcast_rules
+            if not target_rules:
+                target_rules.append({"kind": "healing_dice" if healing is not None else "damage_dice", "per_level": per_level})
+                if healing is not None:
+                    healing_rules = target_rules
+                else:
+                    upcast_rules = target_rules
+    rules = healing_rules if healing is not None else upcast_rules
+
+    entry: dict[str, Any] = {
+        "id": _text(document.get("id")),
+        "name": _text(document.get("name")),
+        "level": level,
+        "school": school,
+        "casting_time": casting_time,
+        "activation": {"type": activation},
+        "range": _range_text(raw_range),
+        "range_spec": _range_translation(raw_range, notes),
+        "duration_spec": _duration_translation(
+            raw_duration, concentration=concentration, notes=notes
+        ),
+        "concentration": concentration,
+        "ritual": ritual,
+        "target_spec": target_spec,
+        "resolution": {
+            "kind": "save" if save else ("attack" if attack else ("healing" if healing else "automatic")),
+            "ability": _text((save or {}).get("ability")).casefold(),
+            "half_on_success": bool((save or {}).get("half_on_success")),
+            "attack_type": _text((attack or {}).get("type")).casefold(),
+        },
+        "save": save,
+        "attack": attack,
+        "damage": damage_rows,
+        "upcast": {"rules": rules},
+        "_card_document": True,
+        "_notes": notes,
+    }
+    if area_spec is not None:
+        entry["area_spec"] = area_spec
+        entry["area"] = {"shape": area_spec["shape"], "radius_ft": area_spec["size_ft"]}
+    if healing is not None:
+        entry["healing"] = healing
+    if automatic:
+        entry["automatic_damage"] = True
+    if not activities:
+        notes.append("源条目没有活动数据（旧形态），只翻译了基础字段，伤害需手动结算。")
+    return entry
+
+
+def _card_spell_documents(card: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """卡面上 ``type == "spell"`` 的条目文档（``item_documents`` + 装备行）。"""
+    return [
+        document
+        for document in _card_item_documents(card)
+        if _text(document.get("type")).casefold() == "spell"
+    ]
+
+
+def _card_spell_entry(
+    card: Mapping[str, Any] | None,
+    spell: Any,
+) -> dict[str, Any] | None:
+    """按 id / 名字 / identifier 在卡面条目文档里找法术并翻译成条目。
+
+    对不上返回 ``None``（调用方维持「数据包没有该法术」的可读错误）。
+    """
+    wanted = _name_keys(spell)
+    if not wanted:
+        return None
+    best: dict[str, Any] | None = None
+    for document in _card_spell_documents(card):
+        system = document.get("system") if isinstance(document.get("system"), Mapping) else {}
+        keys: set[str] = set()
+        for value in (
+            document.get("id"),
+            document.get("name"),
+            system.get("identifier"),
+        ):
+            keys |= _name_keys(value)
+        if not (keys & wanted):
+            continue
+        entry = _spell_document_entry(document)
+        # 精确命中文档 id 时立刻收工（同名条目以 id 为准）。
+        if _text(document.get("id")).casefold() in {_text(spell).casefold()}:
+            return entry
+        best = best or entry
+    return best
+
+
+def _card_spell_available(
+    entry: Mapping[str, Any],
+    known: list[str],
+    prepared: list[str],
+) -> bool:
+    """卡面条目文档的法术：文档在卡上，还要出现在已知/准备列表里。
+
+    列表为空时与 SRD 路径的 ``fallback`` 同口径（不过滤）。名字比对用
+    :func:`_name_keys`——列表里是 FVTT 原始全名（``妖火 Faerie Fire``），
+    文档里是主名（``妖火``）。
+    """
+    declared = [row for row in (prepared, known) if row]
+    if not declared:
+        return True
+    keys = _name_keys(entry.get("name")) | _name_keys(entry.get("id"))
+    if not keys:
+        return False
+    return any(_name_keys(name) & keys for row in declared for name in row)
+
+
 def prepare_spellcasting(combatant: dict[str, Any], sheet: Mapping[str, Any]) -> None:
     """开战时把施法档案、法术位与已知/准备列表挂到战斗者上。"""
     profile = spellcasting_profile(sheet)
@@ -446,12 +1115,17 @@ class Dnd5eSpells:
     ) -> dict[str, Any]:
         entry = _pack_entry("spell", spell)
         if entry is None:
-            return {"error": f"数据包 dnd5e-srd 中没有法术“{spell}”"}
+            # 世界包导入的法术不在 dnd5e-srd 里：回落到卡面的条目文档。
+            # 翻译出来的条目与数据包条目同形，下面的结算路径完全一致。
+            entry = _card_spell_entry(card, spell)
+            if entry is None:
+                return {"error": f"数据包 dnd5e-srd 中没有法术“{spell}”"}
         # 导入（FVTT 世界包）的法术把可计时 AE 与「回合末重复豁免」记在卡面条目
         # 上，数据包那份没有。合并进**只读副本**：库条目是全局共享的，不能就地改。
         imported = _imported_effect_fields(card, entry, spell)
         if imported:
             entry = {**entry, **imported}
+        entry_notes = [_text(note) for note in entry.get("_notes") or [] if _text(note)]
         spell_id = _text(entry.get("id"))
         label = _spell_label(entry)
         level = max(0, _as_int(entry.get("level"), 0))
@@ -459,7 +1133,12 @@ class Dnd5eSpells:
         class_entry = _class_entry(sheet_of(card) if isinstance(card, Mapping) else {})
         class_id = _text(class_entry.get("id")) if class_entry else ""
         fallback = not known and not prepared
-        if not self._is_available(entry, known, prepared, class_id, fallback):
+        if entry.get("_card_document"):
+            # 卡面条目文档的法术：文档在卡上，再按名字核对已知/准备列表。
+            available = _card_spell_available(entry, known, prepared)
+        else:
+            available = self._is_available(entry, known, prepared, class_id, fallback)
+        if not available:
             return {"error": f"{caster.get('name')} 没有准备或学会法术“{label}”"}
         if ritual and not entry.get("ritual"):
             return {"error": f"“{label}”不是仪式法术"}
@@ -523,19 +1202,24 @@ class Dnd5eSpells:
         upcast = spell_schema.apply_upcast(
             entry, slot_level=use_level, caster_level=caster_level
         )
-        notes: list[str] = []
+        notes: list[str] = list(entry_notes)
         if entry.get("concentration") and isinstance(caster.get("concentration"), Mapping):
             notes.extend(self.end_concentration(caster, combat=combat, reason="施放新的专注法术"))
 
+        spell_info: dict[str, Any] = {
+            "id": spell_id,
+            "name": label,
+            "level": level,
+            "slot_level": use_level,
+            "concentration": bool(entry.get("concentration")),
+            "ritual": bool(entry.get("ritual")),
+        }
+        if entry.get("_card_document"):
+            # 法术事实来自卡面条目文档（世界包导入），不是 dnd5e-srd。
+            # 数据包法术不带这个键，输出逐字节不变。
+            spell_info["origin"] = "card"
         results: dict[str, Any] = {
-            "spell": {
-                "id": spell_id,
-                "name": label,
-                "level": level,
-                "slot_level": use_level,
-                "concentration": bool(entry.get("concentration")),
-                "ritual": bool(entry.get("ritual")),
-            },
+            "spell": spell_info,
             "descriptor": spell_schema.describe(entry),
             "upcast": upcast,
             "slot": self.required_slot(entry),
@@ -631,7 +1315,12 @@ class Dnd5eSpells:
                         }
                     )
             elif attack is not None or (
-                entry.get("damage") and not save and not entry.get("projectiles")
+                entry.get("damage")
+                and not save
+                and not entry.get("projectiles")
+                # 卡面条目文档里「没有攻击也没有豁免」的伤害活动（如魔法飞弹）
+                # 是自动命中，不能当成一次攻击检定。数据包条目不设这个键。
+                and not entry.get("automatic_damage")
             ):
                 condition_mods = attack_modifiers(
                     caster,

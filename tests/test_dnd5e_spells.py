@@ -674,3 +674,132 @@ def test_concentration_survives_successful_save(plugins):
     assert "concentration" in caster
     assert target["effects"]
     assert any("专注检定成功" in note for note in notes)
+
+
+# -- 世界包导入的法术可以直接施放 -------------------------------------------
+
+
+def _srd_missing_document(
+    name: str = "星光护甲 Starlight Ward",
+    *,
+    level: int = 1,
+    unit: str = "self",
+    with_activities: bool = True,
+) -> dict:
+    """一个 **不在 dnd5e-srd** 里的法术条目文档（导入器产出的形状）。
+
+    4.x 形态把结算信息放在 ``system.activities``；老形态只写在 ``system`` 上。
+    """
+    system: dict = {
+        "level": level,
+        "school": "abj",
+        "properties": ["vocal", "somatic"],
+        "activation": {"type": "action", "value": 1},
+        "range": {"units": unit},
+        "duration": {"value": 1, "units": "hour"},
+        "damage": {"parts": []},
+    }
+    if with_activities:
+        system["activities"] = {
+            "ACT0001": {
+                "type": "utility",
+                "activation": {"type": "action", "cost": 1},
+                "range": {"units": unit},
+                "duration": {"value": 1, "units": "hour"},
+            }
+        }
+    document = {
+        "id": "SPELLSTAR01",
+        "name": name,
+        "type": "spell",
+        "system": system,
+        "effects": [],
+        "active_effects": [],
+    }
+    return document
+
+
+def _card_with_document(document: dict, name: str) -> dict:
+    """施法者卡 + 一条导入文档；已知列表里放 FVTT 原始全名。"""
+    sheet = {
+        "id": "wizard-document",
+        "name": "Mira",
+        "level": 5,
+        "class": "Wizard",
+        "abilities": {"str": 8, "dex": 14, "con": 12, "int": 16, "wis": 10, "cha": 10},
+        "proficiencies": {"saves": ["int", "wis"], "skills": ["arcana"]},
+        "hp": {"current": 24, "max": 24},
+        "spellcasting": {"known": [name]},
+        "equipment": [],
+        "item_documents": {document["id"]: document},
+    }
+    return _plugin().schema.pack(sheet)
+
+
+def test_imported_spell_outside_srd_can_be_cast(plugins) -> None:
+    """SRD 里没有的法术，靠卡面条目文档也能施放（原来直接报「数据包没有」）。"""
+    document = _srd_missing_document()
+    card = _card_with_document(document, document["name"])
+    caster = _caster_from_card(card)
+
+    result = _plugin().spells.cast(caster, card, spell=document["name"], noncombat=True)
+
+    assert "error" not in result, result.get("error")
+    assert result["spell"]["origin"] == "card"
+    assert result["spell"]["name"]
+    assert result["spell"]["level"] == 1
+
+
+def test_imported_legacy_document_still_casts(plugins) -> None:
+    """老形态（没有 activities，只有 system 上的字段）也能施放，缺的部分进 note。"""
+    document = _srd_missing_document(name="旧式护盾 Old Ward", with_activities=False)
+    card = _card_with_document(document, document["name"])
+    caster = _caster_from_card(card)
+
+    result = _plugin().spells.cast(caster, card, spell=document["name"], noncombat=True)
+
+    assert "error" not in result, result.get("error")
+    assert result["spell"]["origin"] == "card"
+
+
+def test_srd_spell_result_has_no_card_origin_key(plugins) -> None:
+    """回归：数据包法术的输出逐字节不变，不带 ``origin``。"""
+    card = _wizard_card(level=5, known=["fireball"])
+    caster = _caster_from_card(card)
+    target = _goblin()
+    combat = {"combatants": {target["name"]: target}, "round": 1}
+
+    result = _plugin().spells.cast(
+        caster,
+        card,
+        spell="fireball",
+        targets=[target],
+        rng=_fail_save_max_damage,
+        combat=combat,
+    )
+
+    assert "error" not in result
+    assert "origin" not in result["spell"]
+
+
+def test_unknown_spell_still_reports_the_pack_error(plugins) -> None:
+    """既不在数据包、卡上也没有文档：维持原来的可读报错，不静默成功。"""
+    card = _wizard_card(level=5, known=["fireball"])
+    caster = _caster_from_card(card)
+
+    result = _plugin().spells.cast(caster, card, spell="不存在的法术")
+
+    assert "error" in result
+    assert "dnd5e-srd" in result["error"]
+
+
+def test_imported_spell_missing_from_known_list_is_rejected(plugins) -> None:
+    """文档在卡上，但不在已知/准备列表里 → 仍然拒绝。"""
+    document = _srd_missing_document(name="未学会的法术 Unlearned")
+    card = _card_with_document(document, "别的东西")
+    caster = _caster_from_card(card)
+
+    result = _plugin().spells.cast(caster, card, spell=document["name"], noncombat=True)
+
+    assert "error" in result
+    assert "没有准备或学会" in result["error"]
