@@ -682,6 +682,7 @@ def test_concentration_survives_successful_save(plugins):
 def _srd_missing_document(
     name: str = "星光护甲 Starlight Ward",
     *,
+    doc_id: str = "",
     level: int = 1,
     unit: str = "self",
     with_activities: bool = True,
@@ -709,7 +710,7 @@ def _srd_missing_document(
             }
         }
     document = {
-        "id": "SPELLSTAR01",
+        "id": doc_id or ("SPELL" + str(abs(hash(name)) % 10**8)),
         "name": name,
         "type": "spell",
         "system": system,
@@ -803,3 +804,68 @@ def test_imported_spell_missing_from_known_list_is_rejected(plugins) -> None:
 
     assert "error" in result
     assert "没有准备或学会" in result["error"]
+
+
+def test_list_spells_includes_imported_card_spells(plugins) -> None:
+    """施法能落回卡面条目，清单也得列出来，否则玩家在房间里点不到。"""
+    known = _srd_missing_document(name="星光护甲 Starlight Ward")
+    unknown = _srd_missing_document(name="没学会的 Unlearned", doc_id="SPELLUNLEARN01")
+    sheet = {
+        "id": "wizard-list",
+        "name": "Mira",
+        "level": 5,
+        "class": "Wizard",
+        "abilities": {"str": 8, "dex": 14, "con": 12, "int": 16, "wis": 10, "cha": 10},
+        "proficiencies": {"saves": ["int", "wis"], "skills": ["arcana"]},
+        "hp": {"current": 24, "max": 24},
+        "spellcasting": {"known": [known["name"]]},
+        "equipment": [],
+        "item_documents": {known["id"]: known, unknown["id"]: unknown},
+    }
+    card = _plugin().schema.pack(sheet)
+    caster = _caster_from_card(card)
+
+    listing = _plugin().spells.list_spells(caster, card)
+
+    names = [row["name"] for row in listing["spells"]]
+    assert "星光护甲" in names or any("星光护甲" in name for name in names)
+    imported = [row for row in listing["spells"] if row.get("origin") == "card"]
+    assert len(imported) == 1
+    assert imported[0]["level"] == 1
+    assert not any("没学会的" in name for name in names)
+
+
+def test_list_spells_pack_rows_have_no_origin_key(plugins) -> None:
+    """回归：纯数据包法术的清单行不带 ``origin``，形状与之前一致。"""
+    card = _wizard_card(level=5, known=["fireball"])
+    caster = _caster_from_card(card)
+
+    listing = _plugin().spells.list_spells(caster, card)
+
+    assert listing["spells"]
+    assert all("origin" not in row for row in listing["spells"])
+
+
+def test_list_spells_dedupes_card_document_of_pack_spell(plugins) -> None:
+    """卡上同时有同名文档与数据包条目：只列一次，保留数据包那份。"""
+    document = _imported_spell_document("Hold Person")
+    sheet = {
+        "id": "wizard-dup",
+        "name": "Mira",
+        "level": 5,
+        "class": "Wizard",
+        "abilities": {"str": 8, "dex": 14, "con": 12, "int": 16, "wis": 10, "cha": 10},
+        "proficiencies": {"saves": ["int", "wis"], "skills": ["arcana"]},
+        "hp": {"current": 24, "max": 24},
+        "spellcasting": {"known": ["hold-person"]},
+        "equipment": [],
+        "item_documents": {document["id"]: document},
+    }
+    card = _plugin().schema.pack(sheet)
+    caster = _caster_from_card(card)
+
+    listing = _plugin().spells.list_spells(caster, card)
+
+    rows = [row for row in listing["spells"] if row["id"] == "hold-person"]
+    assert len(rows) == 1
+    assert "origin" not in rows[0]

@@ -907,6 +907,35 @@ def _card_spell_available(
     return any(_name_keys(name) & keys for row in declared for name in row)
 
 
+def _spell_row(
+    entry: Mapping[str, Any],
+    slots: Mapping[str, Any],
+    known: list[str],
+    prepared: list[str],
+) -> dict[str, Any]:
+    """一条法术条目 → 法术清单的一行（数据包与卡面条目共用同一形状）。"""
+    level = _as_int(entry.get("level"), 0)
+    slot_row = slots.get(str(level)) if level else None
+    remaining = (
+        max(0, _as_int(slot_row.get("max"), 0) - _as_int(slot_row.get("used"), 0))
+        if isinstance(slot_row, Mapping)
+        else 0
+    )
+    return {
+        "id": _text(entry.get("id")),
+        "name": _spell_label(entry),
+        "level": level,
+        "school": _text(entry.get("school")),
+        "casting_time": _text(entry.get("casting_time")),
+        "range": _text(entry.get("range")),
+        "concentration": bool(entry.get("concentration")),
+        "ritual": bool(entry.get("ritual")),
+        "prepared": not prepared or _matches(prepared, entry),
+        "known": not known or _matches(known, entry),
+        "castable": level == 0 or remaining > 0,
+    }
+
+
 def prepare_spellcasting(combatant: dict[str, Any], sheet: Mapping[str, Any]) -> None:
     """开战时把施法档案、法术位与已知/准备列表挂到战斗者上。"""
     profile = spellcasting_profile(sheet)
@@ -991,31 +1020,32 @@ class Dnd5eSpells:
         class_id = _text(class_entry.get("id")) if class_entry else ""
         available: list[dict[str, Any]] = []
         fallback = not known and not prepared
+        seen: set[str] = set()
         for entry in _pack_entries("spell"):
             if not self._is_available(entry, known, prepared, class_id, fallback):
                 continue
-            level = _as_int(entry.get("level"), 0)
-            slot_row = slots.get(str(level)) if level else None
-            remaining = (
-                max(0, _as_int(slot_row.get("max"), 0) - _as_int(slot_row.get("used"), 0))
-                if isinstance(slot_row, Mapping)
-                else 0
-            )
-            available.append(
-                {
-                    "id": _text(entry.get("id")),
-                    "name": _spell_label(entry),
-                    "level": level,
-                    "school": _text(entry.get("school")),
-                    "casting_time": _text(entry.get("casting_time")),
-                    "range": _text(entry.get("range")),
-                    "concentration": bool(entry.get("concentration")),
-                    "ritual": bool(entry.get("ritual")),
-                    "prepared": not prepared or _matches(prepared, entry),
-                    "known": not known or _matches(known, entry),
-                    "castable": level == 0 or remaining > 0,
-                }
-            )
+            row = _spell_row(entry, slots, known, prepared)
+            available.append(row)
+            seen |= _name_keys(row.get("name")) | _name_keys(row.get("id"))
+        # 世界包导入的法术不在 dnd5e-srd 里，但文档就在卡上：施法已经能回落读到
+        # 它们，清单也必须列出来，否则玩家在房间里根本点不到。
+        for document in _card_item_documents(card):
+            if _text(document.get("type")).casefold() != "spell":
+                continue
+            entry = _spell_document_entry(document)
+            if not entry:
+                continue
+            keys = _name_keys(entry.get("name")) | _name_keys(entry.get("id"))
+            if keys & seen:
+                # 数据包与该文档同一条法术（例如 Hold Person）：只列一次，
+                # 保留数据包那份，行为与之前一致。
+                continue
+            if not _card_spell_available(entry, known, prepared):
+                continue
+            row = _spell_row(entry, slots, known, prepared)
+            row["origin"] = "card"
+            available.append(row)
+            seen |= keys
         return {
             "class": class_id,
             "ability": _text((profile or {}).get("ability")),
