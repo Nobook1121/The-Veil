@@ -461,6 +461,14 @@ def run_room_check_outcome(
         # 被跳过的加值骰式（非法/求值失败/超条数）：如实回给工具层，
         # 别让模型以为那条加值真的生效了。没有加值时这段不会触发。
         result["bonus_notes"] = [str(item) for item in plugin_notes]
+    # 卡面字段更新（目前是可选加值的已用次数）：规则集声明「哪个字段变成了什么」，
+    # 核心只把它透传给工具层写回房间快照。插件没扣任何东西时这里不出现。
+    sheet_updates = detail.get("sheet_updates")
+    if isinstance(sheet_updates, Mapping) and sheet_updates:
+        result["sheet_updates"] = {
+            str(key): dict(value) if isinstance(value, Mapping) else value
+            for key, value in sheet_updates.items()
+        }
     result["visible_message"] = dice._result_message(
         summary,
         "check.roll_room_check",

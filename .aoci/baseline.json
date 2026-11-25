@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-19T12:06:21Z",
-  "updated_at": "2026-11-25T13:09:16Z",
+  "updated_at": "2026-11-25T13:36:34Z",
   "files": {
     ".commit-build/convert_test.py": {
       "role": "observe",
@@ -8287,9 +8287,9 @@
     },
     "tests/test_fvtt_world_import_convert.py": {
       "role": "observe",
-      "sha256": "cdc75dc5acc36c51415671a3df6e516b70cea22705b8b29e998bab5fcf56fc0e",
-      "size": 55213,
-      "normalized_sha256": "55e5fd5418a21ccc71698a8b939cb0da544105f6694fd8368800943de8c1c86e"
+      "sha256": "90f14fabe1e8a0cefb130d6d46139fcf7abcf9314f34aec54ec351b841829c5e",
+      "size": 58532,
+      "normalized_sha256": "6e61bff0ef09e5c91d0f4b110e0c0b70fdbf4e5936f4a10fa5514eaeac3fa0f4"
     },
     "tests/test_fvtt_world_import_effects.py": {
       "role": "observe",

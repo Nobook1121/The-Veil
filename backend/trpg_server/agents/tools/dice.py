@@ -200,7 +200,8 @@ def _terms_from_options(
 ) -> tuple[list[dict[str, Any]], list[str], list[dict[str, Any]]]:
     """``use_optional`` 的 id 列表 → ``(bonus_terms, 说明, 生效清单)``。
 
-    解析不到的 id 只记一条 note 并忽略——绝不猜一个加值出来。
+    解析不到的 id 只记一条 note 并忽略——绝不猜一个加值出来。每条 term 带上
+    ``id``：插件结算时按它扣「已用次数」（有 ``count`` 的加值才有次数）。
     """
     raw = [wanted] if isinstance(wanted, str) else list(wanted or []) if isinstance(wanted, (list, tuple)) else []
     by_id = {str(item.get("id") or ""): item for item in options}
@@ -219,13 +220,23 @@ def _terms_from_options(
         if not formula:
             notes.append(f"可选加值「{key}」没有骰式，已忽略。")
             continue
-        terms.append({"formula": formula, "label": str(found.get("label") or key)})
+        terms.append(
+            {
+                "id": str(found.get("id") or key),
+                "formula": formula,
+                "label": str(found.get("label") or key),
+            }
+        )
         applied.append(dict(found))
     return terms, notes, applied
 
 
 def _explicit_bonus_terms(arguments: dict[str, Any]) -> list[Any]:
-    """工具参数 ``bonus_terms``：字符串或 ``{"formula","label"}``，原样透传给插件。"""
+    """工具参数 ``bonus_terms``：字符串或 ``{"formula","label","id"}``，原样透传给插件。
+
+    ``id`` 是可选加值的稳定标识（``bonus_options`` 的 ``id``）：带上它，插件才能
+    按 option id 扣「已用次数」。手写骰式（没有 id）不扣任何次数。
+    """
     raw = arguments.get("bonus_terms")
     if isinstance(raw, str):
         raw = [raw]
@@ -240,7 +251,11 @@ def _explicit_bonus_terms(arguments: dict[str, Any]) -> list[Any]:
         elif isinstance(item, Mapping):
             formula = str(item.get("formula") or item.get("term") or "").strip()
             if formula:
-                terms.append({"formula": formula, "label": str(item.get("label") or "")})
+                term = {"formula": formula, "label": str(item.get("label") or "")}
+                option_id = str(item.get("id") or "").strip()
+                if option_id:
+                    term["id"] = option_id
+                terms.append(term)
     return terms
 
 
@@ -1209,6 +1224,7 @@ def roll_room_check(
             result["summary"] += f" 恐惧暴露「{fear['matched']}」：本次检定额外承受 {fear['penalty']} 颗惩罚骰。"
     if bonus_notes and isinstance(result, dict) and "error" not in result:
         result["bonus_notes"] = [*(result.get("bonus_notes") or []), *bonus_notes]
+    _persist_sheet_updates(result, context, member)
     return result
 
 
@@ -1302,6 +1318,66 @@ def execute_roll_dnd5e_check(arguments: dict[str, Any], context: Any) -> dict[st
         # 只看清单：绝不掷骰，返回值里也没有 total/summary 结果字段。
         return _dnd5e_bonus_option_list(arguments, context)
     return _execute_room_check(arguments, context, tool_name="dnd5e.roll_check")
+
+
+def _canonical_member(info: Any, member: Any) -> dict[str, Any] | None:
+    """在房间快照里找到与 ``member`` 对应的那条成员记录。
+
+    工具层的成员定位每次都会 ``context.room_info()`` 重新读一份快照，所以在其中
+    一份上做的修改保存时就会丢：写回前必须对齐到「接下来要落盘的那份」。
+    """
+    members = info.get("members") if isinstance(info, dict) else None
+    if not isinstance(members, list):
+        return None
+    for candidate in members:
+        if candidate is member and isinstance(candidate, dict):
+            return candidate
+    if not isinstance(member, Mapping):
+        return None
+    user_id = str(member.get("user_id") or "")
+    username = str(member.get("username") or "")
+    for candidate in members:
+        if not isinstance(candidate, dict):
+            continue
+        if str(candidate.get("user_id") or "") == user_id and str(candidate.get("username") or "") == username:
+            return candidate
+    return None
+
+
+def _persist_sheet_updates(result: dict[str, Any], context: Any, member: dict[str, Any] | None) -> None:
+    """把检定声明的「卡面字段更新」写回房间快照里的角色卡并落盘。
+
+    规则集在 ``detail["sheet_updates"]`` 里声明「卡面哪个字段变成了什么」（目前
+    是可选加值的已用次数，绝对值而非增量）。核心只负责 I/O：按成员对齐到
+    ``context.room_info()`` 的这份快照上写字段，再保存 ``info.json``——不这样
+    做，插件改的只是临时副本，下次读卡又满血。
+
+    没有 ``sheet_updates`` 时什么都不做（没扣次数 = 老路径逐字不变）；落盘失败
+    只记日志，绝不把已经掷出来的检定结果打掉。
+    """
+    if not isinstance(result, dict) or not isinstance(result.get("sheet_updates"), Mapping):
+        return
+    updates = result.get("sheet_updates") or {}
+    if not updates:
+        return
+    room_dir = getattr(context, "room_dir", None)
+    if room_dir is None or not hasattr(context, "room_info"):
+        return
+    try:
+        from trpg_server import room_rules
+
+        info = context.room_info()
+        target = _canonical_member(info, member)
+        card = target.get("character_card") if isinstance(target, dict) else None
+        if not isinstance(card, dict):
+            return
+        sheet = card.get("sheet")
+        store = sheet if isinstance(sheet, dict) else card
+        for key, value in updates.items():
+            store[str(key)] = dict(value) if isinstance(value, Mapping) else value
+        room_rules.save_room_info(room_dir, info)
+    except Exception:  # noqa: BLE001 - 写回失败不影响检定结果
+        logger.debug("optional bonus usage persist failed", exc_info=True)
 
 
 def _record_growth_mark(result: dict[str, Any], context: Any, member: dict[str, Any] | None) -> None:
@@ -1725,8 +1801,8 @@ def execute_roll_dice(arguments: dict[str, Any], context: Any) -> dict[str, Any]
     return result
 
 ROLL_COC_CHECK_TOOL = AgentTool(name="dice.roll_coc_check", description="Roll a real backend COC7 percentile check. The result reports whether it is a critical success or fumble. Uses the room's configured critical/fumble thresholds unless overridden by arguments.", parameters={"type": "object", "properties": {"character_name": {"type": "string"}, "skill": {"type": "string"}, "target": {"type": "integer", "minimum": 1, "maximum": 100}, "difficulty": {"type": "string"}, "adjustment": {"type": "string"}, "correction": {"type": "string"}, "bonus_dice": {"type": "integer", "minimum": 0, "maximum": 10}, "penalty_dice": {"type": "integer", "minimum": 0, "maximum": 10}, "critical_threshold": {"type": "integer", "minimum": 0, "maximum": 100}, "fumble_threshold": {"type": "integer", "minimum": 0, "maximum": 100}, "reason": {"type": "string"}, "trigger_id": {"type": ["integer", "string"], "description": "Optional. When this check gates a scenario trigger, pass the trigger id so the trigger content is revealed in the same round if the check succeeds. Do not pass it when the trigger condition is not tied to this check."}}, "required": ["skill", "target"]}, handler=execute_roll_coc_check)
-ROLL_ROOM_CHECK_TOOL = AgentTool(name="check.roll_room_check", description="Resolve a current-room player's character card and roll the check declared by the room ruleset (percentile for CoC7, d20 for 5e). player_name accepts the login name OR the character card name. For percentile rulesets pass skill (preferred) or name with the skill/attribute; for d20 rulesets pass name (e.g. 力量检定/敏捷豁免) plus dc. Never put a player or character name into the check name.", parameters={"type": "object", "properties": {"player_name": {"type": "string", "description": "Room member's login username or character card name (not the skill name)."}, "skill": {"type": "string", "description": "Percentile rulesets: skill or attribute to test, e.g. 力量/敏捷/侦察/聆听/心理学. Prefer this field."}, "name": {"type": "string", "description": "Check name. Must be a skill/attribute/saving-throw name, never a player/character name."}, "difficulty": {"type": "string", "description": "Percentile rulesets only: regular/hard/extreme/普通/困难/极难."}, "dc": {"type": "integer", "description": "d20 rulesets only: difficulty class (DC) of the check."}, "modifier": {"type": "integer", "description": "d20 rulesets only: temporary situational modifier added to the d20 total."}, "advantage": {"type": "boolean", "description": "d20 rulesets only: roll two d20 and keep the higher."}, "disadvantage": {"type": "boolean", "description": "d20 rulesets only: roll two d20 and keep the lower."}, "adjustment": {"type": "string"}, "correction": {"type": "string"}, "bonus_dice": {"type": "integer", "minimum": 0, "maximum": 10}, "penalty_dice": {"type": "integer", "minimum": 0, "maximum": 10}, "critical_threshold": {"type": "integer", "minimum": 0, "maximum": 100}, "fumble_threshold": {"type": "integer", "minimum": 0, "maximum": 100}, "bonus_terms": {"type": "array", "items": {"type": "string"}, "description": "Optional. Bonus dice formulas the player explicitly chose for this roll, e.g. [\"+1d4\"] (Bless / Guidance). Only pass what was actually chosen; each term is rolled once and added to the d20 total. Optional bonuses never apply on their own."}, "use_optional": {"type": "array", "items": {"type": "string"}, "description": "Optional. Ids of the optional bonuses to apply (the id field of bonus_options, e.g. \"midi:guidance\"). Ids that are not in this check's list are ignored with a note."}, "exposure": {"type": "string", "description": "Optional. Exact name (or id/English name) of one of the character's recorded phobias/manias that the keeper judges is directly exposed right now, e.g. 蜘蛛恐惧. Use san.traits to look up the exact name first. Only an exact match grants the one penalty die; do not pass a loose keyword."}, "trigger_id": {"type": ["integer", "string"], "description": "Optional. When this check gates a scenario trigger, pass the trigger id so the trigger content is revealed in the same round if the check succeeds. Do not pass it when the trigger condition is not tied to this check."}}, "required": ["player_name"]}, handler=execute_roll_room_check)
-DND5E_ROLL_CHECK_TOOL = AgentTool(name="dnd5e.roll_check", description="Roll a D&D 5e ability check, saving throw, or skill check for a current-room player. Resolves the character card's ability modifier, saving-throw proficiency, and skill proficiency, then rolls d20 + modifiers against dc. Use advantage/disadvantage when the situation grants them. Never use percentile/COC7 difficulty for this tool.", parameters={"type": "object", "properties": {"player_name": {"type": "string", "description": "Room member's login username or character card name."}, "name": {"type": "string", "description": "Check name, e.g. 力量检定 / 敏捷豁免 / 察觉检定."}, "skill": {"type": "string", "description": "Alias of name."}, "dc": {"type": "integer", "description": "Difficulty class (DC).", "default": 10}, "modifier": {"type": "integer", "description": "Temporary situational modifier added to the d20 total."}, "advantage": {"type": "boolean"}, "disadvantage": {"type": "boolean"}, "dry_run": {"type": "boolean", "description": "Set true to only list the optional bonus dice available for this check (bonus_options) without rolling anything."}, "bonus_terms": {"type": "array", "items": {"type": "string"}, "description": "Optional. Bonus dice formulas the player explicitly chose for this roll, e.g. [\"+1d4\"] (Bless / Guidance). Only pass what was actually chosen; each term is rolled once and added to the d20 total. Optional bonuses never apply on their own."}, "use_optional": {"type": "array", "items": {"type": "string"}, "description": "Optional. Ids of the optional bonuses to apply (the id field of bonus_options, e.g. \"midi:guidance\"). Ids that are not in this check's list are ignored with a note."}, "trigger_id": {"type": ["integer", "string"], "description": "Optional. Reveal the gated scenario trigger in the same round when this check succeeds."}}, "required": ["player_name", "name"]}, handler=execute_roll_dnd5e_check)
+ROLL_ROOM_CHECK_TOOL = AgentTool(name="check.roll_room_check", description="Resolve a current-room player's character card and roll the check declared by the room ruleset (percentile for CoC7, d20 for 5e). player_name accepts the login name OR the character card name. For percentile rulesets pass skill (preferred) or name with the skill/attribute; for d20 rulesets pass name (e.g. 力量检定/敏捷豁免) plus dc. Never put a player or character name into the check name.", parameters={"type": "object", "properties": {"player_name": {"type": "string", "description": "Room member's login username or character card name (not the skill name)."}, "skill": {"type": "string", "description": "Percentile rulesets: skill or attribute to test, e.g. 力量/敏捷/侦察/聆听/心理学. Prefer this field."}, "name": {"type": "string", "description": "Check name. Must be a skill/attribute/saving-throw name, never a player/character name."}, "difficulty": {"type": "string", "description": "Percentile rulesets only: regular/hard/extreme/普通/困难/极难."}, "dc": {"type": "integer", "description": "d20 rulesets only: difficulty class (DC) of the check."}, "modifier": {"type": "integer", "description": "d20 rulesets only: temporary situational modifier added to the d20 total."}, "advantage": {"type": "boolean", "description": "d20 rulesets only: roll two d20 and keep the higher."}, "disadvantage": {"type": "boolean", "description": "d20 rulesets only: roll two d20 and keep the lower."}, "adjustment": {"type": "string"}, "correction": {"type": "string"}, "bonus_dice": {"type": "integer", "minimum": 0, "maximum": 10}, "penalty_dice": {"type": "integer", "minimum": 0, "maximum": 10}, "critical_threshold": {"type": "integer", "minimum": 0, "maximum": 100}, "fumble_threshold": {"type": "integer", "minimum": 0, "maximum": 100}, "bonus_terms": {"type": "array", "items": {"type": "string"}, "description": "Optional. Bonus dice formulas the player explicitly chose for this roll, e.g. [\"+1d4\"] (Bless / Guidance). Only pass what was actually chosen; each term is rolled once and added to the d20 total. Optional bonuses never apply on their own."}, "use_optional": {"type": "array", "items": {"type": "string"}, "description": "Optional. Ids of the optional bonuses to apply (the id field of bonus_options, e.g. \"midi:guidance\"). Ids that are not in this check's list are ignored with a note. Options with a limited count (midi-qol count) are dropped from the list once used up, and come back after a long rest."}, "exposure": {"type": "string", "description": "Optional. Exact name (or id/English name) of one of the character's recorded phobias/manias that the keeper judges is directly exposed right now, e.g. 蜘蛛恐惧. Use san.traits to look up the exact name first. Only an exact match grants the one penalty die; do not pass a loose keyword."}, "trigger_id": {"type": ["integer", "string"], "description": "Optional. When this check gates a scenario trigger, pass the trigger id so the trigger content is revealed in the same round if the check succeeds. Do not pass it when the trigger condition is not tied to this check."}}, "required": ["player_name"]}, handler=execute_roll_room_check)
+DND5E_ROLL_CHECK_TOOL = AgentTool(name="dnd5e.roll_check", description="Roll a D&D 5e ability check, saving throw, or skill check for a current-room player. Resolves the character card's ability modifier, saving-throw proficiency, and skill proficiency, then rolls d20 + modifiers against dc. Use advantage/disadvantage when the situation grants them. Never use percentile/COC7 difficulty for this tool.", parameters={"type": "object", "properties": {"player_name": {"type": "string", "description": "Room member's login username or character card name."}, "name": {"type": "string", "description": "Check name, e.g. 力量检定 / 敏捷豁免 / 察觉检定."}, "skill": {"type": "string", "description": "Alias of name."}, "dc": {"type": "integer", "description": "Difficulty class (DC).", "default": 10}, "modifier": {"type": "integer", "description": "Temporary situational modifier added to the d20 total."}, "advantage": {"type": "boolean"}, "disadvantage": {"type": "boolean"}, "dry_run": {"type": "boolean", "description": "Set true to only list the optional bonus dice available for this check (bonus_options) without rolling anything."}, "bonus_terms": {"type": "array", "items": {"type": "string"}, "description": "Optional. Bonus dice formulas the player explicitly chose for this roll, e.g. [\"+1d4\"] (Bless / Guidance). Only pass what was actually chosen; each term is rolled once and added to the d20 total. Optional bonuses never apply on their own."}, "use_optional": {"type": "array", "items": {"type": "string"}, "description": "Optional. Ids of the optional bonuses to apply (the id field of bonus_options, e.g. \"midi:guidance\"). Ids that are not in this check's list are ignored with a note. Options with a limited count (midi-qol count) are dropped from the list once used up, and come back after a long rest."}, "trigger_id": {"type": ["integer", "string"], "description": "Optional. Reveal the gated scenario trigger in the same round when this check succeeds."}}, "required": ["player_name", "name"]}, handler=execute_roll_dnd5e_check)
 ROLL_SANITY_CHECK_TOOL = AgentTool(name="san.roll_sanity_check", description="Roll a player's SAN check and apply success/failure sanity change directly to the room character state. If the room enables sanity habituation, pass source (the creature/phenomenon) so cumulative loss from that source is tracked and capped. Set illusion=true only when the loss comes from a hallucination, so a successful reality check's resistance can cancel it. Never add penalty dice for a phobia here; use check.roll_room_check with exposure for that.", parameters={"type": "object", "properties": {"player_name": {"type": "string"}, "san_change": {"type": "string", "description": "Success/failure change, e.g. 1d4/1d6 or +1d4/-1d6"}, "source": {"type": "string", "description": "Optional. The mythos source of this SAN check (e.g. 深潜者). Used for habituation tracking when enabled."}, "illusion": {"type": "boolean", "description": "Optional. True when the Sanity loss is caused by a hallucination/illusion, which can be cancelled by a successful reality check's resistance."}}, "required": ["player_name", "san_change"]}, handler=execute_roll_sanity_check)
 ROLL_SANITY_CHECK_ALIAS_TOOL = AgentTool(name="sanity.roll_sanity_check", description=ROLL_SANITY_CHECK_TOOL.description, parameters=ROLL_SANITY_CHECK_TOOL.parameters, handler=execute_roll_sanity_check)
 ROLL_MADNESS_TOOL = AgentTool(name="san.roll_madness", description="CoC7 madness resolution. Call this immediately whenever a player loses 5 or more SAN from one sanity roll: it makes the INT check, decides temporary/indefinite/permanent insanity, rolls 1D10 on the Bouts of Madness table, and writes the result (including any new phobia/mania) into the player's character card. Pass loss (defaults to the last SAN loss recorded by san.roll_sanity_check) and an optional cause.", parameters={"type": "object", "properties": {"player_name": {"type": "string", "description": "Room member's login username or character card name."}, "loss": {"type": "integer", "minimum": 0, "description": "SAN points lost in this single incident. Omit to use the last SAN check's loss."}, "cause": {"type": "string", "description": "What caused the madness, used for the card's madness record."}, "force": {"type": "boolean", "description": "Set true to force a madness roll even if loss is below 5 (e.g. keeper decision)."}, "bout_mode": {"type": "string", "enum": ["immediate", "summary"], "description": "Optional. immediate = 1D10 combat rounds (others present); summary = 1D10 hours (alone / montage). Defaults to immediate."}}, "required": ["player_name"]}, handler=execute_roll_madness)

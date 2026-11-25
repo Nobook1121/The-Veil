@@ -10,6 +10,19 @@
   :meth:`Dnd5eChecks.roll_outcome` / :meth:`~Dnd5eChecks._roll_attack` 才真掷，
   并把结果写进 ``detail["bonus_dice"]``。没有显式选择就绝不掷——可选加值
   绝不能默认生效。
+
+## 次数（``flags.midi-qol.optional.<name>.count``）
+
+``count`` 是「一次休整内能用几次」。已用次数记在卡面
+``sheet.optional_bonus_used = {option id: 已用次数}``（没有记录的加值等于没用过）：
+
+- 清点时按它算出 ``remaining``，用完了的加值不再出现在清单里；
+- 真掷时按 option id 扣一次（:func:`_consume_optional_usage`），同一次检定里
+  重复勾同一个 id 只扣一次；扣减写成 ``detail["sheet_updates"]``，核心负责落盘；
+- 长休把整张记录清零（:func:`clear_optional_bonus_usage`），短休不清。
+
+**没有配置 ``count`` 的加值（``count == 0`` = 不限，含卡面推迟的骰式加值）
+永远 ``remaining=None``、不扣、不限**：没有次数概念的加值行为与 1.2.1 逐字一致。
 """
 
 from __future__ import annotations
@@ -44,6 +57,18 @@ MAX_BONUS_TERM_LENGTH = 24
 _BONUS_TERM_RE = re.compile(r"[+-]?\s*\d{0,3}\s*d\s*\d{1,4}", re.IGNORECASE)
 #: 攻击加值可能落在的四条路径（近战/远程 × 武器/法术）。
 _ATTACK_BONUS_KINDS = ("mwak", "rwak", "msak", "rsak")
+#: 「可选加值已用次数」的卡面落点：``sheet.optional_bonus_used = {option id: 已用次数}``。
+#:
+#: 位置选在卡面 ``sheet`` 里（而不是 ``character_state``）的原因：清点与扣减都只
+#: 需要卡本身（``bonus_options(card, request)`` / ``roll_outcome(card, request)``），
+#: 不需要房间上下文；长休同样拿到的是卡，三处读的是同一份记录。只有配置了
+#: ``count`` 的加值才会写进这张表：没有上限的加值永远不扣、不限，也不会出现
+#: 多余的键。
+OPTIONAL_BONUS_USAGE_KEY = "optional_bonus_used"
+#: ``detail`` 里的「卡面字段更新」：规则集声明改了什么，核心只负责落盘。
+#: 形态是 ``{sheet 字段: 绝对值}``；与 ``bonus_dice`` / ``bonus_notes`` 同处
+#: ``detail``，由 ``check_service`` 透传给工具层写回房间快照。
+SHEET_UPDATES_KEY = "sheet_updates"
 
 
 def _as_int(value: Any, fallback: int = 0) -> int:
@@ -188,24 +213,151 @@ def _optional_entries(view: Any) -> dict[str, dict[str, Any]]:
     return entries
 
 
+def _usage_store(card: Any) -> Any:
+    """「已用次数」的读取落点：卡面 ``sheet`` 是映射就用它，否则退回卡顶层。
+
+    与 :func:`rules.sheet_of` 的合并口径一致（``sheet`` 优先、顶层回填），所以
+    手工把 ``optional_bonus_used`` 写在卡顶层的旧卡也读得到。
+    """
+    if not isinstance(card, Mapping):
+        return None
+    sheet = card.get("sheet")
+    return sheet if isinstance(sheet, Mapping) else card
+
+
+def _writable_usage_store(card: Any) -> dict[str, Any] | None:
+    """可写的落点；卡片是只读映射时返回 ``None``（扣减照算，落盘交给调用方）。"""
+    store = _usage_store(card)
+    return store if isinstance(store, dict) else None
+
+
+def optional_bonus_usage(card: Any) -> dict[str, int]:
+    """卡面上记着的「可选加值已用次数」：``{option id: 已用次数}``。
+
+    没有记录（或记录是脏数据）就是空 dict；任意非零整数按已用次数读，
+    负数/非数字一律当 0，避免脏卡把加值卡死。
+    """
+    store = _usage_store(card)
+    raw = store.get(OPTIONAL_BONUS_USAGE_KEY) if isinstance(store, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return {}
+    usage: dict[str, int] = {}
+    for key, value in raw.items():
+        option_id = _text(key)
+        used = max(0, _as_int(value, 0))
+        if option_id and used:
+            usage[option_id] = used
+    return usage
+
+
+def clear_optional_bonus_usage(card: Any) -> int:
+    """长休：把卡面上的「已用次数」清零，返回清掉的条目数。
+
+    短休**不清**（5e 的短休只回生命骰与部分法术位；midi-qol 的次数也是按长休
+    重置的「一次休整」口径）。卡是只读映射时什么也不做，返回 0。
+    """
+    store = _writable_usage_store(card)
+    if store is None:
+        return 0
+    usage = optional_bonus_usage(card)
+    if not usage:
+        return 0
+    store.pop(OPTIONAL_BONUS_USAGE_KEY, None)
+    return len(usage)
+
+
+def _consume_optional_usage(
+    card: Mapping[str, Any],
+    request: CheckRequest,
+    option_ids: Any,
+) -> dict[str, Any]:
+    """按本次检定真掷出来的 option id 扣一次次数，返回要写回卡面的字段更新。
+
+    - 只扣**配置了 count** 的加值：没有上限的加值（含卡面推迟的骰式加值）
+      永远不扣，``option id → count`` 表里没有它就跳过；
+    - 同一次检定里同一个 id 只扣一次（重复勾选不重复消耗）；
+    - 已用次数按上限夹取，不会因为脏卡（已用 > 上限）继续往上加；
+    - 返回的是**绝对值** ``{OPTIONAL_BONUS_USAGE_KEY: {id: 已用次数}}``：核心按
+      它整字段写回房间快照，重复落盘不会叠加扣减。
+
+    返回空 dict 表示这次没有扣任何东西（老路径逐字不变）。
+    """
+    wanted: list[str] = []
+    for raw in option_ids if isinstance(option_ids, (list, tuple)) else [option_ids]:
+        option_id = _text(raw)
+        if option_id and option_id not in wanted:
+            wanted.append(option_id)
+    if not wanted:
+        return {}
+    limits = _optional_limits(card, request)
+    if not limits:
+        return {}
+    usage = optional_bonus_usage(card)
+    consumed: dict[str, int] = {}
+    for option_id in wanted:
+        limit = limits.get(option_id, 0)
+        if limit <= 0:
+            continue
+        consumed[option_id] = min(limit, usage.get(option_id, 0) + 1)
+    if not consumed:
+        return {}
+    merged = {**usage, **consumed}
+    store = _writable_usage_store(card)
+    if store is not None:
+        # 就地写回传入的卡面：同一次调用里再清点（bonus_options）立刻能看见扣减。
+        store[OPTIONAL_BONUS_USAGE_KEY] = dict(merged)
+    return {OPTIONAL_BONUS_USAGE_KEY: dict(merged)}
+
+
 def bonus_options(card: Mapping[str, Any], request: CheckRequest) -> list[dict[str, Any]]:
     """本次检定/攻击可用的「可选骰式加值」（神导术 / 祝福这类）。
 
-    每项 ``{id, label, formula, source, kind, count}``：
+    每项 ``{id, label, formula, source, kind, count, remaining}``：
 
     - ``id``：稳定标识，工具层用它在 ``use_optional`` 里点名（→ formula）；
     - ``formula``：骰式原文（如 ``1d4``），选中后由 :meth:`roll_outcome`
       通过 ``extra["bonus_terms"]`` 真掷；
-    - ``count``：可用次数（midi-qol 的 ``count``，没有就是 0 = 不限）。
+    - ``count``：可用次数上限（midi-qol 的 ``count``，没有就是 0 = 不限）；
+    - ``remaining``：还剩几次（配置了 ``count`` 才有；不限时是 ``None``）。
+      次数已经用完的加值**不再出现在清单里**，玩家也就勾不到。
+
+    这是**只读清点**：不动派生值、不掷骰。可选加值绝不自动生效——没有玩家/
+    AI 显式选中就不会出现在 ``bonus_terms`` 里。
+    """
+    usage = optional_bonus_usage(card)
+    options: list[dict[str, Any]] = []
+    for item in _collect_options(card, request):
+        count = max(0, _as_int(item.get("count"), 0))
+        remaining: int | None = None
+        if count:
+            remaining = max(0, count - usage.get(str(item.get("id")), 0))
+            if remaining <= 0:
+                continue
+        options.append({**item, "remaining": remaining})
+    return options
+
+
+def _optional_limits(card: Mapping[str, Any], request: CheckRequest) -> dict[str, int]:
+    """本次判定里**带次数上限**的可选加值 → ``{id: count}``（不论是否已用完）。
+
+    扣减要用它判断「这个 id 到底有没有次数概念」：不限次数的加值不该被扣。
+    """
+    limits: dict[str, int] = {}
+    for item in _collect_options(card, request):
+        count = max(0, _as_int(item.get("count"), 0))
+        if count:
+            limits[str(item.get("id"))] = count
+    return limits
+
+
+def _collect_options(card: Mapping[str, Any], request: CheckRequest) -> list[dict[str, Any]]:
+    """清点本次判定可能的可选加值（不扣次数、不按剩余次数过滤）。
 
     两个来源：
 
     1. 卡面效果里被推迟的骰式加值（``system.bonuses.abilities.check = "1d4"``），
        按本次判定的 ability/skill/save/attack 过滤；
     2. ``flags.midi-qol.optional.<name>.{label,count,activation,check}``。
-
-    这是**只读清点**：不动派生值、不掷骰。可选加值绝不自动生效——没有玩家/
-    AI 显式选中就不会出现在 ``bonus_terms`` 里。
     """
     parsed, scope = _bonus_scope(request)
     if not scope:
@@ -273,34 +425,39 @@ def _roll_bonus_terms(
     sheet: Mapping[str, Any],
     roll_data: Mapping[str, Any] | None,
     roller: Callable[[int], int],
-) -> tuple[list[dict[str, Any]], list[str], int]:
-    """把玩家选中的加值骰式真掷出来：返回 ``(明细, 说明, 加值合计)``。
+) -> tuple[list[dict[str, Any]], list[str], int, list[str]]:
+    """把玩家选中的加值骰式真掷出来：返回 ``(明细, 说明, 加值合计, 用掉的 id)``。
 
-    条目可以写成 ``"+1d4"`` 或 ``{"formula": "+1d4", "label": "神导术"}``；
-    非法/求值失败/超长的条目**跳过并记一条 note**，绝不让整次检定失败。
+    条目可以写成 ``"+1d4"`` 或 ``{"id": "midi:guidance", "formula": "+1d4",
+    "label": "神导术"}``；非法/求值失败/超长的条目**跳过并记一条 note**，绝不
+    让整次检定失败。第四个返回值只收**真的掷出来**的那些条目的 ``id``——
+    被跳过的条目没生效，也就不该扣次数（没带 id 的手写骰式同样不收）。
     """
     if terms is None:
-        return [], [], 0
+        return [], [], 0, []
     if isinstance(terms, str):
         terms = [terms]
     if not isinstance(terms, (list, tuple)):
-        return [], ["可选加值（bonus_terms）必须是骰式列表，已忽略。"], 0
+        return [], ["可选加值（bonus_terms）必须是骰式列表，已忽略。"], 0, []
     try:
         from dnd5e_plugin import formula as _formula
         from dnd5e_plugin.formula import roll_data_from_sheet
 
         context = dict(roll_data or {}) or roll_data_from_sheet(sheet)
     except Exception:  # noqa: BLE001 - 公式模块缺席时按「跳过」处理
-        return [], ["可选加值无法求值：公式模块不可用。"], 0
+        return [], ["可选加值无法求值：公式模块不可用。"], 0, []
 
     details: list[dict[str, Any]] = []
     notes: list[str] = []
+    rolled_ids: list[str] = []
     total = 0
     for index, raw in enumerate(list(terms)[:MAX_BONUS_TERMS]):
         label = ""
+        option_id = ""
         value: Any = raw
         if isinstance(raw, Mapping):
             label = _text(raw.get("label"))
+            option_id = _text(raw.get("id"))
             value = raw.get("formula")
         if isinstance(value, bool) or not isinstance(value, str):
             notes.append(f"跳过第 {index + 1} 条可选加值：不是骰式字符串。")
@@ -327,10 +484,12 @@ def _roll_bonus_terms(
                 "value": int(number),
             }
         )
+        if option_id:
+            rolled_ids.append(option_id)
         total += int(number)
     if len(terms) > MAX_BONUS_TERMS:
         notes.append(f"可选加值最多 {MAX_BONUS_TERMS} 条，其余已忽略。")
-    return details, notes, total
+    return details, notes, total, rolled_ids
 
 
 def _fmt_bonus_dice(items: list[dict[str, Any]]) -> str:
@@ -360,7 +519,8 @@ class Dnd5eChecks:
 
         工具层按 ``getattr(checks, "bonus_options", None)`` 取这个能力；只有本类
         声明了它，``dnd5e.roll_check`` 才能把神导术/祝福这类加值摆给玩家选。
-        只清点、不掷骰、不改派生值。
+        只清点、不掷骰、不改派生值；带 ``count`` 的加值按卡面上的已用次数
+        给出 ``remaining``，用完了的不再列出（次数只在这里读，落盘由核心负责）。
         """
         return bonus_options(card, request)
 
@@ -435,7 +595,7 @@ class Dnd5eChecks:
             detail["effect_modifier"] = effect_modifier
         # 可选加值：只有玩家/AI 显式选中（``extra["bonus_terms"]``）才真掷。
         # 没有这个键时 ``bonus_total`` 恒为 0，下面所有输出与旧实现一致。
-        bonus_dice, bonus_notes, bonus_total = _roll_bonus_terms(
+        bonus_dice, bonus_notes, bonus_total, bonus_ids = _roll_bonus_terms(
             extra.get("bonus_terms"),
             sheet,
             getattr(effects, "roll_data", None),
@@ -445,6 +605,10 @@ class Dnd5eChecks:
             detail["bonus_dice"] = bonus_dice
         if bonus_notes:
             detail["bonus_notes"] = bonus_notes
+        # 次数扣减：只有配置了 count 的加值才会写进这张表，核心按它落盘到卡面。
+        usage_update = _consume_optional_usage(card, request, bonus_ids)
+        if usage_update:
+            detail[SHEET_UPDATES_KEY] = usage_update
         total = natural + modifier + bonus_total
         auto_fail = bool(extra.get("auto_fail"))
         if auto_fail:
@@ -525,7 +689,7 @@ class Dnd5eChecks:
             dice.append(int(roller(20)))
         natural = max(dice) if advantage else min(dice) if disadvantage else dice[0]
         # 攻击同样支持可选加值（祝福 +1d4）：没有 bonus_terms 时行为不变。
-        bonus_dice, bonus_notes, bonus_total = _roll_bonus_terms(
+        bonus_dice, bonus_notes, bonus_total, bonus_ids = _roll_bonus_terms(
             extra.get("bonus_terms"),
             sheet_of(card),
             None,
@@ -561,6 +725,9 @@ class Dnd5eChecks:
             detail["bonus_dice"] = bonus_dice
         if bonus_notes:
             detail["bonus_notes"] = bonus_notes
+        usage_update = _consume_optional_usage(card, request, bonus_ids)
+        if usage_update:
+            detail[SHEET_UPDATES_KEY] = usage_update
         return CheckOutcome(
             ruleset_id=self.ruleset_id,
             kind="attack",

@@ -386,6 +386,8 @@ def test_bonus_options_describe_each_option(plugins) -> None:
         "source": "祝福",
         "kind": "check",
         "count": 0,
+        # 没配 count 的加值没有次数概念：remaining 恒为 None（不限、不扣）。
+        "remaining": None,
     }
     assert options[1] == {
         "id": "midi:guidance",
@@ -394,6 +396,7 @@ def test_bonus_options_describe_each_option(plugins) -> None:
         "source": "optional.guidance",
         "kind": "check",
         "count": 3,
+        "remaining": 3,
     }
 
 
@@ -562,3 +565,320 @@ def test_pending_payload_lists_bonus_options(pending_request) -> None:
     assert [item["request_id"] for item in info] == [request_id]
     state = player_roll.get_pending(room_id, request_id)
     assert state["options"] == [{"id": "midi:guidance", "label": "神导术", "formula": "1d4"}]
+
+
+# ---------------------------------------------------------------------------
+# g. 次数：midi-qol 的 optional.<name>.count（用一次扣一次，长休清零）
+# ---------------------------------------------------------------------------
+#
+# 已用次数记在卡面 ``sheet.optional_bonus_used = {option id: 已用次数}``：清点与
+# 扣减都只读卡本身，扣减结果经 ``detail["sheet_updates"]`` 由核心写回房间快照。
+# 没配 ``count`` 的加值没有次数概念（remaining 恒为 None、不扣、不限）。
+
+
+def _tally(card: dict) -> dict:
+    """卡面上的「可选加值已用次数」记录（没有记录就是空 dict）。"""
+    return dict((card.get("sheet") or {}).get("optional_bonus_used") or {})
+
+
+def _term(option_id: str, formula: str = "+1d4", label: str = "") -> dict:
+    """一条带 option id 的加值骰式（``use_optional`` 解析出来的就是这个形态）。"""
+    return {"id": option_id, "formula": formula, "label": label}
+
+
+def _remaining(card: dict, request: CheckRequest | None = None) -> dict:
+    """清单里每一项的 ``remaining``（清单顺序就是 id 顺序，空 dict = 没有可选项）。"""
+    options = _plugin().checks.bonus_options(card, request or _check_request())
+    return {str(item["id"]): item["remaining"] for item in options}
+
+
+def _counsel_effect(*, count: int | None = None) -> dict:
+    """只有 ``check.all`` 的可选加值；``count=None`` 表示没配次数（不限）。"""
+    changes = [
+        _change("flags.midi-qol.optional.counsel.label", "建言", ec.MODE_OVERRIDE),
+        _change("flags.midi-qol.optional.counsel.check.all", "1d4", ec.MODE_OVERRIDE),
+    ]
+    if count is not None:
+        changes.append(_change("flags.midi-qol.optional.counsel.count", count, ec.MODE_OVERRIDE))
+    return _effect("建言", changes)
+
+
+# --- a. 没有 count：remaining 为 null、行为不变（回归） -----------------------
+
+
+def test_option_without_count_reports_null_and_never_depletes(plugins) -> None:
+    """没配 count 的加值：``remaining`` 恒为 null，连用三次也不会消失、不扣次数。"""
+    card = _card([_counsel_effect(), _bless_effect()])
+    assert _remaining(card) == {"dice:bonuses.abilities.check": None, "midi:counsel": None}
+    for _ in range(3):
+        outcome = _plugin().checks.roll_outcome(
+            card,
+            _check_request(extra={"bonus_terms": [_term("midi:counsel", label="建言")]}),
+            rng=_rng,
+        )
+        # 加值照旧真掷、加进总值。
+        assert outcome.total == D20 + STAT_MODIFIER + D4
+        # 没有次数概念的加值不产生任何「卡面字段更新」，也不写卡面。
+        assert "sheet_updates" not in outcome.detail
+    assert _tally(card) == {}
+    assert _remaining(card) == {"dice:bonuses.abilities.check": None, "midi:counsel": None}
+
+
+def test_option_without_count_keeps_the_old_tool_result(plugins) -> None:
+    """走完整工具链：没配 count 时不写卡、结果里也不多出次数相关字段。"""
+    result = _roll(
+        {"player_name": "皮普", "name": "力量检定", "dc": 15, "use_optional": ["midi:counsel"]},
+        _card([_counsel_effect()]),
+    )
+    assert result["total"] == 15
+    assert "sheet_updates" not in result
+    assert result["optional_bonuses"] == [{"label": "建言", "formula": "1d4", "sides": 4, "value": D4}]
+
+
+# --- b. count=2：连用两次用完，第三次从清单消失 -------------------------------
+
+
+def test_counted_option_depletes_after_its_uses(plugins) -> None:
+    card = _card([_guidance_effect(count=2)])
+    assert _remaining(card) == {"midi:guidance": 2}
+
+    first = _plugin().checks.roll_outcome(
+        card, _check_request(extra={"bonus_terms": [_term("midi:guidance")]}), rng=_rng
+    )
+    assert first.total == D20 + STAT_MODIFIER + D4
+    assert first.detail["sheet_updates"] == {"optional_bonus_used": {"midi:guidance": 1}}
+    assert _remaining(card) == {"midi:guidance": 1}
+
+    second = _plugin().checks.roll_outcome(
+        card, _check_request(extra={"bonus_terms": [_term("midi:guidance")]}), rng=_rng
+    )
+    assert second.detail["sheet_updates"] == {"optional_bonus_used": {"midi:guidance": 2}}
+    # 次数用完：清单里不再有它（玩家勾不到），已用记录留着（长休才清）。
+    assert _remaining(card) == {}
+    assert _tally(card) == {"midi:guidance": 2}
+
+
+def test_used_up_option_is_not_offered_by_the_tool(plugins) -> None:
+    """用完的加值从清单消失：``use_optional`` 点名它只得到一条说明，不掷。"""
+    card = _card([_guidance_effect(count=1)])
+    _plugin().checks.roll_outcome(
+        card, _check_request(extra={"bonus_terms": [_term("midi:guidance")]}), rng=_rng
+    )
+    result = _roll(
+        {"player_name": "皮普", "name": "力量检定", "dc": 15, "use_optional": ["midi:guidance"]},
+        card,
+    )
+    assert result["total"] == D20 + STAT_MODIFIER
+    assert "terms" not in result
+    assert result["bonus_notes"] == ["可选加值「midi:guidance」不在本次判定的可用清单里，已忽略。"]
+    # 干跑同样看不到它：清单空 = 这次没有可选加值。
+    dry = dice_tools.execute_roll_dnd5e_check(
+        {"player_name": "皮普", "name": "力量检定", "dry_run": True}, FakeContext(card)
+    )
+    assert dry["bonus_options"] == []
+    assert dry["summary"] == "力量检定本次没有可选加值。"
+
+
+# --- c. 同一次检定里重复勾同一个 id 只扣一次 ----------------------------------
+
+
+def test_same_option_twice_in_one_roll_consumes_once(plugins) -> None:
+    card = _card([_guidance_effect(count=3)])
+    outcome = _plugin().checks.roll_outcome(
+        card, _check_request(extra={"bonus_terms": [_term("midi:guidance"), _term("midi:guidance")]}), rng=_rng
+    )
+    # 骰式还是各掷一次（两条加值骰都在），但次数只扣 1。
+    assert outcome.total == D20 + STAT_MODIFIER + 2 * D4
+    assert len(outcome.detail["bonus_dice"]) == 2
+    assert outcome.detail["sheet_updates"] == {"optional_bonus_used": {"midi:guidance": 1}}
+    assert _tally(card) == {"midi:guidance": 1}
+
+
+def test_skipped_term_does_not_consume_a_use(plugins) -> None:
+    """没掷出来的条目不算「用掉」：非法骰式跳过，次数一点不动。"""
+    card = _card([_guidance_effect(count=2)])
+    outcome = _plugin().checks.roll_outcome(
+        card, _check_request(extra={"bonus_terms": [_term("midi:guidance", formula="abc")]}), rng=_rng
+    )
+    assert outcome.total == D20 + STAT_MODIFIER
+    assert "sheet_updates" not in outcome.detail
+    assert outcome.detail["bonus_notes"]
+    assert _tally(card) == {}
+    assert _remaining(card) == {"midi:guidance": 2}
+
+
+def test_attack_rolls_consume_the_same_counter(plugins) -> None:
+    """攻击掷骰走同一条扣减：id 一样，次数也一起减。"""
+    card = _card(
+        [
+            _effect(
+                "打击",
+                [
+                    _change("flags.midi-qol.optional.strike.attack.all", "1d6", ec.MODE_OVERRIDE),
+                    _change("flags.midi-qol.optional.strike.count", 2, ec.MODE_OVERRIDE),
+                ],
+            )
+        ]
+    )
+    request = CheckRequest(kind="attack", name="攻击", target=15)
+    assert _remaining(card, request) == {"midi:strike": 2}
+    outcome = _plugin().checks.roll_outcome(
+        card,
+        CheckRequest(
+            kind="attack",
+            name="攻击",
+            target=15,
+            extra={"bonus_terms": [_term("midi:strike", formula="+1d6")]},
+        ),
+        rng=_rng,
+    )
+    assert outcome.kind == "attack"
+    assert outcome.detail["sheet_updates"] == {"optional_bonus_used": {"midi:strike": 1}}
+    assert _remaining(card, request) == {"midi:strike": 1}
+
+
+# --- d. 长休清零、短休不清 ----------------------------------------------------
+
+
+def _holder() -> dict:
+    return {"name": "皮普", "hp": 5, "max_hp": 30, "effects": []}
+
+
+def test_long_rest_clears_usage_and_short_rest_keeps_it(plugins) -> None:
+    rest = _plugin().rest
+    card = _card([_guidance_effect(count=2)])
+    _plugin().checks.roll_outcome(
+        card, _check_request(extra={"bonus_terms": [_term("midi:guidance")]}), rng=_rng
+    )
+    assert _tally(card) == {"midi:guidance": 1}
+
+    # 短休不清：midi-qol 的 count 是「一次休整」的口径，而 5e 的休整 = 长休。
+    rest.short_rest(_holder(), card, hit_dice=1, rng=lambda sides: 1, settings={})
+    assert _tally(card) == {"midi:guidance": 1}
+    assert _remaining(card) == {"midi:guidance": 1}
+
+    outcome = rest.long_rest(_holder(), card, rng=lambda sides: 1, settings={})
+    assert "optional_bonus_used" not in (card.get("sheet") or {})
+    assert outcome["optional_bonus_reset"] == 1
+    assert outcome["notes"][1] == "皮普 的长休可选加值次数已恢复（1 项）。"
+    assert _remaining(card) == {"midi:guidance": 2}
+
+
+def test_long_rest_without_usage_keeps_the_old_outcome(plugins) -> None:
+    """卡上从来没有次数记录：长休的返回值里不多出任何键（回归）。"""
+    card = _card([_bless_effect()])
+    outcome = _plugin().rest.long_rest(_holder(), card, rng=lambda sides: 1, settings={})
+    assert "optional_bonus_reset" not in outcome
+    assert outcome["notes"] == ["皮普 长休：HP 5→30，恢复 0 颗生命骰。"]
+
+
+# --- e. 扣减真的写回卡面（重新取卡仍是扣过的） --------------------------------
+
+
+class RoomContext:
+    """带房间目录的上下文：``room_info()`` 每次都从 ``info.json`` 重读一份快照。
+
+    这正是真实现场的样子（``AgentRequestContext.room_info`` 每次读盘），于是
+    「扣减有没有落盘」在这里可验证：不写回就必然读回满血的那个版本。
+    """
+
+    def __init__(self, room_dir: Path, room_id: str = "room-bonus-usage") -> None:
+        self.room_dir = room_dir
+        self.room_id = room_id
+        self.config_dir = None
+        self.user_id = 1
+        self.tool_state = {}
+
+    def room_info(self) -> dict:
+        from trpg_server import room_rules
+
+        return room_rules.load_room_info(self.room_dir)
+
+
+def _room(tmp_path: Path, card: dict) -> RoomContext:
+    from trpg_server import room_rules
+
+    info = {
+        "id": "room-bonus-usage",
+        "ruleset_id": "dnd5e",
+        "house_rules": {},
+        "members": [
+            {
+                "user_id": 1,
+                "username": "皮普",
+                "character_card": card,
+                "character_state": {},
+                "is_active": True,
+            }
+        ],
+    }
+    room_rules.save_room_info(tmp_path, info)
+    return RoomContext(tmp_path)
+
+
+def _stored_card(tmp_path: Path) -> dict:
+    """从磁盘重新读卡（模拟「下次读卡」）。"""
+    from trpg_server import room_rules
+
+    return room_rules.load_room_info(tmp_path)["members"][0]["character_card"]
+
+
+def test_usage_is_written_back_to_the_room_card(plugins, tmp_path) -> None:
+    card = _card([_guidance_effect(count=2)])
+    context = _room(tmp_path, card)
+
+    result = dice_tools.roll_room_check(
+        {"player_name": "皮普", "name": "力量检定", "dc": 15, "use_optional": ["midi:guidance"]},
+        context,
+        rng=_rng,
+    )
+    assert result["total"] == D20 + STAT_MODIFIER + D4
+    assert result["sheet_updates"] == {"optional_bonus_used": {"midi:guidance": 1}}
+
+    # 重新取卡：扣减真的写回卡面，而不是只改了那次读到的临时副本。
+    assert _tally(_stored_card(tmp_path)) == {"midi:guidance": 1}
+    assert _remaining(_stored_card(tmp_path)) == {"midi:guidance": 1}
+
+    # 第二次用掉最后一次：清单里没有它了，卡面记着「已用两次」。
+    second = dice_tools.roll_room_check(
+        {"player_name": "皮普", "name": "力量检定", "dc": 15, "use_optional": ["midi:guidance"]},
+        context,
+        rng=_rng,
+    )
+    assert second["sheet_updates"] == {"optional_bonus_used": {"midi:guidance": 2}}
+    assert _tally(_stored_card(tmp_path)) == {"midi:guidance": 2}
+    assert _remaining(_stored_card(tmp_path)) == {}
+
+    # 第三次：清单空，点名也掷不出加值，卡面不再变化。
+    third = dice_tools.roll_room_check(
+        {"player_name": "皮普", "name": "力量检定", "dc": 15, "use_optional": ["midi:guidance"]},
+        context,
+        rng=_rng,
+    )
+    assert third["total"] == D20 + STAT_MODIFIER
+    assert "sheet_updates" not in third
+    assert _tally(_stored_card(tmp_path)) == {"midi:guidance": 2}
+
+
+def test_long_rest_clears_the_persisted_usage(plugins, tmp_path) -> None:
+    """长休后重新读卡：已用次数清零（房间快照被长休落盘刷新）。"""
+    from trpg_server import room_rest, room_rules
+
+    card = _card([_guidance_effect(count=2)])
+    _room(tmp_path, card)
+    _plugin().checks.roll_outcome(
+        card, _check_request(extra={"bonus_terms": [_term("midi:guidance")]}), rng=_rng
+    )
+    # 插件自己落了卡面，但还没落盘：磁盘上仍是干净的。
+    assert _tally(_stored_card(tmp_path)) == {}
+
+    info = room_rules.load_room_info(tmp_path)
+    info["members"][0]["character_card"] = card
+    room_rules.save_room_info(tmp_path, info)
+    assert _tally(_stored_card(tmp_path)) == {"midi:guidance": 1}
+
+    row = room_rest.take_rest(tmp_path, room_rules.load_room_info(tmp_path), kind="long")["members"][0]
+    # 房间层的休息结果是通用字段 + 说明；清零这件事在说明里如实交代。
+    assert "皮普 的长休可选加值次数已恢复（1 项）。" in row["notes"]
+    assert _tally(_stored_card(tmp_path)) == {}
+    assert _remaining(_stored_card(tmp_path)) == {"midi:guidance": 2}

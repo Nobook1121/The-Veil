@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from dnd5e_plugin.checks import clear_optional_bonus_usage
 from dnd5e_plugin.combat import (
     _as_int,
     _equipment_items,
@@ -185,7 +186,12 @@ class Dnd5eRest:
         rng: Any,
         settings: Any,
     ) -> dict[str, Any]:
-        """长休：回满 HP、恢复一半生命骰与全部法术位、力竭降 1 级、结束专注。"""
+        """长休：回满 HP、恢复一半生命骰与全部法术位、力竭降 1 级、结束专注。
+
+        另外把「可选加值的已用次数」清零（神导术/祝福这类按 ``count`` 记次数的
+        加值，midi-qol 的口径是「一次休整能用几次」，休整 = 长休）。短休不清：
+        5e 的短休只回生命骰与部分法术位，不重置长休资源。
+        """
         data = sheet_of(sheet) if isinstance(sheet, Mapping) else {}
         before = max(0, _as_int(holder.get("hp"), 0))
         max_hp = max(1, _as_int(holder.get("max_hp"), 1))
@@ -206,12 +212,17 @@ class Dnd5eRest:
         holder["temp_hp"] = 0
 
         exhaustion = _decrease_exhaustion(holder)
+        # 可选加值次数：长休清零（短休不清）。没有记录的卡不产生任何变化，
+        # 返回值里也不会多出这个键——没配 count 的加值行为逐字不变。
+        cleared_optional = clear_optional_bonus_usage(sheet)
         notes = [f"{holder.get('name')} 长休：HP {before}→{max_hp}，恢复 {regained} 颗生命骰。"]
+        if cleared_optional:
+            notes.append(f"{holder.get('name')} 的长休可选加值次数已恢复（{cleared_optional} 项）。")
         if holder.pop("concentration", None) is not None:
             notes.append(f"{holder.get('name')} 的专注在长休中结束。")
         if exhaustion:
             notes.append(f"{holder.get('name')} 的力竭降至 {exhaustion} 级。")
-        return {
+        outcome = {
             "hp_before": before,
             "hp_after": max_hp,
             "healed": max_hp - before,
@@ -220,6 +231,9 @@ class Dnd5eRest:
             "exhaustion_level": exhaustion,
             "notes": notes,
         }
+        if cleared_optional:
+            outcome["optional_bonus_reset"] = cleared_optional
+        return outcome
 
 
 _REST = Dnd5eRest()
