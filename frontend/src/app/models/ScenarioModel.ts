@@ -199,6 +199,43 @@ class ScenarioModel {
         }
         return data.data;
     }
+    /**
+     * 下载剧本包（zip）：由后端一次性生成，前端只负责触发浏览器下载。
+     * 导出接口返回二进制流而不是 JSON，因此这里直接走 fetch 取 blob。
+     */
+    async downloadScenarioPackage(id: number | string): Promise<{ blob: Blob; filename: string }> {
+        const response = await fetch(`${this.apiBaseUrl}/scenarios/${encodeURIComponent(String(id))}/export`, {
+            method: "GET",
+            credentials: "same-origin",
+            cache: "no-store",
+        });
+        if (!response.ok) {
+            let message = `导出剧本包失败（HTTP ${response.status}）`;
+            try {
+                const data = await response.json() as ApiResponse;
+                message = data.message || data.error || message;
+            } catch {
+                // 非 JSON 响应（例如网关错误页）时沿用状态码提示。
+            }
+            throw new Error(message);
+        }
+        return { blob: await response.blob(), filename: this.parseDownloadFilename(response.headers.get("content-disposition")) };
+    }
+
+    /** 从 Content-Disposition 取文件名：优先 RFC 5987 的 filename*，其次 filename。 */
+    private parseDownloadFilename(disposition: string | null): string {
+        if (!disposition) return "";
+        const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+        if (encoded) {
+            try {
+                return decodeURIComponent(encoded[1] ?? "");
+            } catch {
+                // 非法百分号编码时退回普通 filename。
+            }
+        }
+        const plain = /filename="?([^";]+)"?/i.exec(disposition);
+        return plain?.[1]?.trim() ?? "";
+    }
     async getImportJob(id: string): Promise<ScenarioImportJob> { const { data } = await TrpgApi.requestWithResponse<ApiResponse<ScenarioImportJob>>(`/api/scripts/import/${encodeURIComponent(id)}`); if (!data.success || !data.data) throw new Error(data.message || "任务不存在"); return data.data; }
     async listImportJobs(): Promise<ScenarioImportJob[]> {
         const { response, data } = await TrpgApi.requestWithResponse<ApiResponse<ScenarioImportJob[]>>("/api/scripts/import/jobs");

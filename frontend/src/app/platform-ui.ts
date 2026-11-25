@@ -513,6 +513,7 @@ function renderPlatformModalBody(config: AIPlatformConfig, isNew: boolean): void
     bindTimeoutSlider(config.platform);
     bindResponsesApiDetect(config);
     bindRequestParamInputs();
+    bindRateLimitInputs();
     bindModelPriceInputs(config);
     bindModelEvents(config, isNew);
     bindPlatformModalFooter(config, isNew);
@@ -583,6 +584,7 @@ function buildPlatformConfigHTML(config: AIPlatformConfig, isNew: boolean): stri
                         <small class="text-muted">${platformEscapeHtml(platformT("platform.form.currency_hint", "模型单价按该货币填写，房间用量会按此货币累计花费。"))}</small>
                     </div>
                     ${buildRequestParamsSection(config)}
+                    ${buildRateLimitSection(config)}
                     ${buildModelList(config, isNew)}
                     <div class="form-group mt-3">
                         <label for="modal-timeout-${id}">${platformEscapeHtml(platformT("platform.config.timeout_label", "超时设置 ({value} 秒)", { value: config.config.timeout }))}</label>
@@ -667,6 +669,91 @@ function buildRequestParamsSection(config: AIPlatformConfig): string {
             <small class="text-muted">${platformEscapeHtml(platformT("platform.request.max_tokens_hint", "最大输出 Token 留空时遵循管理员设置的全局上限。"))}</small>
         </div>
     `;
+}
+
+// 「高级选项 → 发送速率限制」：每个提供商一套额度。留空即用后端默认值
+// （60 次/分钟、并发 4），超额的请求在传输层排队等待而不是直接失败。
+const RATE_LIMIT_FIELDS: Array<{
+    key: "rate_limit_per_minute" | "rate_limit_concurrency";
+    labelKey: string;
+    label: string;
+    placeholderKey: string;
+    placeholder: string;
+    min: string;
+    max: string;
+}> = [
+    {
+        key: "rate_limit_per_minute",
+        labelKey: "platform.rate_limit.per_minute",
+        label: "每分钟请求上限",
+        placeholderKey: "platform.rate_limit.per_minute_default",
+        placeholder: "默认 60",
+        min: "1",
+        max: "10000",
+    },
+    {
+        key: "rate_limit_concurrency",
+        labelKey: "platform.rate_limit.concurrency",
+        label: "并发请求上限",
+        placeholderKey: "platform.rate_limit.concurrency_default",
+        placeholder: "默认 4",
+        min: "1",
+        max: "64",
+    },
+];
+
+function buildRateLimitSection(config: AIPlatformConfig): string {
+    const inputs = RATE_LIMIT_FIELDS.map((field) => {
+        const value = config.config[field.key];
+        return `
+            <label class="request-param">
+                <span>${platformEscapeHtml(platformT(field.labelKey, field.label))}</span>
+                <input type="number" class="form-control form-control-sm rate-limit-input"
+                    data-field="${field.key}" min="${field.min}" max="${field.max}" step="1"
+                    value="${typeof value === "number" && Number.isFinite(value) ? String(value) : ""}"
+                    placeholder="${platformEscapeHtml(platformT(field.placeholderKey, field.placeholder))}">
+            </label>`;
+    }).join("");
+    return `
+        <div class="form-group mt-3 rate-limit-section">
+            <h6>${platformEscapeHtml(platformT("platform.rate_limit.title", "发送速率限制"))}</h6>
+            <small class="text-muted">${platformEscapeHtml(platformT("platform.rate_limit.hint", "导入剧本等批量任务会并发发出大量请求。超出下面限额的请求会排队等待而不是直接报错，填写后立即生效。"))}</small>
+            <div class="request-params-grid">
+                ${inputs}
+            </div>
+        </div>
+    `;
+}
+
+// 把限流输入框回写到草稿：合法整数按范围夹取后写入，留空/非法则删除该字段
+// （后端随即使用默认额度）。
+function syncRateLimitToConfig(config: AIPlatformConfig): void {
+    document.querySelectorAll<HTMLInputElement>(".rate-limit-input").forEach((input) => {
+        const key = input.dataset.field;
+        if (key !== "rate_limit_per_minute" && key !== "rate_limit_concurrency") return;
+        const raw = input.value.trim();
+        if (!raw) {
+            delete config.config[key];
+            return;
+        }
+        const parsed = Math.round(Number(raw));
+        if (!Number.isFinite(parsed)) {
+            delete config.config[key];
+            return;
+        }
+        const minimum = Number(input.min || 1);
+        const maximum = Number(input.max || 10000);
+        config.config[key] = Math.min(maximum, Math.max(minimum, parsed));
+    });
+}
+
+function bindRateLimitInputs(): void {
+    document.querySelectorAll<HTMLInputElement>(".rate-limit-input").forEach((input) => {
+        input.addEventListener("change", () => {
+            const draft = platformModalState?.config;
+            if (draft) syncRateLimitToConfig(draft);
+        });
+    });
 }
 
 // 把配置里的参数值渲染成输入框文本：数组（如 stop）用逗号连接，其余按原始值展示。
@@ -769,6 +856,7 @@ function syncPlatformFormToConfig(config: AIPlatformConfig): void {
     const currency = document.getElementById(`modal-currency-${id}`) as HTMLSelectElement | null;
     if (currency) config.config.currency = currency.value;
     syncRequestParamsToConfig(config);
+    syncRateLimitToConfig(config);
     document.querySelectorAll<HTMLInputElement>(".model-price-input").forEach((input) => {
         applyModelPriceInput(config, input);
     });

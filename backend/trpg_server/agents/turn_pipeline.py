@@ -170,7 +170,7 @@ def _freeform_system_prompt_suffix():
     )
 
 
-def _post_ai_request(base_url, headers, timeout=300, debug=False, max_retries=5, on_retry=None):
+def _post_ai_request(base_url, headers, timeout=300, debug=False, max_retries=5, on_retry=None, platform=None):
     """构造发送 chat/completions 请求的可调用对象。
 
     ``debug`` 为真时才会把完整的请求/响应体写进日志——这些内容包含整段提示词与
@@ -179,6 +179,9 @@ def _post_ai_request(base_url, headers, timeout=300, debug=False, max_retries=5,
     ``max_retries`` 控制「连接被网络层中断」时的重试上限，``on_retry`` 会在每次重试
     前被调用（用于在聊天框里提示重试进度）。重试与预算逻辑集中在
     :func:`trpg_server.agents.http_retry.post_with_retry`，与 Responses 路径共用。
+
+    ``platform`` 是本次请求所属的提供商 id，交给传输层按提供商做发送速率限制；
+    聊天是单请求，默认额度下不会被排队。
     """
 
     def response_detail(response):
@@ -207,6 +210,7 @@ def _post_ai_request(base_url, headers, timeout=300, debug=False, max_retries=5,
             max_retries=max_retries,
             on_retry=on_retry,
             label="kp_chat",
+            platform=platform,
         )
 
     def requester(payload):
@@ -273,6 +277,7 @@ def _build_platform_request_state(platform_id, platform_config, runtime_config, 
         debug=runtime_config.debug_mode,
         max_retries=runtime_config.ai_request_max_retries,
         on_retry=on_retry,
+        platform=platform_id,
     )
     agent_requester = _build_agent_requester(
         platform_config,
@@ -282,6 +287,7 @@ def _build_platform_request_state(platform_id, platform_config, runtime_config, 
         runtime_config.ai_request_timeout,
         requester,
         max_retries=runtime_config.ai_request_max_retries,
+        platform=platform_id,
     )
     return {
         "platform": platform_id,
@@ -701,6 +707,7 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
             debug=runtime_config.debug_mode,
             max_retries=runtime_config.ai_request_max_retries,
             on_retry=notify_ai_retry,
+            platform=selected_platform,
         )
         agent_requester = _build_agent_requester(
             platform_config,
@@ -710,6 +717,7 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
             runtime_config.ai_request_timeout,
             requester,
             max_retries=runtime_config.ai_request_max_retries,
+            platform=selected_platform,
         )
         history_file, history = _load_history(
             user_id,

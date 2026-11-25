@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import ast
+import inspect
 import json
 import logging
 import re
@@ -185,23 +187,137 @@ def _not_cancelled(cancelled: Callable[[], bool] | None) -> None:
         raise AICancelled("Import cancelled")
 
 
-def extract_json_object(content: Any) -> dict[str, Any] | None:
-    text = str(content or "").strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
-    candidates = [text]
-    start, end = text.find("{"), text.rfind("}")
-    if 0 <= start < end:
-        candidates.append(text[start : end + 1])
-    for candidate in candidates:
-        for value in (candidate, re.sub(r",\s*([}\]])", r"\1", candidate)):
-            try:
-                parsed = json.loads(value)
-            except (json.JSONDecodeError, TypeError):
-                continue
-            if isinstance(parsed, dict):
-                return parsed
+_JSON_CONTRACT_HEADER = (
+    "只输出一个 JSON 对象，不要任何解释、不要 Markdown 代码块、不要复述任务。\n"
+    "结构（键名必须完全一致）："
+)
+
+
+def _json_contract(structure: Mapping[str, Any] | str) -> str:
+    """拼出提示词末尾的统一「输出契约」段。
+
+    模型对「最后看到的指令」最敏感。此前契约夹在提示词中段、后面紧跟整段剧本
+    JSON，模型容易接着任务说明往下复述（见 graph_detail 阶段的 2 万字散文）。
+    现在所有要 JSON 的提示词都以此段收尾，最后一个字符必定属于契约。
+    """
+    body = structure if isinstance(structure, str) else json.dumps(structure, ensure_ascii=False)
+    return f"\n\n{_JSON_CONTRACT_HEADER}\n{body}"
+
+
+# 已知业务键：扫描候选 JSON 时优先返回带这些键的对象，避免散文里的小对象抢答。
+_KNOWN_JSON_KEYS = ("nodes", "edges", "modules", "cards", "npcs", "items", "exclusions", "topology")
+
+# 候选上限：模型跑飞时输出里可能有成百上千个 `{}`，逐个解析会拖慢整个阶段。
+_MAX_JSON_CANDIDATES = 40
+
+# 三引号围栏标记（允许 ```json 之类的语言标注）；用于剥掉文本中段的围栏。
+_FENCE_RE = re.compile(r"```[a-zA-Z0-9_+-]*[ \t]*\n?")
+
+
+def _fenced_blocks(text: str) -> list[str]:
+    """取出文本中所有 ``` 围栏内的正文；围栏可以出现在开头、中段或结尾。"""
+    blocks: list[str] = []
+    for match in re.finditer(r"```[a-zA-Z0-9_+-]*[ \t]*\n?(.*?)(?:```|$)", text, flags=re.DOTALL):
+        body = match.group(1).strip()
+        if body:
+            blocks.append(body)
+    return blocks
+
+
+def _balanced_spans(text: str, *, lenient: bool = False) -> list[str]:
+    """找出文本里所有括号平衡的 ``{...}`` 片段。
+
+    字符串内的花括号与转义引号都会被跳过，因此正文里出现 ``{`` ``}`` 也不会切错。
+    ``lenient=True`` 额外把单引号当字符串边界，用于救回 Python repr 形态的字典
+    （``{'nodes': [...]}``）；两种模式都跑一遍，谁解析成功用谁。
+    """
+    spans: list[str] = []
+    stack: list[int] = []
+    quote = ""
+    escaped = False
+    for index, char in enumerate(text):
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = ""
+            continue
+        if char == '"' or (lenient and char == "'"):
+            quote = char
+        elif char == "{":
+            stack.append(index)
+        elif char == "}" and stack:
+            start = stack.pop()
+            if not stack:
+                spans.append(text[start : index + 1])
+    return spans
+
+
+def _loads_json_dict(candidate: str) -> dict[str, Any] | None:
+    """把一段候选文本解析成 dict：JSON 优先，失败后按 Python 字面量求值兜底。"""
+    candidate = candidate.strip()
+    if "{" not in candidate:
+        return None
+    for value in (candidate, re.sub(r",\s*([}\]])", r"\1", candidate)):
+        try:
+            parsed = json.loads(value)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            continue
+        if isinstance(parsed, dict):
+            return dict(parsed)
+    # 单引号字典 / Python repr 片段：literal_eval 只做字面量求值，不执行代码。
+    try:
+        parsed = ast.literal_eval(candidate)
+    except Exception:  # noqa: BLE001 - 任意文本都可能抛出各类语法/递归异常
+        return None
+    if isinstance(parsed, dict):
+        return {str(key): value for key, value in parsed.items()}
     return None
+
+
+def extract_json_object(content: Any) -> dict[str, Any] | None:
+    """从模型输出里取出 JSON 对象；散文、围栏、单引号字典都要能救回来。
+
+    顺序：围栏内的正文 → 去掉围栏后的全文 → 所有括号平衡的 ``{...}`` 区间。命中已知
+    业务键（nodes/edges/modules…）的候选优先，避免正文里先出现的小对象抢答。
+    解析永不抛异常，失败返回 ``None``。
+    """
+    text = str(content or "").strip()
+    if not text:
+        return None
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def push(value: str) -> None:
+        value = value.strip()
+        if value and value not in seen:
+            seen.add(value)
+            candidates.append(value)
+
+    for block in _fenced_blocks(text):
+        push(block)
+    unfenced = _FENCE_RE.sub("\n", text).strip()
+    push(unfenced)
+    push(text)
+    for body in (unfenced, text):
+        for span in _balanced_spans(body):
+            push(span)
+        for span in _balanced_spans(body, lenient=True):
+            push(span)
+    candidates.sort(key=lambda value: 0 if any(key in value for key in _KNOWN_JSON_KEYS) else 1)
+
+    fallback: dict[str, Any] | None = None
+    for candidate in candidates[:_MAX_JSON_CANDIDATES]:
+        parsed = _loads_json_dict(candidate)
+        if parsed is None:
+            continue
+        if any(key in parsed for key in _KNOWN_JSON_KEYS):
+            return parsed
+        if fallback is None:
+            fallback = parsed
+    return fallback
 
 
 def _collect_objects(text: str, key: str) -> list[dict[str, Any]]:
@@ -300,6 +416,131 @@ _EMPTY_RETRY_SUFFIX = (
     "避免重复与长句。"
 )
 
+# 第 3 轮起改用「极简模式」：提示词里的数据被裁到只剩 id/title，并在最前面点明
+# 上一次为什么失败。重复同一份长提示词只会让模型继续照着复述任务说明。
+_COMPACT_PREFIX = "上一次输出全是说明文字。这次只输出 JSON，一个字的解释都不要。\n\n"
+
+_COMPACT_EMPTY_PREFIX = (
+    "上一次请求没有返回正文（思考过程可能占满了输出）。"
+    "这次只输出 JSON，不要思考过程、不要解释。\n\n"
+)
+
+# JSON 阶段压低温度：格式稳定比创意重要。
+_JSON_TEMPERATURE = 0.1
+
+
+def _accepts_temperature(request: Requester) -> bool:
+    """请求器是否接受 ``temperature`` 关键字。
+
+    :data:`Requester` 的既有契约是「只吃一个 prompt 字符串」，所以这里只做保守
+    探测：探测得到且确实有该参数才传，探测不到就按原样调用，绝不硬改调用方。
+    """
+    try:
+        parameters = inspect.signature(request).parameters
+    except (TypeError, ValueError):
+        return False
+    return "temperature" in parameters
+
+
+def _attempt_strategy(attempt: int, compact_prompt: str | None) -> str:
+    """每一轮请求的提示词策略：原始 → 追加纠正后缀 → 极简模式。"""
+    if attempt <= 1:
+        return "full"
+    if attempt >= 3 and compact_prompt:
+        return "compact"
+    return "retry"
+
+
+def _request_json(
+    request: Requester,
+    prompt: str,
+    *,
+    report: AnalysisReport,
+    stage: str,
+    attempts: int = DEFAULT_AI_ROUNDS,
+    cancelled: Callable[[], bool] | None = None,
+    compact_prompt: str | None = None,
+) -> dict[str, Any] | None:
+    error: Exception | None = None
+    attempts = max(1, attempts)
+    accepts_temperature = _accepts_temperature(request)
+    empty_failure = False
+    for attempt in range(1, attempts + 1):
+        if report.deadline is not None and time.monotonic() > report.deadline:
+            raise AIBudgetExceeded("AI 分析超过时间预算，已中止本次导入；请更换更快的模型或拆分文档后重试。")
+        _not_cancelled(cancelled)
+        strategy = _attempt_strategy(attempt, compact_prompt)
+        if strategy == "compact":
+            current_prompt = (_COMPACT_EMPTY_PREFIX if empty_failure else _COMPACT_PREFIX) + str(compact_prompt)
+        elif strategy == "retry":
+            current_prompt = prompt + (_EMPTY_RETRY_SUFFIX if empty_failure else _JSON_RETRY_SUFFIX)
+        else:
+            current_prompt = prompt
+        started = time.monotonic()
+        out_chars = 0
+        try:
+            raw = (
+                request(current_prompt, temperature=_JSON_TEMPERATURE)
+                if accepts_temperature
+                else request(current_prompt)
+            )
+            out_chars = len(str(raw or ""))
+            report.count_call()
+            result = extract_json_object(raw)
+            if result is None and stage in {"graph", "graph_detail"}:
+                saved = salvage_partial_json(raw)
+                if saved is not None and saved.get("nodes"):
+                    if attempt < attempts:
+                        report.note(stage, "AI 输出被截断，正在重试以获取完整结果。", level="warn")
+                        continue
+                    result = saved
+                    report.note(stage, "AI 输出被截断，已保留其中完整的节点/边。", level="warn")
+            if result is not None:
+                return result
+            error = ValueError("AI 返回内容不是合法 JSON")
+            logger.warning(
+                "scenario_ai_import.%s invalid_json len=%s strategy=%s head=%r tail=%r",
+                stage,
+                len(str(raw or "")),
+                strategy,
+                str(raw or "")[:120],
+                str(raw or "")[-120:],
+            )
+            report.note(stage, "AI 返回内容不是合法 JSON，已跳过该批结果。", level="warn")
+        except EmptyAIResponse as exc:
+            error = exc
+            empty_failure = True
+        except Exception as exc:  # noqa: BLE001 - 单阶段失败不阻断整条链路
+            error = exc
+        finally:
+            logger.info(
+                "scenario_ai_import.request stage=%s attempt=%s/%s strategy=%s prompt_chars=%s "
+                "out_chars=%s elapsed_ms=%s",
+                stage,
+                attempt,
+                attempts,
+                strategy,
+                len(current_prompt),
+                out_chars,
+                int((time.monotonic() - started) * 1000),
+            )
+        remaining = None if report.deadline is None else report.deadline - time.monotonic()
+        # 预算只剩不到 90 秒时不再重试：一次长请求就可能把最后一批评分的额度吃光，
+        # 重试反而让整条链路以「超预算」失败，不如把这一窗/这批记为失败继续往下走。
+        if attempt < attempts and (remaining is None or remaining > 90):
+            next_strategy = _attempt_strategy(attempt + 1, compact_prompt)
+            report.note(
+                stage,
+                f"第 {attempt} 次 AI 请求失败，改用 {next_strategy} 提示词重试：{error}",
+                level="warn",
+            )
+            label = "AI 未返回正文，正在第" if isinstance(error, EmptyAIResponse) else "AI 响应异常，正在第"
+            report.progress(stage, -1, -1, f"{label} {attempt + 1}/{attempts} 轮重试")
+        elif attempt < attempts:
+            report.note(stage, "剩余预算不足，跳过本次重试。", level="warn")
+    report.note(stage, f"AI 请求失败：{error}", level="warn")
+    return None
+
 
 def response_content(payload: Any) -> tuple[str, str, dict[str, Any]]:
     """从平台响应中取正文；正文为空时回退到 reasoning_content 里的 JSON。
@@ -319,79 +560,6 @@ def response_content(payload: Any) -> tuple[str, str, dict[str, Any]]:
         content = reasoning
     usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
     return content, str(choice.get("finish_reason") or ""), dict(usage or {})
-
-
-def _request_json(
-    request: Requester,
-    prompt: str,
-    *,
-    report: AnalysisReport,
-    stage: str,
-    attempts: int = DEFAULT_AI_ROUNDS,
-    cancelled: Callable[[], bool] | None = None,
-) -> dict[str, Any] | None:
-    error: Exception | None = None
-    current_prompt = prompt
-    attempts = max(1, attempts)
-    for attempt in range(1, attempts + 1):
-        if report.deadline is not None and time.monotonic() > report.deadline:
-            raise AIBudgetExceeded("AI 分析超过时间预算，已中止本次导入；请更换更快的模型或拆分文档后重试。")
-        _not_cancelled(cancelled)
-        started = time.monotonic()
-        out_chars = 0
-        retry_suffix = _JSON_RETRY_SUFFIX
-        try:
-            raw = request(current_prompt)
-            out_chars = len(str(raw or ""))
-            report.count_call()
-            result = extract_json_object(raw)
-            if result is None and stage in {"graph", "graph_detail"}:
-                saved = salvage_partial_json(raw)
-                if saved is not None and saved.get("nodes"):
-                    if attempt < attempts:
-                        report.note(stage, "AI 输出被截断，正在重试以获取完整结果。", level="warn")
-                        current_prompt = prompt + _JSON_RETRY_SUFFIX
-                        continue
-                    result = saved
-                    report.note(stage, "AI 输出被截断，已保留其中完整的节点/边。", level="warn")
-            if result is not None:
-                return result
-            error = ValueError("AI 返回内容不是合法 JSON")
-            logger.warning(
-                "scenario_ai_import.%s invalid_json len=%s head=%r tail=%r",
-                stage,
-                len(str(raw or "")),
-                str(raw or "")[:120],
-                str(raw or "")[-120:],
-            )
-            report.note(stage, "AI 返回内容不是合法 JSON，已跳过该批结果。", level="warn")
-        except EmptyAIResponse as exc:
-            error = exc
-            retry_suffix = _EMPTY_RETRY_SUFFIX
-        except Exception as exc:  # noqa: BLE001 - 单阶段失败不阻断整条链路
-            error = exc
-        finally:
-            logger.info(
-                "scenario_ai_import.request stage=%s attempt=%s/%s prompt_chars=%s out_chars=%s elapsed_ms=%s",
-                stage,
-                attempt,
-                attempts,
-                len(prompt),
-                out_chars,
-                int((time.monotonic() - started) * 1000),
-            )
-        remaining = None if report.deadline is None else report.deadline - time.monotonic()
-        # 预算只剩不到 90 秒时不再重试：一次长请求就可能把最后一批评分的额度吃光，
-        # 重试反而让整条链路以「超预算」失败，不如把这一窗/这批记为失败继续往下走。
-        if attempt < attempts and (remaining is None or remaining > 90):
-            report.note(stage, f"第 {attempt} 次 AI 请求失败，正在重试：{error}", level="warn")
-            label = "AI 未返回正文，正在第" if isinstance(error, EmptyAIResponse) else "AI 响应异常，正在第"
-            report.progress(stage, -1, -1, f"{label} {attempt + 1}/{attempts} 轮重试")
-            current_prompt = prompt + retry_suffix
-        elif attempt < attempts:
-            report.note(stage, "剩余预算不足，跳过本次重试。", level="warn")
-    report.note(stage, f"AI 请求失败：{error}", level="warn")
-    return None
 
 
 # --------------------------------------------------------------------------
@@ -493,18 +661,29 @@ def _scan_bounds(lines: list[str]) -> list[tuple[int, int]]:
     return bounds
 
 
+_SCAN_TASK = (
+    "任务：通读下面这份剧本片段，找出与「实际游玩内容」无关的文字。\n"
+    "需要剔除的典型内容：作者吐槽/后记、游玩心得与战报、版本更新说明、招募与广告、"
+    "目录/页码/页眉页脚、重复粘贴的段落、排版残留、与剧情无关的致谢。\n"
+    "不要剔除：KP 需要阅读的真相、时间线、NPC 数据、场景描写、规则说明——它们属于剧本内容。\n"
+    "没有需要剔除的内容时输出 {\"exclusions\": []}。"
+)
+
+_SCAN_CONTRACT = {
+    "exclusions": [
+        {
+            "prefix": "该段前 8-20 个字",
+            "line_start": 12,
+            "line_end": 14,
+            "category": "author_note|play_experience|meta|toc|ad|duplicate|format|other",
+            "reason": "一句话理由",
+        }
+    ]
+}
+
+
 def _scan_prompt(lines: list[str], start: int, end: int) -> str:
-    return (
-        "任务：通读下面这份剧本片段，找出与「实际游玩内容」无关的文字。\n"
-        "需要剔除的典型内容：作者吐槽/后记、游玩心得与战报、版本更新说明、招募与广告、"
-        "目录/页码/页眉页脚、重复粘贴的段落、排版残留、与剧情无关的致谢。\n"
-        "不要剔除：KP 需要阅读的真相、时间线、NPC 数据、场景描写、规则说明——它们属于剧本内容。\n"
-        "只输出 JSON：\n"
-        '{"exclusions":[{"prefix":"该段前 8-20 个字","line_start":12,"line_end":14,'
-        '"category":"author_note|play_experience|meta|toc|ad|duplicate|format|other","reason":"一句话理由"}]}\n'
-        "没有需要剔除的内容时输出 {\"exclusions\":[]}。\n\n"
-        f"原文（行号|内容）：\n{_numbered(lines, start, end)}"
-    )
+    return f"{_SCAN_TASK}\n\n原文（行号|内容）：\n{_numbered(lines, start, end)}" + _json_contract(_SCAN_CONTRACT)
 
 
 def scan_noise(
@@ -675,6 +854,53 @@ def _split_by_headings(markdown: str) -> list[dict[str, Any]]:
     return modules
 
 
+_SEGMENT_TASK = (
+    "任务：把下面这份剧本按语义划分成可独立检索的模块。优先使用文档自带的标题/章节；"
+    "标题不清晰时，按地点、场景切换、时间线或叙事单元划分。\n"
+    "规则：\n"
+    "1. 行号使用下面给出的绝对行号；start_line 到 end_line 必须覆盖该模块正文，模块之间不要重叠。\n"
+    "2. module_type：场景/地点用 scene，包含结局的模块用 ending，纯设定/背景/组织介绍用 background；"
+    "原文提供独立角色/敌人卡（名字+属性/HP/技能/武器）时用 npc 或 monster。\n"
+    "2b. npc/monster 模块额外输出角色卡字段：attributes（STR/DEX/CON/SIZ/POW/EDU/INT 整数）、"
+    "battle（dex/str/siz/con/hp/max_hp/armor 整数）、skills（[{\"name\":\"斗殴\",\"base\":45}]）、"
+    "weapons（[{\"name\":\"手杖\",\"damage\":\"1D6\",\"skill\":\"斗殴\"}]）；"
+    "原文缺失的字段省略，不要编造；其它类型模块这几项留空。\n"
+    "3. 每个模块都要有 title、summary（30-120 字，客观描述），不要复制整段正文。\n"
+    "4. visibility：玩家可直接感知用 public；仅 KP 可见（真相/秘密/幕后）用 kp_only；需要条件揭示用 hidden。"
+)
+
+_SEGMENT_COMPACT_TASK = (
+    "任务：把下面这份剧本按语义划分成可独立检索的模块（极简模式，正文已省略，只给标题与行号）。\n"
+    "规则：每个模块只给 title、module_type、start_line、end_line、summary（30 字以内）、visibility；"
+    "行号使用下面给出的绝对行号，模块之间不要重叠。"
+)
+
+_MODULE_CONTRACT = {
+    "modules": [
+        {
+            "title": "旧宅大厅",
+            "module_type": "scene",
+            "start_line": 3,
+            "end_line": 28,
+            "summary": "...",
+            "visibility": "public",
+        },
+        {
+            "title": "管家",
+            "module_type": "npc",
+            "start_line": 29,
+            "end_line": 31,
+            "summary": "...",
+            "visibility": "kp_only",
+            "attributes": {"STR": 60, "DEX": 55},
+            "battle": {"dex": 55, "str": 60, "siz": 65, "con": 50, "hp": 12, "max_hp": 12, "armor": 0},
+            "skills": [{"name": "斗殴", "base": 45}],
+            "weapons": [{"name": "手杖", "damage": "1D6", "skill": "斗殴"}],
+        },
+    ]
+}
+
+
 def segment_modules(markdown: str, request: Requester, report: AnalysisReport) -> list[dict[str, Any]]:
     lines = _lines(markdown)
     if not lines:
@@ -683,6 +909,7 @@ def segment_modules(markdown: str, request: Requester, report: AnalysisReport) -
     outline_text = "\n".join(
         f"{item['line']}|{item['heading']} | 下一行摘要：{item['next']}" for item in outline[:400]
     )
+    compact_outline = "\n".join(f"{item['line']}|{item['heading']}" for item in outline[:400])[:4000]
     total_chars = sum(len(line) for line in lines)
     if total_chars <= 30000:
         body_text = "全文（行号|内容）：\n" + _numbered(lines, 1, len(lines))
@@ -690,29 +917,19 @@ def segment_modules(markdown: str, request: Requester, report: AnalysisReport) -
         body_text = "文档较长，只给标题线索与摘要；请用标题行的绝对行号确定 start_line。\n" + outline_text
         report.note("segment", "文档超过单次分析上限，模块划分基于标题线索与摘要。", level="warn")
     prompt = (
-        "任务：把下面这份剧本按语义划分成可独立检索的模块。优先使用文档自带的标题/章节；"
-        "标题不清晰时，按地点、场景切换、时间线或叙事单元划分。\n"
-        "规则：\n"
-        "1. 行号使用下面给出的绝对行号；start_line 到 end_line 必须覆盖该模块正文，模块之间不要重叠。\n"
-        "2. module_type：场景/地点用 scene，包含结局的模块用 ending，纯设定/背景/组织介绍用 background；"
-        "原文提供独立角色/敌人卡（名字+属性/HP/技能/武器）时用 npc 或 monster。\n"
-        "2b. npc/monster 模块额外输出角色卡字段：attributes（STR/DEX/CON/SIZ/POW/EDU/INT 整数）、"
-        "battle（dex/str/siz/con/hp/max_hp/armor 整数）、skills（[{\"name\":\"斗殴\",\"base\":45}]）、"
-        "weapons（[{\"name\":\"手杖\",\"damage\":\"1D6\",\"skill\":\"斗殴\"}]）；"
-        "原文缺失的字段省略，不要编造；其它类型模块这几项留空。\n"
-        "3. 每个模块都要有 title、summary（30-120 字，客观描述），不要复制整段正文。\n"
-        "4. visibility：玩家可直接感知用 public；仅 KP 可见（真相/秘密/幕后）用 kp_only；需要条件揭示用 hidden。\n"
-        "只输出 JSON：\n"
-        '{"modules":[{"title":"旧宅大厅","module_type":"scene","start_line":3,"end_line":28,'
-        '"summary":"...","visibility":"public"},'
-        '{"title":"管家","module_type":"npc","start_line":29,"end_line":31,"summary":"...","visibility":"kp_only",'
-        '"attributes":{"STR":60,"DEX":55},"battle":{"dex":55,"str":60,"siz":65,"con":50,"hp":12,"max_hp":12,"armor":0},'
-        '"skills":[{"name":"斗殴","base":45}],"weapons":[{"name":"手杖","damage":"1D6","skill":"斗殴"}]}]}\n\n'
+        f"{_SEGMENT_TASK}\n\n"
         f"文档共 {len(lines)} 行。标题线索（行号|标题 | 摘要）：\n{outline_text or '（无明显标题）'}\n\n"
         f"{body_text}"
+        + _json_contract(_MODULE_CONTRACT)
+    )
+    # 极简版：正文整段砍掉，只留标题与行号，回答依然能落到正确的行区间。
+    compact_prompt = (
+        f"{_SEGMENT_COMPACT_TASK}\n\n"
+        f"文档共 {len(lines)} 行。标题线索（行号|标题）：\n{compact_outline or '（无明显标题）'}"
+        + _json_contract(_MODULE_CONTRACT)
     )
     report.progress("segment", 0, 1, "正在按语义与文档标题划分模块")
-    data = _request_json(request, prompt, report=report, stage="segment")
+    data = _request_json(request, prompt, report=report, stage="segment", compact_prompt=compact_prompt)
     modules = _normalize_modules(data, lines, report)
     if not modules:
         fallback = _split_by_headings(markdown)
@@ -784,7 +1001,7 @@ def _normalize_card_fields(item: Mapping[str, Any]) -> dict[str, Any]:
             weapons.append(
                 {
                     "name": name,
-                    "damage": _text(entry.get("damage"), "1D3")[:40] or "1D3",
+                    "damage": _text(entry.get("damage") or "1D3")[:40] or "1D3",
                     "skill": _text(entry.get("skill"))[:40],
                 }
             )
@@ -871,11 +1088,24 @@ def enrich_worldbook(modules: list[dict[str, Any]], request: Requester, report: 
             "1. keywords 放 2-8 个最能指向该模块的专名：地点名、NPC 名、物品名、事件名、独特称呼；不要放「调查」「房间」这类通用词。\n"
             "2. secondary_keywords 只在需要「同时命中」才激活时给出，否则给空数组。\n"
             "3. is_constant 仅世界观/背景/常驻设定为 true；场景卡为 false。\n"
-            "4. tier：核心真相/主线用 core，一般场景用 background，废弃草稿用 archived。\n"
-            "5. 只输出 JSON：\n"
-            '{"modules":[{"id":"...","keywords":["旧宅","管家"],"secondary_keywords":[],'
-            '"secondary_logic":"and_any","is_constant":false,"tier":"background","group":"","probability":100}]}\n\n'
+            "4. tier：核心真相/主线用 core，一般场景用 background，废弃草稿用 archived。\n\n"
             "模块资料：\n" + json.dumps(payload, ensure_ascii=False)
+            + _json_contract(
+                {
+                    "modules": [
+                        {
+                            "id": "...",
+                            "keywords": ["旧宅", "管家"],
+                            "secondary_keywords": [],
+                            "secondary_logic": "and_any",
+                            "is_constant": False,
+                            "tier": "background",
+                            "group": "",
+                            "probability": 100,
+                        }
+                    ]
+                }
+            )
         )
         data = _request_json(request, prompt, report=report, stage="worldbook")
         if not data:
@@ -1033,15 +1263,37 @@ def build_graph(
         f"{_GRAPH_RULES}\n"
         "本阶段只输出 location/area/ending 节点与地点之间的边；"
         "NPC、物品、线索由后续「资产补全」阶段处理，本阶段不要输出它们，以免 JSON 过长被截断。\n"
-        "开场 start 指向第一个玩家可进入的地点 id。topology 用 linear/hub/sandbox/hybrid。\n"
-        "只输出 JSON：\n"
-        '{"topology":"hybrid","start":"...","nodes":[{"id":"...","kind":"location","title":"...",'
-        '"summary":"...","parent":null,"keywords":["..."]}],"edges":[{"from":"...","to":"...",'
-        '"type":"adjacent","hard":false,"label":"","evidence":{"quote":"..."}}]}\n\n'
+        "开场 start 指向第一个玩家可进入的地点 id。topology 用 linear/hub/sandbox/hybrid。\n\n"
         "场景模块（地点节点必须与之一一对应，直接复用 id）：\n"
         + json.dumps(outline, ensure_ascii=False)
         + "\n\n剧本正文：\n"
         + body
+        + _json_contract(
+            {
+                "topology": "hybrid",
+                "start": "...",
+                "nodes": [
+                    {
+                        "id": "...",
+                        "kind": "location",
+                        "title": "...",
+                        "summary": "...",
+                        "parent": None,
+                        "keywords": ["..."],
+                    }
+                ],
+                "edges": [
+                    {
+                        "from": "...",
+                        "to": "...",
+                        "type": "adjacent",
+                        "hard": False,
+                        "label": "",
+                        "evidence": {"quote": "..."},
+                    }
+                ],
+            }
+        )
     )
     report.progress("graph", 0, 2, "正在生成地点骨架图谱")
     data = _request_json(request, prompt, report=report, stage="graph", attempts=DEFAULT_AI_ROUNDS)
@@ -1061,6 +1313,7 @@ def build_graph(
     detail_batches = _detail_batches(modules)
     batches = detail_batches[:MAX_GRAPH_DETAIL_CALLS]
     report.progress("graph", 1, 2, "地点骨架已生成，正在补全 NPC、物品与线索")
+    failed_batches = 0
     for batch_index, batch in enumerate(batches, 1):
         known = [
             {"id": _text(node.get("id")), "kind": node.get("kind"), "title": node.get("title")}
@@ -1073,9 +1326,19 @@ def build_graph(
             f"正在补全 NPC/物品/线索（第 {batch_index}/{len(batches)} 批）",
         )
         detail = _graph_detail(title, batch, request, report, known_nodes=known)
+        if detail.get("failed"):
+            failed_batches += 1
         _absorb_graph(graph, detail)
     if len(detail_batches) > MAX_GRAPH_DETAIL_CALLS:
         report.note("graph", "分模块补全达到调用上限，剩余模块未补资产节点。", level="warn")
+    if failed_batches:
+        # 一批失败只意味着这批模块少了 NPC/物品/线索，不该让整条导入报废。
+        report.note(
+            "graph_detail",
+            f"{failed_batches}/{len(batches)} 批模块的资产节点未能补全，可稍后重试或手工补。",
+            level="warn",
+        )
+        report.stages["graph_detail"] = f"{failed_batches}/{len(batches)} 批补全失败"
 
     graph["nodes"] = _dedupe_graph_nodes(graph["nodes"])
     graph["edges"] = _dedupe_graph_edges(graph["edges"])
@@ -1087,12 +1350,22 @@ def build_graph(
         f"clue {sum(1 for node in assets if node.get('kind') == 'clue')}"
     )
     if any(str(module.get("module_type")) in {"scene", "ending"} for module in modules) and not assets:
-        report.note(
-            "graph",
-            "AI 没有提取到任何 NPC/物品/线索；为避免发布只含地点的图谱，本次导入视为失败。",
-            level="error",
-        )
-        raise GraphGenerationError("AI 图谱没有提取到任何 NPC/物品/线索，已中止导入；请重试或检查 AI 平台。")
+        if failed_batches:
+            # 资产补全整体失败（平台/模型连 JSON 都给不出来）：保留地点骨架继续，
+            # 并留下可读提示，用户可稍后重试补全或手工补充。
+            report.note(
+                "graph",
+                f"{failed_batches} 批模块的资产节点未能补全，本次先保留地点骨架继续导入；"
+                "可稍后重试补全或手工补充 NPC/物品/线索。",
+                level="warn",
+            )
+        else:
+            report.note(
+                "graph",
+                "AI 没有提取到任何 NPC/物品/线索；为避免发布只含地点的图谱，本次导入视为失败。",
+                level="error",
+            )
+            raise GraphGenerationError("AI 图谱没有提取到任何 NPC/物品/线索，已中止导入；请重试或检查 AI 平台。")
     report.progress("graph", 2, 2, f"图谱已生成：{len(graph['nodes'])} 个节点、{len(graph['edges'])} 条关系")
     logger.info(
         "scenario_ai_import.graph nodes=%s edges=%s assets=%s",
@@ -1103,6 +1376,12 @@ def build_graph(
     return graph
 
 
+_GRAPH_DETAIL_CONTRACT = {
+    "nodes": [{"id": "...", "kind": "npc|item|clue|concept", "title": "...", "summary": "...", "location": "地点 id"}],
+    "edges": [{"from": "...", "to": "...", "type": "inhabits|contains|knows|uses|requires", "label": ""}],
+}
+
+
 def _graph_detail(
     title: str,
     modules: list[dict[str, Any]],
@@ -1111,6 +1390,11 @@ def _graph_detail(
     *,
     known_nodes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    """补全一批模块的资产节点与关系边。
+
+    返回的 ``failed`` 表示这一批有没有拿到可用结果：整批失败只是少一批资产，
+    调用方据此给出可读提示，而不是让整条导入失败。
+    """
     module_ids = [str(item.get("scene_id") or item.get("id")) for item in modules]
     payload = [
         {
@@ -1130,13 +1414,44 @@ def _graph_detail(
         "每个资产至少写一条归属边（地点 contains 物品 / npc inhabits 地点 / npc knows 线索）。"
         "同一实体只建一次；已有节点直接复用其 id：\n"
         + json.dumps(known_nodes or [], ensure_ascii=False)
-        + "\n只输出 JSON：{\"nodes\":[...],\"edges\":[...]}\n\n"
+        + "\n\n本批模块正文：\n"
         + json.dumps(payload, ensure_ascii=False)
+        + _json_contract(_GRAPH_DETAIL_CONTRACT)
     )
-    data = _request_json(request, prompt, report=report, stage="graph_detail", attempts=DEFAULT_AI_ROUNDS) or {}
+    # 极简版：正文与摘要全部砍掉，只留 id/标题；最后两轮失败时靠它把格式掰回来。
+    compact_payload = [
+        {"id": str(module.get("scene_id") or module.get("id")), "title": module.get("title")}
+        for module in modules
+    ]
+    compact_prompt = (
+        f"任务：为剧本《{title or '未命名'}》的下列模块补全资产节点与关系边（极简模式，正文已省略）。\n"
+        "本批只补 npc/item/clue/concept；不要新增地点节点，地点只能是："
+        + json.dumps(module_ids, ensure_ascii=False)
+        + "\n已有节点（同一实体直接复用 id）："
+        + json.dumps(known_nodes or [], ensure_ascii=False)
+        + "\n\n模块清单（只有 id 与标题）：\n"
+        + json.dumps(compact_payload, ensure_ascii=False)
+        + _json_contract(_GRAPH_DETAIL_CONTRACT)
+    )
+    data = _request_json(
+        request,
+        prompt,
+        report=report,
+        stage="graph_detail",
+        attempts=DEFAULT_AI_ROUNDS,
+        compact_prompt=compact_prompt,
+    )
+    if data is None:
+        report.note(
+            "graph_detail",
+            "本批模块的资产节点未能补全（AI 没有返回合法 JSON），继续导入其余批次；可稍后重试或手工补。",
+            level="warn",
+        )
+        return {"nodes": [], "edges": [], "failed": True}
     return {
         "nodes": [item for item in data.get("nodes") or [] if isinstance(item, Mapping)],
         "edges": [item for item in data.get("edges") or [] if isinstance(item, Mapping)],
+        "failed": False,
     }
 
 
@@ -1213,14 +1528,31 @@ def _block_prompt(title: str, lines: list[str], start: int, end: int, index: int
         "不要用「调查」「房间」这类通用词；is_constant 仅世界观/背景为 true；tier 核心真相 use core，其余 background。\n"
         "C. 提取本片段出现的 NPC、物品、线索、概念节点及关系。地点节点不用输出——模块本身就是地点；"
         "边引用地点时直接写模块标题，引用其它节点时可写节点 id 或节点标题。\n"
-        "   每个资产尽量给出 location（所在模块标题），并至少写一条归属关系。\n"
-        "只输出 JSON：\n"
-        '{"modules":[{"title":"旧宅大厅","module_type":"scene","start_line":3,"end_line":28,"summary":"...",'
-        '"visibility":"public","keywords":["旧宅","管家"],"secondary_keywords":[],"is_constant":false,"tier":"background"}],'
-        '"nodes":[{"id":"npc_1","kind":"npc","title":"管家","summary":"...","location":"旧宅大厅"}],'
-        '"edges":[{"from":"npc_1","to":"旧宅大厅","type":"inhabits","label":"","evidence":{"quote":"..."}}]}\n\n'
+        "   每个资产尽量给出 location（所在模块标题），并至少写一条归属关系。\n\n"
         f"片段范围：第 {start}-{end} 行（下面行号是全文绝对行号）。\n"
         f"{_numbered(lines, start, end)}"
+        + _json_contract(
+            {
+                "modules": [
+                    {
+                        "title": "旧宅大厅",
+                        "module_type": "scene",
+                        "start_line": 3,
+                        "end_line": 28,
+                        "summary": "...",
+                        "visibility": "public",
+                        "keywords": ["旧宅", "管家"],
+                        "secondary_keywords": [],
+                        "is_constant": False,
+                        "tier": "background",
+                    }
+                ],
+                "nodes": [{"id": "npc_1", "kind": "npc", "title": "管家", "summary": "...", "location": "旧宅大厅"}],
+                "edges": [
+                    {"from": "npc_1", "to": "旧宅大厅", "type": "inhabits", "label": "", "evidence": {"quote": "..."}}
+                ],
+            }
+        )
     )
 
 
@@ -1658,7 +1990,12 @@ def build_ai_requester() -> Requester:
         ",".join(f"{candidate['platform']}/{candidate['model']}" for candidate in candidates),
     )
 
-    def request(prompt: str) -> str:
+    def request(prompt: str, *, temperature: float | None = None) -> str:
+        """发送一次剧本分析请求。
+
+        可选的 ``temperature`` 让 JSON 阶段压低采样温度；不传时沿用导入默认值，
+        保持 :data:`Requester` 的单参调用形态不变。
+        """
         errors: list[str] = []
         for candidate in candidates:
             platform = candidate["platform"]
@@ -1671,7 +2008,11 @@ def build_ai_requester() -> Requester:
                 ],
                 runtime_config=runtime_config,
                 config_dir=config_dir,
-                params={"temperature": 0.2, "top_p": 0.85, "max_tokens": 8192},
+                params={
+                    "temperature": 0.2 if temperature is None else temperature,
+                    "top_p": 0.85,
+                    "max_tokens": 8192,
+                },
             )
             try:
                 response = post_with_retry(
@@ -1682,6 +2023,8 @@ def build_ai_requester() -> Requester:
                     max_retries=2,
                     post=requests.post,
                     label="scenario_ai_import",
+                    # 导入会并发发出多段请求，按该 provider 的额度排队削峰。
+                    platform=platform,
                 )
                 if response.status_code != 200:
                     mark_platform_failure(platform, CAPABILITY_SCENARIO, status_code=response.status_code)

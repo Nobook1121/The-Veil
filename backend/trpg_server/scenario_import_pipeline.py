@@ -442,7 +442,18 @@ class ScenarioImportPipeline:
             for module in scenario.get("modules") or []
         )
         if not assets and has_scene:
-            raise BundleError("AI 图谱没有提取到任何 NPC/物品/线索，拒绝发布只含地点的骨架图；请重试或检查 AI 平台。")
+            # 资产补全失败只是「图谱少一层」，不该让整条导入报废：保留地点骨架继续，
+            # 并把可读提示带给用户（转换说明 + 分析备注里都能看到）。
+            warning = "本次导入没有提取到 NPC/物品/线索（资产补全失败），已先保留地点骨架；可稍后重试补全或手工补充。"
+            conversion = scenario.get("conversion") or {}
+            warnings = conversion.get("warnings")
+            if not isinstance(warnings, list):
+                warnings = []
+                conversion["warnings"] = warnings
+            if warning not in warnings:
+                warnings.append(warning)
+            scenario["conversion"] = conversion
+            logger.warning("scenario_import.assets_missing job=%s modules=%s", job_id, len(scenario.get("modules") or []))
         logger.info(
             "scenario_import.ai_done job=%s nodes=%s edges=%s assets=%s stages=%s",
             job_id,

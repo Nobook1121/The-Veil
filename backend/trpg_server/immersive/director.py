@@ -372,6 +372,7 @@ def request_score(
                 max_retries=1,
                 post=post,
                 label="immersive_music_director",
+                platform=str(target.get("platform") or "") or None,
             )
             elapsed_ms = round((time.monotonic() - started) * 1000, 1)
             if response.status_code >= 400:

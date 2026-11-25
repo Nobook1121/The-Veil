@@ -237,6 +237,7 @@ def request_decision(
                 max_retries=1,
                 post=post,
                 label="immersive_illustration_kp",
+                platform=str(target.get("platform") or "") or None,
             )
             elapsed_ms = round((time.monotonic() - started) * 1000, 1)
             if response.status_code >= 400:

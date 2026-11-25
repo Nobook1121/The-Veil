@@ -139,11 +139,14 @@ class ResponsesRequester:
         fallback: Callable[[dict[str, Any]], dict[str, Any]],
         post: Callable[..., Any] | None = None,
         max_retries: int = 0,
+        platform: str | None = None,
     ) -> None:
         self.endpoint = endpoint
         self.headers = headers
         self.model = model
         self.timeout = timeout
+        # 该路径同样要过发送速率限制闸门，否则只限住了 chat/completions 一条路。
+        self.platform = platform
         self._fallback = fallback
         self._post = post
         self._max_retries = max(0, max_retries)
@@ -197,6 +200,7 @@ class ResponsesRequester:
             max_retries=self._max_retries,
             post=self._post,
             label="responses_api",
+            platform=self.platform,
         )
         if not response.ok:
             raise RuntimeError(f"Responses API returned HTTP {response.status_code}")

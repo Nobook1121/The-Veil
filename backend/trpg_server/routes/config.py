@@ -6,10 +6,16 @@ import time
 import requests
 from flask import Blueprint, current_app, request, session
 
+from trpg_server.agents import rate_limit
 from trpg_server.agents.config import load_ai_runtime_config
 from trpg_server.agents.http_retry import post_with_retry
 from trpg_server.ai_capabilities import chat_completions_endpoint, probe_responses_api
 from trpg_server.ai_platform_config import (
+    DEFAULT_RATE_LIMIT_CONCURRENCY,
+    DEFAULT_RATE_LIMIT_PER_MINUTE,
+    MAX_RATE_LIMIT_CONCURRENCY,
+    MAX_RATE_LIMIT_PER_MINUTE,
+    apply_rate_limit_fields,
     load_platform_config,
     load_public_platform_config,
     ordered_platform_paths,
@@ -247,6 +253,29 @@ def list_ai_platform_configs():
         return server_error("Load failed")
 
 
+@bp.route("/api/config/aiplatform/rate-limit", methods=["GET"])
+@require_permission_node("settings.ai_models")
+def get_ai_rate_limit_snapshot():
+    """各提供商的发送队列/在途情况，用于排查「请求为什么在排队」。"""
+    try:
+        return success_response(
+            data={
+                "defaults": {
+                    "rate_limit_per_minute": DEFAULT_RATE_LIMIT_PER_MINUTE,
+                    "rate_limit_concurrency": DEFAULT_RATE_LIMIT_CONCURRENCY,
+                    "rate_limit_per_minute_min": 1,
+                    "rate_limit_per_minute_max": MAX_RATE_LIMIT_PER_MINUTE,
+                    "rate_limit_concurrency_min": 1,
+                    "rate_limit_concurrency_max": MAX_RATE_LIMIT_CONCURRENCY,
+                },
+                "providers": rate_limit.snapshot(),
+            }
+        )
+    except Exception:
+        logger.exception("Failed to read AI rate limit snapshot")
+        return server_error("Load failed")
+
+
 @bp.route("/api/config/aiplatform/<platform>", methods=["POST"])
 @require_permission_node("settings.ai_models")
 def save_ai_platform_config(platform):
@@ -260,6 +289,9 @@ def save_ai_platform_config(platform):
         if "capabilities" in config_data:
             # 只保留已知用途并去重；未传该字段时保持「缺失」语义（后端按默认值解析）。
             config_data["capabilities"] = normalize_capabilities(config_data.get("capabilities"))
+        # 发送速率限制：范围夹取（每分钟 1..10000 / 并发 1..64），非数字值直接丢弃，
+        # 运行时即回退默认额度。保存后立刻生效（限流器每次进入闸门都重读配置）。
+        apply_rate_limit_fields(config_data)
         save_platform_config(config_path, secret_path, config_data)
 
         log_user_action(
@@ -394,6 +426,7 @@ def test_ai_platform_api(platform):
             max_retries=runtime_config.ai_request_max_retries,
             post=requests.post,
             label="platform_api_test",
+            platform=platform,
         )
         response_data = response.json()
         if response.status_code != 200:

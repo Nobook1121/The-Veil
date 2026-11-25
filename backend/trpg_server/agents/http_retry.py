@@ -8,6 +8,9 @@ TCP 重传往往在配置的等待时间远未用满时就先放弃，于是抛�
 chat/completions 与 Responses API 两条传输路径共用本模块，避免两处行为不一致：
 Responses 路径若只做单次请求，一次瞬时抖动就会永久降级回 chat/completions，
 白白丢掉 ``previous_response_id`` 带来的增量收益。
+
+入口处先过发送速率限制闸门（:mod:`trpg_server.agents.rate_limit`）：剧本导入会
+并发发出大量请求，超额的请求在这里排队等待，429 的重试/退避逻辑依旧保留。
 """
 from __future__ import annotations
 
@@ -17,6 +20,8 @@ import time
 from typing import Any, Callable
 
 import requests
+
+from trpg_server.agents.rate_limit import send_gate
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +56,7 @@ def post_with_retry(
     post: Callable[..., Any] | None = None,
     on_retry: Callable[[int, int], None] | None = None,
     label: str = "",
+    platform: str | None = None,
 ) -> Any:
     """在总预算内重试一次 POST；超时/连接失败最终以 :class:`RuntimeError` 抛出。
 
@@ -59,7 +65,36 @@ def post_with_retry(
 
     ``label`` 用于日志里标记本次请求的用途（如 ``character_generation``），便于把
     重试/超时事件归因到具体功能。重试前会检查全局中止开关，置位则立即停止重试。
+
+    ``platform`` 是本次请求所属的提供商 id：入口先过发送速率限制闸门
+    （见 :mod:`trpg_server.agents.rate_limit`）——超出该 provider 的每分钟额度
+    或并发上限时**排队等待**，而不是直接失败；429 的重试/退避逻辑仍然保留。
+    不传时落到共享的默认桶，使用默认额度。
     """
+    with send_gate(platform, label=label, abort_check=is_abort_requested):
+        return _post_with_retry_unthrottled(
+            url,
+            headers=headers,
+            payload=payload,
+            timeout=timeout,
+            max_retries=max_retries,
+            post=post,
+            on_retry=on_retry,
+            label=label,
+        )
+
+
+def _post_with_retry_unthrottled(
+    url: str,
+    *,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    timeout: int,
+    max_retries: int,
+    post: Callable[..., Any] | None = None,
+    on_retry: Callable[[int, int], None] | None = None,
+    label: str = "",
+) -> Any:
     sender = post or requests.post
     tag = f"[{label}] " if label else ""
     budget = max(1, timeout)

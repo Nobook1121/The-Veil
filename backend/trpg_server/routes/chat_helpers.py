@@ -464,12 +464,13 @@ def _emit_thinking_stage(room_id, ai_request_id, stage, label):
         logger.debug("Unable to emit AI thinking stage", exc_info=True)
 
 
-def _build_agent_requester(platform_config, base_url, headers, model, timeout, fallback, max_retries=0):
+def _build_agent_requester(platform_config, base_url, headers, model, timeout, fallback, max_retries=0, platform=None):
     """多轮工具调用用的请求器。
 
     当平台被探测为支持 Responses API、且用户显式开启了 ``previous_response_id`` 时，
     改用有状态续答（只发增量，省掉轮间重复上下文）；否则保持原本的 chat/completions。
     ``max_retries`` 与 chat/completions 路径共用，保证瞬时抖动不会立刻锁定回退。
+    ``platform`` 传给 Responses 传输层做按提供商的发送速率限制（与 chat 路径同额度）。
     """
     config = platform_config.get("config") if isinstance(platform_config, dict) else None
     config = config if isinstance(config, dict) else {}
@@ -479,7 +480,9 @@ def _build_agent_requester(platform_config, base_url, headers, model, timeout, f
     if not endpoint:
         return fallback
     logger.info("Using Responses API with previous_response_id for agent tool rounds")
-    return ResponsesRequester(endpoint, headers, model, timeout, fallback, max_retries=max_retries)
+    return ResponsesRequester(
+        endpoint, headers, model, timeout, fallback, max_retries=max_retries, platform=platform
+    )
 
 
 def _load_kp_prompt():

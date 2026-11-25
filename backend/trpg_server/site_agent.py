@@ -146,6 +146,7 @@ def _build_requester(candidates: list[dict[str, Any]], runtime_config: Any) -> C
                     timeout=runtime_config.ai_request_timeout,
                     max_retries=runtime_config.ai_request_max_retries,
                     label="site_agent",
+                    platform=candidate.get("platform"),
                 )
                 if not response.ok:
                     detail = str(getattr(response, "text", ""))[:500]

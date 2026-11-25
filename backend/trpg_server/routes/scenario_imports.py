@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 import logging
+import time
 from pathlib import Path
 from flask import Blueprint, Response, current_app, request, session
 from trpg_server.logging_config import log_access_denied, log_user_action, user_action_text
@@ -9,6 +10,14 @@ from trpg_server.scenario_import_jobs import public_job_payload, submit_import_j
 from trpg_server.scenario_documents import validate_scenario_upload, ScenarioDocumentError
 from trpg_server.scenario_bundle import BundleError, build_narrative, normalize_bundle, scenario_from_result
 from trpg_server.scenario_import_publish import publish_import_job
+from trpg_server.scenario_package import (
+    PackageError,
+    is_scenario_package,
+    next_available_script_id,
+    parse_scenario_package,
+    prepare_package_scenario,
+    stage_package_assets,
+)
 from trpg_server.scenario_store import (
     delete_scenario_record,
     find_scenario_descriptor_by_id,
@@ -107,9 +116,75 @@ def list_imports():
         jobs.append(payload)
     return success_response(jobs)
 
+def _import_scenario_package(raw: bytes, filename: str):
+    """导入 ``.veil-scenario.zip`` 剧本包：还原剧本/图谱/资产，不调用 AI。
+
+    与普通导入一样落成一个「已完成」的导入任务，再由现有的发布接口落盘；
+    这样前端不需要为剧本包单独实现一条发布链路。
+    """
+    try:
+        package = parse_scenario_package(raw)
+    except PackageError as exc:
+        return error_response(str(exc), 400, "Invalid scenario package")
+    root = _scenarios_root()
+    script_id = next_available_script_id(root, int(time.time() * 1000))
+    scenario, narrative = prepare_package_scenario(
+        package,
+        script_id=script_id,
+        username=str(session.get("username") or ""),
+        owner_id=session.get("user_id"),
+    )
+    store = _store()
+    metadata = {
+        "title": str(scenario.get("title") or Path(filename).stem),
+        "author": str(scenario.get("author") or ""),
+        "creator": str(session.get("username") or ""),
+        "playerCount": str(scenario.get("playerCount") or 1),
+        "description": str(scenario.get("notes") or scenario.get("description") or ""),
+        "mode": "package",
+    }
+    job = store.create(owner_id=str(session["user_id"]), filename=filename, metadata=metadata)
+    store.update(
+        job["id"],
+        script_id=script_id,
+        status="done",
+        current_stage="done",
+        progress=100,
+        stage_progress=100,
+        stage_meta={
+            "mode": "package",
+            "package_version": package.manifest.get("version"),
+            "asset_count": len(package.assets),
+        },
+    )
+    store.save_intermediate(job["id"], "preview", scenario)
+    if narrative is not None:
+        store.save_intermediate(job["id"], "narrative", narrative)
+    stage_package_assets(store, job["id"], package.assets)
+    log_user_action(
+        logger,
+        user_action_text(session.get("username"), "导入了剧本包 zip"),
+        用户ID=session.get("user_id"),
+        剧本ID=script_id,
+        资产数=len(package.assets),
+    )
+    return success_response(
+        {"jobId": job["id"], "scriptId": script_id, "preview": scenario},
+        "Scenario package imported",
+        201,
+    )
+
+
 @bp.post("/api/scripts/import/bundle")
 def import_bundle():
-    """导入 Skill / 外部 AI 生成的剧本包（JSON）。不重新调用 AI，只做校验与修复。"""
+    """导入 Skill / 外部 AI 生成的剧本包。
+
+    支持两种上传物：
+
+    - ``.veil-scenario.zip`` 剧本包（含 manifest/scenario/narrative/assets）：
+      走「包导入」分支，不经过 AI，只做校验、id 分配与资产还原；
+    - ``.veil-scenario.json`` 剧本包 JSON：不重新调用 AI，只做校验与修复。
+    """
     if (e := _login()): return e
     uploaded = request.files.get("file")
     payload = request.get_json(silent=True)
@@ -117,10 +192,16 @@ def import_bundle():
         raw = uploaded.read()
         if len(raw) > int(current_app.config["SCENARIO_IMPORT_MAX_BYTES"]):
             return error_response("剧本包过大", 413, "Bundle too large")
+        filename = Path(uploaded.filename or "scenario.veil-scenario.zip").name
+        # 剧本包 zip 走独立分支：包内已有完整剧本与图谱，再喂给 AI 分析纯属白烧 token。
+        # 以 PK 魔数判断（而不是只看扩展名）：不是剧本包的 zip 也要给出「缺 manifest」
+        # 这类可读错误，而不是含糊的 JSON 解析失败。
+        if is_scenario_package(raw) or raw.startswith(b"PK"):
+            return _import_scenario_package(raw, filename)
         try:
             payload = json.loads(raw.decode("utf-8-sig"))
         except (UnicodeDecodeError, json.JSONDecodeError):
-            return error_response("剧本包不是合法 JSON", 400, "Invalid bundle")
+            return error_response("剧本包不是合法 JSON 或剧本包 zip", 400, "Invalid bundle")
     if not isinstance(payload, dict):
         return error_response("请提供剧本包 JSON", 400, "Missing bundle")
     bundle = payload.get("bundle") if isinstance(payload.get("bundle"), dict) else payload

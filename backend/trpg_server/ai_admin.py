@@ -108,6 +108,7 @@ def test_platform(platform: str, platform_dir: Any = None, secret_dir: Any = Non
             max_retries=runtime_config.ai_request_max_retries,
             post=sender,
             label="platform_test",
+            platform=platform,
         )
     except Exception as exc:  # noqa: BLE001 - 网络异常转为可读结果
         logger.warning("AI 平台连通性测试失败 platform=%s: %s", platform, exc)

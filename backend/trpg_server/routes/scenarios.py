@@ -2,10 +2,10 @@ import json
 import logging
 import time
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import requests
-from flask import Blueprint, current_app, request, session
+from flask import Blueprint, Response, current_app, request, session
 
 from trpg_server.json_store import read_json
 from trpg_server.ruleset import RulesetSelectionError, builtin_registry, default_ruleset_id
@@ -20,6 +20,8 @@ from trpg_server.ai_platform_resolver import (
     mark_platform_success,
 )
 from trpg_server.scenario_ai import load_enabled_platforms, select_model, summary_role
+from trpg_server.scenario_package import PackageError, build_scenario_package
+from trpg_server.version import APP_VERSION
 from trpg_server.scenario_store import (
     delete_scenario_draft_file,
     delete_scenario_record,
@@ -350,6 +352,48 @@ def get_scenario(scenario_id):
         return server_error("Failed to load scenario")
 
 
+@bp.route("/api/scenarios/<scenario_ref>/export", methods=["GET"])
+def export_scenario_package_route(scenario_ref):
+    """导出一个剧本包（zip）：剧本本体 + 图谱 + 资产，可被导入流程原样还原。
+
+    权限与其它剧本读接口一致（登录 + ``scenarios.preview``）。包在内存里生成，
+    不落临时文件；``scenario_ref`` 兼容数字 id 与字符串 id（例如历史演示剧本）。
+    """
+    login_error = _require_login()
+    if login_error:
+        return login_error
+    if not _can_use_permission("scenarios.preview"):
+        return error_response("Permission denied", 403, "Permission denied")
+    descriptor, scenario = _find_scenario_file(scenario_ref)
+    if descriptor is None:
+        return error_response("Scenario not found", 404, "Scenario not found")
+    try:
+        payload = build_scenario_package(descriptor, _scenarios_dir(), app_version=APP_VERSION)
+    except PackageError as exc:
+        return error_response(str(exc), 400, "Export failed")
+    except OSError:
+        logger.exception("Failed to export scenario package: %s", scenario_ref)
+        return server_error("Failed to export scenario")
+    title = str(scenario.get("title") or "").strip() or f"scenario-{scenario_ref}"
+    ascii_name = f"scenario-{scenario.get('id') or scenario_ref}.zip"
+    disposition = (
+        f"attachment; filename=\"{ascii_name}\"; "
+        f"filename*=UTF-8''{quote(f'{title}.zip', safe='')}"
+    )
+    log_user_action(
+        logger,
+        user_action_text(session.get("username"), "导出了剧本包"),
+        用户ID=session.get("user_id"),
+        剧本ID=scenario.get("id"),
+        文件名=f"{title}.zip",
+    )
+    return Response(
+        payload,
+        mimetype="application/zip",
+        headers={"Content-Disposition": disposition, "Cache-Control": "no-store"},
+    )
+
+
 @bp.route("/api/scenarios/<int:scenario_id>/knowledge", methods=["GET"])
 def get_scenario_knowledge(scenario_id):
     login_error = _require_login()
@@ -491,6 +535,8 @@ def import_script():
                         max_retries=runtime_config.ai_request_max_retries,
                         post=requests.post,
                         label="scenario_import",
+                        # 导入会并发发出多段请求，按该 provider 的额度排队削峰。
+                        platform=selected_platform,
                     )
                 except (requests.exceptions.RequestException, RuntimeError):
                     logger.exception(

@@ -164,3 +164,27 @@
   ]
 }
 ```
+
+---
+
+## 剧本包 zip 布局（最终交付物）
+
+上面的 JSON 是**中间产物**；最终交付的是一个 zip，包内布局与站内「导出剧本包」一致，
+用 `scripts/build_package.py` 生成、`scripts/validate_package.py` 自检：
+
+```
+manifest.json   # {"format":"veil-scenario-package","version":1,"exported_at":...,"app_version":...}
+scenario.json   # 剧本本体：标题/作者/人数/模块（含正文、可见性、关键词）
+narrative.json  # 世界树 + 图谱：nodes[] + edges[]（schema_version 1–2）
+assets/...      # 封面与插图，路径相对剧本目录
+README.md       # 可选的人类可读说明
+```
+
+硬约束：
+
+- `manifest.format` 必须是 `veil-scenario-package`，`version` 不高于 1；
+- `scenario.json` 必须有 `title` 与至少 1 个模块；
+- `narrative.json` 建议存在，且至少有地点节点与 1 条边（空图导入后建不出地图）；
+- 资源引用一律写包内相对路径（如 `assets/cover.png`），**不要**写 `/assets/scenarios/...`
+  站内地址；站内导出时会把站内地址改写成相对路径，导入时再映射回新剧本目录；
+- 不要把 `versions/`、`knowledge-index/` 或运行时房间数据打进包。

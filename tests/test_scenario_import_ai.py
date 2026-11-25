@@ -11,11 +11,13 @@ from trpg_server.scenario_import_ai import (
     GraphGenerationError,
     MAX_GRAPH_DETAIL_MODULES,
     _detail_batches,
+    _graph_detail,
     _request_json,
     _scan_bounds,
     apply_noise_removal,
     analyze_script,
     build_graph,
+    extract_json_object,
     locate_exclusion,
     response_content,
     salvage_partial_json,
@@ -270,3 +272,218 @@ def test_detail_batches_cap_modules_so_graph_detail_output_stays_small():
     batches = _detail_batches(modules)
     assert all(len(batch) <= MAX_GRAPH_DETAIL_MODULES for batch in batches)
     assert len(batches) >= 3
+
+
+# --------------------------------------------------------------------------
+# 宽容解析：模型跑飞时返回散文、单引号字典、中段围栏都要能救回来
+# --------------------------------------------------------------------------
+
+def test_extract_json_object_recovers_fenced_json_in_the_middle_of_prose():
+    """正文全是散文，中段夹一个 ```json 围栏：旧实现只看开头围栏，会整批判为非法。"""
+    content = (
+        "我们需要输出一个 JSON 对象，包含 nodes 和 edges。需要为模块 006-010 补全资产节点。\n"
+        "已有节点列表给了一些。地点只能是 module_006。\n"
+        "```json\n"
+        '{"nodes":[{"id":"steward","kind":"npc","title":"乘务员"}],"edges":[]}\n'
+        "```\n"
+        "以上是最终结果，请确认。"
+    )
+    parsed = extract_json_object(content)
+    assert parsed is not None
+    assert parsed["nodes"][0]["id"] == "steward"
+
+
+def test_extract_json_object_accepts_single_quoted_python_literal():
+    """模型夹了 Python repr 片段（单引号字典）时用 literal_eval 兜底。"""
+    content = (
+        "结果如下：{'nodes': [{'id': 'key', 'kind': 'item', 'title': '铜钥匙'}], "
+        "'edges': [{'from': 'car4', 'to': 'key', 'type': 'contains'}]}"
+    )
+    parsed = extract_json_object(content)
+    assert parsed == {
+        "nodes": [{"id": "key", "kind": "item", "title": "铜钥匙"}],
+        "edges": [{"from": "car4", "to": "key", "type": "contains"}],
+    }
+
+
+def test_extract_json_object_prefers_candidate_carrying_known_keys():
+    """多个平衡的 {} 区间时，选含 nodes/edges 的那个，而不是先出现的小对象。"""
+    content = (
+        '调用参数 {"temperature": 0.2, "top_p": 0.85} 已经设置好。\n'
+        '下面是结果：{"nodes":[{"id":"car4","kind":"location","title":"四号车厢"}],"edges":[]}\n'
+        '{"note":"草稿"}'
+    )
+    parsed = extract_json_object(content)
+    assert parsed is not None
+    assert [node["id"] for node in parsed["nodes"]] == ["car4"]
+
+
+def test_extract_json_object_skips_braces_and_escaped_quotes_inside_strings():
+    """字符串里含 { } 与转义引号时不能把区间切错。"""
+    content = (
+        '说明：{"nodes":[{"id":"sign","kind":"concept","title":"写着 {不要切错} 的牌子",'
+        '"summary":"他说 \\"推不开\\"，门上有 } 记号"}],"edges":[]} 结束'
+    )
+    parsed = extract_json_object(content)
+    assert parsed is not None
+    assert parsed["nodes"][0]["title"] == "写着 {不要切错} 的牌子"
+    assert parsed["nodes"][0]["summary"] == '他说 "推不开"，门上有 } 记号'
+
+
+def test_extract_json_object_returns_none_for_pure_prose():
+    assert extract_json_object("我们需要输出一个 JSON 对象，这次先解释一下思路，再给结论。") is None
+    assert extract_json_object("") is None
+
+
+# --------------------------------------------------------------------------
+# 重试升级：第 3 轮换极简提示词，而不是复读同一份长提示词
+# --------------------------------------------------------------------------
+
+def test_request_json_escalates_third_attempt_to_compact_prompt(caplog):
+    prompts: list[str] = []
+
+    def request(prompt: str) -> str:
+        prompts.append(prompt)
+        return "我们需要输出一个 JSON 对象，包含 nodes 和 edges。已有节点列表给了一些。"
+
+    report = AnalysisReport()
+    full_prompt = "任务：补全资产节点与关系边。\n" + "正文" * 2000
+    compact_prompt = "任务：补全资产节点与关系边（极简模式）。\n模块清单：[{\"id\": \"module_001\"}]"
+    with caplog.at_level("INFO", logger="trpg_server.scenario_import_ai"):
+        data = _request_json(
+            request,
+            full_prompt,
+            report=report,
+            stage="graph_detail",
+            attempts=3,
+            compact_prompt=compact_prompt,
+        )
+
+    assert data is None
+    assert len(prompts) == 3
+    # 第 1 轮原文；第 2 轮追加纠正后缀；第 3 轮换成极简提示词并点明上一次为什么失败。
+    assert prompts[0] == full_prompt
+    assert prompts[1].startswith(full_prompt)
+    assert prompts[2].startswith("上一次输出全是说明文字。")
+    assert compact_prompt in prompts[2]
+    assert len(prompts[2]) < len(prompts[0])
+    # 报告与日志都要能看出「升级到极简模式」，方便以后按日志排查。
+    assert any("compact" in note.message for note in report.notes)
+    assert "strategy=compact" in caplog.text
+    assert "strategy=full" in caplog.text and "strategy=retry" in caplog.text
+
+
+def test_request_json_reuses_full_prompt_when_no_compact_prompt_is_available():
+    """扫描等阶段没有紧凑版时仍按老办法重试，不会退化。"""
+    prompts: list[str] = []
+
+    def request(prompt: str) -> str:
+        prompts.append(prompt)
+        return "这不是 JSON"
+
+    report = AnalysisReport()
+    assert _request_json(request, "prompt", report=report, stage="scan", attempts=3) is None
+    assert len(prompts) == 3
+    assert all(prompt.startswith("prompt") for prompt in prompts)
+
+
+def test_request_json_passes_low_temperature_only_when_requester_accepts_it():
+    seen: list[float | None] = []
+
+    def flexible(prompt: str, *, temperature: float | None = None) -> str:
+        seen.append(temperature)
+        return '{"nodes":[],"edges":[]}'
+
+    assert _request_json(flexible, "prompt", report=AnalysisReport(), stage="graph_detail") is not None
+    assert seen == [0.1]
+
+    # 单参形态的 requester（既有契约）不能被硬改，也不会因为探测失败而报错。
+    assert _request_json(lambda _prompt: "{}", "prompt", report=AnalysisReport(), stage="scan") == {}
+
+
+# --------------------------------------------------------------------------
+# 单批失败不阻断整条链路
+# --------------------------------------------------------------------------
+
+def test_graph_detail_returns_empty_structure_instead_of_raising_when_all_attempts_fail():
+    report = AnalysisReport()
+    detail = _graph_detail(
+        "旧宅",
+        [{"id": "module_001", "title": "旧宅", "content": "调查员在雨夜抵达旧宅。"}],
+        lambda _prompt: "我们需要输出一个 JSON 对象，包含 nodes 和 edges。已有节点列表给了一些。",
+        report,
+        known_nodes=[{"id": "hall", "kind": "location", "title": "大厅"}],
+    )
+    assert detail["nodes"] == []
+    assert detail["edges"] == []
+    assert detail["failed"] is True
+    assert any(note.level == "warn" and "未能补全" in note.message for note in report.notes)
+
+
+def test_build_graph_keeps_location_skeleton_when_every_asset_batch_fails():
+    """资产补全整批失败时保留地点骨架继续导入，并留下可读提示。"""
+    modules = [{"id": "car4", "title": "四号车厢", "module_type": "scene", "content": "乘务员在四号车厢。"}]
+
+    def request(prompt: str) -> str:
+        if "补全资产节点" in prompt:
+            return "好的，我先解释一下：我们需要输出 nodes 和 edges，地点只能是 car4。"
+        return (
+            '{"topology":"linear","start":"car4",'
+            '"nodes":[{"id":"car4","kind":"location","title":"四号车厢"}],"edges":[]}'
+        )
+
+    report = AnalysisReport()
+    graph = build_graph("常暗之厢", modules, "乘务员在四号车厢。", request, report)
+
+    assert [node["id"] for node in graph["nodes"]] == ["car4"]
+    messages = " ".join(note.message for note in report.notes)
+    assert "未能补全" in messages
+    assert "手工补" in messages
+    assert report.stages["graph_detail"].endswith("批补全失败")
+
+
+# --------------------------------------------------------------------------
+# 提示词契约：数据在前，契约收尾
+# --------------------------------------------------------------------------
+
+def test_every_json_prompt_ends_with_output_contract():
+    prompts: list[str] = []
+
+    def request(prompt: str) -> str:
+        prompts.append(prompt)
+        return _fake_requester(prompt)
+
+    analyze_script(SCRIPT, title="旧宅", request=request, scenario_id="77")
+
+    assert any("补全资产节点" in prompt for prompt in prompts)  # 图谱补全阶段确实被调用
+    for prompt in prompts:
+        tail = prompt.rstrip()
+        assert "只输出一个 JSON 对象" in tail[-600:], tail[-200:]
+        assert tail.endswith("}"), tail[-200:]
+        # 数据段必须在契约之前，避免模型顺着数据继续往下复述。
+        assert tail.index("只输出一个 JSON 对象") > 0
+
+
+def test_normalize_card_fields_defaults_weapon_damage() -> None:
+    """回归：v1.0.5 里 ``_text(entry.get("damage"), "1D3")`` 多传一个参数会 TypeError。
+
+    导入 CoC 剧本时只要某个 NPC 的武器没写 damage，整条导入就会炸在
+    ``_normalize_card_fields``。默认值必须由 ``or "1D3"`` 表达，而不是靠
+    ``_text`` 的第二个参数。
+    """
+    from trpg_server.scenario_import_ai import _normalize_card_fields
+
+    card = _normalize_card_fields(
+        {
+            "name": "邪教徒",
+            "weapons": [
+                {"name": "匕首"},  # 没有 damage
+                {"name": "手枪", "damage": ""},  # 空串
+                {"name": "猎枪", "damage": "2D6", "skill": "射击"},
+            ],
+        }
+    )
+
+    weapons = card["weapons"]
+    assert [item["damage"] for item in weapons] == ["1D3", "1D3", "2D6"]
+    assert weapons[2]["skill"] == "射击"

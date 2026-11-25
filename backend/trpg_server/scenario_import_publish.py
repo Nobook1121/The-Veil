@@ -24,6 +24,7 @@ from trpg_server.scenario_store import (
     save_scenario_record,
     scenario_descriptor_paths,
 )
+from trpg_server.scenario_package import restore_staged_assets
 from trpg_server.settings import SCENARIOS_DIR
 
 logger = logging.getLogger(__name__)
@@ -76,8 +77,20 @@ def publish_import_job(
     scenario.setdefault("createdAt", timestamp)
     scenario["updatedAt"] = timestamp
     scenario["cover"] = normalize_cover(scenario.get("cover"))
+    # 剧本包导入会把资产暂存在任务目录；发布时先铺到最终剧本目录，再写记录，
+    # 这样 save_scenario_record 能按真实文件推导触发器的 asset_path。
+    storage_dir = Path(root) / f"scenario-{script_id}"
+    restored_assets = restore_staged_assets(store, job_id, storage_dir)
     descriptor = save_scenario_record(root, scenario)
     stored = load_scenario_record(descriptor, root)
+    if restored_assets:
+        log_user_action(
+            logger,
+            user_action_text(username, "发布了剧本包资产"),
+            用户ID=user_id,
+            剧本ID=script_id,
+            资产数=restored_assets,
+        )
 
     vector_store = config.get("VECTOR_STORE")
     provider = config.get("EMBEDDING_PROVIDER")
@@ -100,7 +113,7 @@ def publish_import_job(
         persist_knowledge_index(descriptor, stored, vector_store=vector_store, embedding_provider=provider)
 
     # 导入阶段已生成图谱；发布会再修复一次结构，确保端点、parent、起点可靠。
-    if str(scenario.get("import_mode") or "") in {"ai", "direct", "bundle"}:
+    if str(scenario.get("import_mode") or "") in {"ai", "direct", "bundle", "package"}:
         from trpg_server.agents.narrative.model import NarrativeBundle
         from trpg_server.agents.narrative.repair import repair_bundle
         from trpg_server.agents.narrative.store import save_bundle

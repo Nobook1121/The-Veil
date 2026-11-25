@@ -235,6 +235,8 @@ interface ScenarioModel {
     getKnowledgeStats(id: number): Promise<{ scenario_id: number; version: string; vector_count: number; path: string; backend: string }>;
     createImportJob(formData: FormData, onProgress?: (value: number) => void): Promise<ScenarioImportStart>;
     importBundle(file: File): Promise<ScenarioImportStart & { preview: ScenarioInput }>;
+    /** 下载剧本包 zip（剧本 + 图谱 + 资产）；返回 blob 与建议文件名。 */
+    downloadScenarioPackage(id: number | string): Promise<{ blob: Blob; filename: string }>;
     getImportJob(id: string): Promise<ScenarioImportJob>;
     abandonImportJob(id: string): Promise<void>;
     publishImport(scriptId: number, jobId: string): Promise<Scenario>;
@@ -259,6 +261,8 @@ interface ScenarioViewHandlers {
     onSaveDraft(): Promise<void>;
     onDiscardDraft(): Promise<void>;
     onPreviewScenario(id: number): void;
+    /** 导出剧本包：下载包含剧本、图谱与资产的 zip。 */
+    onExportScenario?(id: number): Promise<void>;
     onEditScenario(id: number): void;
     onPlayScenario(id: number): void;
     onDeleteScenario(id: number): Promise<void>;

@@ -79,6 +79,7 @@ class ScenarioController {
             onSaveDraft: () => this.onSaveDraft(),
             onDiscardDraft: () => this.onDiscardDraft(),
             onPreviewScenario: (id) => this.onPreviewScenario(id),
+            onExportScenario: (id) => this.onExportScenario(id),
             onEditScenario: (id) => this.onEditScenario(id),
             onPlayScenario: (id) => this.onPlayScenario(id),
             onDeleteScenario: (id) => this.onDeleteScenario(id),
@@ -157,8 +158,11 @@ class ScenarioController {
         inputElement("importScenarioDocumentFile")?.click();
     }
 
-    /** 导入 Skill / 外部 AI 生成的剧本包：不调用 AI，校验与修复后直接发布。 */
+    /** 导入剧本包（zip 或 JSON）：不调用 AI，校验、还原后直接发布。 */
     private async onImportScenarioBundle(file: File): Promise<void> {
+        if (file.name.toLowerCase().endsWith(".zip")) {
+            this.view.showMessage("已识别为剧本包，直接导入（不经过 AI 分析）");
+        }
         this.view.showConversionProgress(file.name, false);
         this.view.setImportProgressHandlers(null);
         this.view.updateConversionProgress(0, "active", "正在校验剧本包");
@@ -180,7 +184,9 @@ class ScenarioController {
 
     private async onImportScenarioDocumentV2(file: File): Promise<void> {
         const title = file.name.replace(/\.[^.]+$/, "") || "Imported scenario";
-        if (file.name.toLowerCase().endsWith(".json")) {
+        const lowerName = file.name.toLowerCase();
+        // 剧本包（zip / JSON）自带剧本与图谱，直接走包导入，不要进入文档解析或 AI 分析。
+        if (lowerName.endsWith(".json") || lowerName.endsWith(".zip")) {
             await this.onImportScenarioBundle(file);
             return;
         }
@@ -458,6 +464,34 @@ class ScenarioController {
         } catch (error) {
             console.error("保存剧本时出错:", error);
             this.view.showMessage(scenarioErrorMessage(error), true);
+        }
+    }
+
+    /**
+     * 导出剧本包：后端把剧本、图谱与资产打成一个 zip，这里只负责触发下载。
+     * 导出不经过后台导入任务，属同步请求；大剧本的下载耗时由浏览器进度条体现。
+     */
+    private async onExportScenario(id: number): Promise<void> {
+        const scenario = this.model.getScenario(id);
+        if (!scenario) {
+            this.view.showMessage("剧本不存在", true);
+            return;
+        }
+        this.view.showMessage(`正在打包「${scenario.title}」…`);
+        try {
+            const { blob, filename } = await this.model.downloadScenarioPackage(id);
+            const name = filename || `${scenario.title || "scenario"}.zip`;
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = name;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+            this.view.showMessage(`剧本包已开始下载：${name}`);
+        } catch (error) {
+            this.view.showMessage(`导出剧本包失败：${scenarioErrorMessage(error)}`, true);
         }
     }
 

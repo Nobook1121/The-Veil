@@ -440,7 +440,7 @@ class ScenarioView {
             modal.className = "modal fade";
             modal.innerHTML = `<div class="modal-dialog modal-dialog-centered"><div class="modal-content"><div class="modal-header"><h5 class="modal-title">选择导入方式</h5></div><div class="modal-body">
                 <p class="mb-2"><b>导入剧本文档</b>：支持 .doc / .docx / .pdf / .txt / .md。上传后可选择直接导入、AI 全链路导入或生成审核草稿。</p>
-                <p class="mb-2"><b>导入剧本包</b>：选择已按《帷幕》格式整理好的 .veil-scenario.json（例如用剧本创作 Skill 生成的文件）。不再调用 AI 转换，校验与修复后直接发布。</p>
+                <p class="mb-2"><b>导入剧本包</b>：选择站内导出的 .zip 剧本包（含剧本、世界树/图谱与资产），或用剧本创作 Skill 生成的 .veil-scenario.json。不再调用 AI 转换，识别为剧本包后直接导入并发布。</p>
                 <p class="mb-0"><b>导入世界包</b>：Foundry VTT v10+ 世界包 zip。先审计预览，再自动建剧本（journal → 场景文本 + 世界树；同包重导原位升版），并可一键开团。</p>
             </div><div class="modal-footer">
                 <button class="btn btn-secondary" data-import-entry="cancel">取消</button>
@@ -517,10 +517,20 @@ class ScenarioView {
             const summary = (preview as ScenarioInput & { narrative_summary?: Record<string, number> }).narrative_summary || {};
             const nodes = Number(summary.nodes || 0);
             const edges = Number(summary.edges || 0);
+            // AI 阶段的降级提示（例如「N 批模块的资产节点未能补全」）要在这里让用户看到，
+            // 而不是只留在导入日志里。
+            const rawWarnings = (preview as ScenarioInput & { conversion?: { warnings?: unknown } }).conversion?.warnings;
+            const warnings = (Array.isArray(rawWarnings) ? rawWarnings : [])
+                .map((item) => String(item || "").trim())
+                .filter(Boolean);
+            const warningsHtml = warnings.length
+                ? `<p class="scenario-import-meta-hint text-warning" data-review-warnings>${warnings.map((item) => scenarioEscapeHtml(item)).join("<br>")}</p>`
+                : "";
             const modal = document.createElement("div");
             modal.className = "modal fade";
             modal.innerHTML = `<div class="modal-dialog modal-dialog-centered"><div class="modal-content"><div class="modal-header"><div><p class="scenario-import-kicker">IMPORT REVIEW</p><h5 class="modal-title">审核导入结果</h5></div></div><div class="modal-body">
                 <p class="scenario-import-meta-hint">${scenarioEscapeHtml(job.source_filename || preview.title || "剧本文档")} 已完成分析：${modules.length} 个模块、${nodes} 个图谱节点、${edges} 条关系。确认基础信息后即可发布。</p>
+                ${warningsHtml}
                 <div class="mb-3"><label class="form-label">剧本名</label><input class="form-control" data-review-field="title" value="${scenarioEscapeHtml(preview.title || "")}"></div>
                 <div class="mb-3"><label class="form-label">作者</label><input class="form-control" data-review-field="author" value="${scenarioEscapeHtml(preview.author || "")}"></div>
                 <div class="mb-3"><label class="form-label">推荐人数</label><input type="number" min="1" class="form-control" data-review-field="playerCount" value="${Number(preview.playerCount || 1)}"></div>
@@ -966,6 +976,8 @@ class ScenarioView {
 
             if (button.classList.contains("preview-scenario")) {
                 if (await confirmScenarioSpoilerAccess(id)) this.handlers?.onPreviewScenario(id);
+            } else if (button.classList.contains("export-scenario")) {
+                await this.handlers?.onExportScenario?.(id);
             } else if (button.classList.contains("edit-scenario")) {
                 if (await confirmScenarioSpoilerAccess(id)) this.handlers?.onEditScenario(id);
             } else if (button.classList.contains("knowledge-scenario")) {
@@ -1003,6 +1015,7 @@ class ScenarioView {
         const canDelete = canUseScenarioPermission("scenarios.delete") && canModifyScenario(scenario);
         return [
             canPreview ? `<button class="btn btn-sm btn-outline-primary preview-scenario" data-id="${id}"><i class="fa fa-eye" aria-hidden="true"></i> ${scenarioT("scenario.list.preview", "预览")}</button>` : "",
+            canPreview ? `<button class="btn btn-sm btn-outline-secondary export-scenario" data-id="${id}"><i class="fa fa-download" aria-hidden="true"></i> ${scenarioT("scenario.list.export", "导出剧本包")}</button>` : "",
             canEdit ? `<button class="btn btn-sm btn-outline-secondary edit-scenario" data-id="${id}"><i class="fa fa-pencil" aria-hidden="true"></i> ${scenarioT("scenario.list.edit", "编辑")}</button>` : "",
             canEdit ? `<button class="btn btn-sm btn-outline-secondary knowledge-scenario" data-id="${id}"><i class="fa fa-book" aria-hidden="true"></i> ${scenarioT("scenario.list.knowledge", "世界书")}</button>` : "",
             canDelete ? `<button class="btn btn-sm btn-outline-danger delete-scenario" data-id="${id}"><i class="fa fa-trash" aria-hidden="true"></i> ${scenarioT("scenario.list.delete", "删除")}</button>` : "",

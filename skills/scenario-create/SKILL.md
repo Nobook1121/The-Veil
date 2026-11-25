@@ -1,6 +1,6 @@
 ---
 name: scenario-create
-description: 与玩家协作创作一个全新的《克苏鲁的呼唤》第七版（CoC 7e）剧本，并输出《帷幕》网站可直接导入的剧本包（.veil-scenario.json）。适用于玩家在任意 AI 助手中与 Agent 一起构思、写作、校验剧本，再上传到网站；网站内的 Agent 也通过 scenarios.create_guide 读取同一份创作规范。
+description: 与玩家协作创作一个全新的《克苏鲁的呼唤》第七版（CoC 7e）剧本，并输出《帷幕》网站可直接导入的剧本包（中间产物 .veil-scenario.json，最终交付 .veil-scenario.zip）。适用于玩家在任意 AI 助手中与 Agent 一起构思、写作、校验剧本，再上传到网站；网站内的 Agent 也通过 scenarios.create_guide 读取同一份创作规范。
 ---
 
 # CoC 7e 剧本创作 Skill（The Veil Scenario Create）
@@ -142,21 +142,26 @@ python scripts/validate_bundle.py 剧本名.veil-scenario.json --fix -o 剧本�
 ```
 
 - `ERROR` 必须修完；`WARN` 要逐条解释。
-- 把 `剧本名.fixed.json` 交给用户导入网站。
 - 同时交付：创作简报、房间清单、线索表、触发器表、NPC/战斗表、结局条件、未解决问题。
+
+然后用 `scenario-import` Skill 的打包脚本产出最终交付物（站内「导出剧本包」同格式）：
+
+```bash
+python ../scenario-import/scripts/build_package.py 剧本名.fixed.json \
+    -o 剧本名.veil-scenario.zip --assets ./assets --cover ./cover.png
+python ../scenario-import/scripts/validate_package.py 剧本名.veil-scenario.zip
+```
+
+两条命令返回 0 才交付；图谱为空时打包脚本会补齐「地点 + 结局 + 边」的骨架，
+但创作剧本仍应给出真实节点与关系。
 
 ---
 
 ## 导入网站
 
-网站「剧本」页 → 导入 → 选择 `.veil-scenario.json`。导入后先看预览：
-
-- 剔除项（创作剧本通常为空）
-- 模块数、节点/边数
-- 触发器数量与结局数量
-- 校验警告与修复项
-
-确认后发布，图谱会写入世界树，就可以开房间游玩。
+网站「剧本」页 → 导入 → 选择 `.veil-scenario.zip`（或 `.veil-scenario.json`）。
+页面提示「已识别为剧本包，直接导入」时表示走包导入分支：不调用 AI，剧本、世界树/图谱
+与资产原样还原后自动发布。导入后核对标题、模块数、节点/边数、触发器与结局数量。
 
 站内 Agent 不需要先产出文件：调用 `scenarios.create_guide` 读取本 Skill，再调用
 `scenarios.import_script` 传入 `bundle` 生成待确认预览，用户确认后创建。

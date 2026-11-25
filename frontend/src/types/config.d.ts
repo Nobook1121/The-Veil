@@ -60,6 +60,10 @@ interface AIPlatformConfig {
         // 平台级请求参数（temperature / top_p / top_k / max_tokens 等），在「高级选项」
         // 中配置；运行时优先级高于默认请求模板与模型请求模板的同名键。
         request_params?: Record<string, unknown>;
+        // 发送速率限制（每个提供商一套）：每分钟最多请求数、同时最多在途请求数。
+        // 留空即用后端默认值（60 次/分钟、并发 4）；超额的请求在传输层排队等待。
+        rate_limit_per_minute?: number;
+        rate_limit_concurrency?: number;
         responses_api_supported?: boolean;
         responses_api_checked_at?: string;
         responses_api_detail?: string;

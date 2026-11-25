@@ -104,6 +104,7 @@ def summarize_scenario_module():
                     max_retries=runtime_config.ai_request_max_retries,
                     post=requests.post,
                     label="module_summary",
+                    platform=selected_platform,
                 )
             except Exception as exc:  # noqa: BLE001 - 单个平台失败顺延到下一个
                 last_error = exc

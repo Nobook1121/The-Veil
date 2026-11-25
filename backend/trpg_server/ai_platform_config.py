@@ -6,6 +6,119 @@ from typing import Any
 
 from trpg_server.json_store import read_json, write_json_atomic
 
+# ---------------------------------------------------------------------------
+# 发送速率限制（每个 provider 一套）
+#
+# 剧本导入等批量任务会把整篇文档拆成多段并发请求，很容易撞上提供商的每分钟
+# 请求数 / 并发数上限（HTTP 429）。这两个字段让管理员按提供商收紧或放宽额度，
+# 默认值保守但足以覆盖正常聊天（一次单请求），因此老配置缺字段时行为不变。
+# ---------------------------------------------------------------------------
+DEFAULT_RATE_LIMIT_PER_MINUTE = 60
+DEFAULT_RATE_LIMIT_CONCURRENCY = 4
+DEFAULT_RATE_LIMIT_QUEUE = 500
+
+MIN_RATE_LIMIT_PER_MINUTE = 1
+MAX_RATE_LIMIT_PER_MINUTE = 10000
+MIN_RATE_LIMIT_CONCURRENCY = 1
+MAX_RATE_LIMIT_CONCURRENCY = 64
+MIN_RATE_LIMIT_QUEUE = 1
+MAX_RATE_LIMIT_QUEUE = 5000
+
+# (字段名, 默认值, 最小值, 最大值)：同时用于读取归一与写入夹取。
+RATE_LIMIT_FIELDS: tuple[tuple[str, int, int, int], ...] = (
+    (
+        "rate_limit_per_minute",
+        DEFAULT_RATE_LIMIT_PER_MINUTE,
+        MIN_RATE_LIMIT_PER_MINUTE,
+        MAX_RATE_LIMIT_PER_MINUTE,
+    ),
+    (
+        "rate_limit_concurrency",
+        DEFAULT_RATE_LIMIT_CONCURRENCY,
+        MIN_RATE_LIMIT_CONCURRENCY,
+        MAX_RATE_LIMIT_CONCURRENCY,
+    ),
+    (
+        "rate_limit_queue",
+        DEFAULT_RATE_LIMIT_QUEUE,
+        MIN_RATE_LIMIT_QUEUE,
+        MAX_RATE_LIMIT_QUEUE,
+    ),
+)
+
+
+def parse_rate_limit_int(value: Any) -> int | None:
+    """把配置里的原始值解析成整数；``None``/布尔/非数字/NaN 返回 ``None``。
+
+    ``None`` 表示「不是一个可用的数值」——调用方据此回退默认值（读取侧）或
+    直接丢掉该字段（写入侧，让运行时继续用默认值）。
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return int(number)
+
+
+def clamp_rate_limit(value: Any, *, default: int, minimum: int, maximum: int) -> int:
+    """解析并夹取到 ``[minimum, maximum]``；无法解析时回退 ``default``。"""
+    parsed = parse_rate_limit_int(value)
+    if parsed is None:
+        return default
+    return max(minimum, min(maximum, parsed))
+
+
+def platform_rate_limit(config: dict[str, Any] | None) -> dict[str, int]:
+    """返回该平台生效的限流设置（缺失/非法字段回退默认值）。
+
+    字段优先取 ``config`` 段（与 ``timeout`` 等发送参数放在一起），同时兼容写在
+    平台配置顶层的旧写法，两种位置都能读到。
+    """
+    section = config.get("config") if isinstance(config, dict) else None
+    section = section if isinstance(section, dict) else {}
+    resolved: dict[str, int] = {}
+    for key, default, minimum, maximum in RATE_LIMIT_FIELDS:
+        raw = section[key] if key in section else (config.get(key) if isinstance(config, dict) else None)
+        resolved[key] = clamp_rate_limit(raw, default=default, minimum=minimum, maximum=maximum)
+    return resolved
+
+
+def apply_rate_limit_fields(config: dict[str, Any] | None) -> dict[str, Any] | None:
+    """写入前的校验与夹取：把限流字段归一后放回 ``config`` 段。
+
+    - 数值超出范围按边界夹取（例如 1..10000）；
+    - 无法解析为数字的值直接丢弃该字段，运行时回退默认值；
+    - 顶层同名键一并收进 ``config`` 段，避免两处并存时行为取决于读取顺序。
+    """
+    if not isinstance(config, dict):
+        return config
+    section = config.get("config")
+    section = section if isinstance(section, dict) else {}
+    for key, _default, minimum, maximum in RATE_LIMIT_FIELDS:
+        had_top_level = key in config
+        top_value = config.pop(key, None)
+        if had_top_level:
+            # 顶层与 config 段同时出现时，以顶层（本次提交的值）为准。
+            present, raw = True, top_value
+        else:
+            present, raw = key in section, section.get(key)
+        if not present:
+            continue
+        parsed = parse_rate_limit_int(raw)
+        if parsed is None:
+            section.pop(key, None)
+            continue
+        section[key] = max(minimum, min(maximum, parsed))
+    if section:
+        config["config"] = section
+    return config
+
 
 def _platform_config_copy(config: dict[str, Any] | None) -> dict[str, Any]:
     return deepcopy(config) if isinstance(config, dict) else {}

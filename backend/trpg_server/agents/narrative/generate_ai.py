@@ -273,6 +273,7 @@ def build_ai_request() -> Callable[[str], str]:
             max_retries=1,
             post=requests.post,
             label="narrative_ai_fill",
+            platform=platform,
         )
         if response.status_code != 200:
             raise RuntimeError(f"AI 平台返回 {response.status_code}")

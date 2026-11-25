@@ -212,7 +212,9 @@ def run_player_turn(
         "Authorization": f"Bearer {api_key}",
     }
     requester = post_with_retry
-    base_requester = lambda payload: _post(requester, base_url, headers, payload, runtime_config)
+    base_requester = lambda payload: _post(
+        requester, base_url, headers, payload, runtime_config, platform=platform_id
+    )
     agent_requester = _build_agent_requester(
         platform_config,
         base_url,
@@ -221,6 +223,7 @@ def run_player_turn(
         runtime_config.ai_request_timeout,
         base_requester,
         max_retries=runtime_config.ai_request_max_retries,
+        platform=platform_id,
     )
 
     context = build_agent_context(
@@ -318,7 +321,7 @@ def run_player_turn(
     }
 
 
-def _post(requester, base_url, headers, payload, runtime_config):
+def _post(requester, base_url, headers, payload, runtime_config, platform=None):
     response = requester(
         base_url,
         headers=headers,
@@ -326,6 +329,7 @@ def _post(requester, base_url, headers, payload, runtime_config):
         timeout=runtime_config.ai_request_timeout,
         max_retries=runtime_config.ai_request_max_retries,
         label="ai_player",
+        platform=platform,
     )
     if hasattr(response, "json"):
         return response.json()

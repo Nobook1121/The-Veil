@@ -137,6 +137,7 @@ def _request_via_platform(prompt: str, *, config_dir: Any) -> tuple[str, str]:
                 timeout=max(20, min(120, int(target.get("timeout") or 45))),
                 max_retries=0,
                 label="props_ai_draft",
+                platform=platform or None,
             )
             if response.status_code >= 400:
                 raise RuntimeError(f"HTTP {response.status_code}: {str(response.text or '')[:160]}")

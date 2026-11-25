@@ -353,6 +353,7 @@ def run_character_generation(
             max_retries=runtime_config.ai_request_max_retries,
             post=requests.post,
             label="character_generation",
+            platform=platform,
         )
     except RuntimeError as exc:
         # post_with_retry 把「超时/连接失败/手动终止」统一抛 RuntimeError，这里按文案分类。

@@ -299,6 +299,7 @@ def test_ai_platform():
             max_retries=runtime_config.ai_request_max_retries,
             post=requests.post,
             label="setup_test",
+            platform=platform or None,
         )
         if response.status_code != 200:
             try:
