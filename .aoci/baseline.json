@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-19T12:06:21Z",
-  "updated_at": "2026-11-25T09:14:19Z",
+  "updated_at": "2026-11-25T09:17:29Z",
   "files": {
     ".commit-build/convert_test.py": {
       "role": "observe",
@@ -971,9 +971,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "32dfc71b819f03af2caf146d3ca7fe1cb7ab1656e419ce2a23fe3a6d93a5a9e8",
-      "size": 227962,
-      "normalized_sha256": "32dfc71b819f03af2caf146d3ca7fe1cb7ab1656e419ce2a23fe3a6d93a5a9e8"
+      "sha256": "0f05917059b59796441e6559ef03fb80dfa4c132836cb5b4d4ef3772a725f183",
+      "size": 228371,
+      "normalized_sha256": "0f05917059b59796441e6559ef03fb80dfa4c132836cb5b4d4ef3772a725f183"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -7540,6 +7540,12 @@
       "sha256": "e2f7fe95941be4ca69a5e239ff724b530934b8525e4cb5dcde41653bb79c6636",
       "size": 3410,
       "normalized_sha256": "e2f7fe95941be4ca69a5e239ff724b530934b8525e4cb5dcde41653bb79c6636"
+    },
+    "scripts/bench_map_payload.py": {
+      "role": "index",
+      "sha256": "331ce8c935bfb893fe0e4b20d655f3944afbddba63eaa22ef6a2db2e47336840",
+      "size": 4886,
+      "normalized_sha256": "331ce8c935bfb893fe0e4b20d655f3944afbddba63eaa22ef6a2db2e47336840"
     },
     "scripts/build-frontend.mjs": {
       "role": "index",
