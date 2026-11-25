@@ -7,6 +7,9 @@
   兜底路径；
 - 审计端点 ``POST /api/plugins/fvtt-world-import/inspect``：报告字段、
   world.json 校验（system/coreVersion/结构）、体积上限与登录门；
+- inspect 的 actors 条目级效果三档分级：dnd5e 引擎在场时如实分档
+  （sixian：16 条 change 全接入数值 / 0 条已记录），引擎缺席时整体回落
+  ``stored``（显式降级用例，用 monkeypatch 顶掉引擎，任何执行顺序都稳定）；
 - 落库端点 ``POST /api/plugins/fvtt-world-import/rooms/<id>/run``：走
   Flask test client + 真实 veil-map ``map_service``，落盘后逐场景核对
   grid_size/grid_offset/calibration、墙/光/棋子计数、
@@ -33,12 +36,33 @@ from flask import Flask
 from trpg_server.plugins import runtime as plugin_runtime
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-PLUGIN_DIR = REPO_ROOT / "data" / "plugins" / "fvtt-world-import"
-VEIL_ENTRY = REPO_ROOT / "data" / "plugins" / "veil-map" / "entry.py"
+PLUGIN_ROOT = REPO_ROOT / "data" / "plugins"
+PLUGIN_DIR = PLUGIN_ROOT / "fvtt-world-import"
+DND5E_DIR = PLUGIN_ROOT / "dnd5e"
+VEIL_ENTRY = PLUGIN_ROOT / "veil-map" / "entry.py"
 FVTT_ENTRY = PLUGIN_DIR / "entry.py"
-if str(PLUGIN_DIR) not in sys.path:
-    sys.path.insert(0, str(PLUGIN_DIR))
 
+
+def _ensure_import_paths(*directories: Path) -> None:
+    """把这些插件目录补进 ``sys.path``：幂等，且不依赖用例执行顺序。
+
+    ``convert_actors.effect_key_tier`` 的三档分级口径来自 dnd5e 插件的镜像
+    schema（``dnd5e_plugin.effect_changes``）。dnd5e 是**运行期才装配**的可选
+    依赖，这里若只补 fvtt-world-import 一个目录，那么「单跑本文件」时引擎拿不
+    到 → 16 条 change 全落 ``stored``（0 接入 / 16 已记录）；只有恰好排在别的
+    dnd5e 用例之后才「碰巧」正确。两个目录一起补，任何顺序结果一致；
+    自检：``test_inspect_reports_sixian_plan``（引擎在）+ ``…_without_effect_
+    engine``（引擎缺席的显式降级）。
+    """
+    for directory in directories:
+        entry = str(directory)
+        if entry not in sys.path:
+            sys.path.insert(0, entry)
+
+
+_ensure_import_paths(PLUGIN_DIR, DND5E_DIR)
+
+from fvtt_world_import import convert_actors as ca  # noqa: E402
 from fvtt_world_import import convert_scenes as cs  # noqa: E402
 from fvtt_world_import import world_package as wp  # noqa: E402
 
@@ -760,6 +784,38 @@ def test_inspect_reports_sixian_plan(app_env):
     assert data["actor_item_effects_full"] == 16
     assert data["actor_item_effects_stored"] == 0
     assert data["actor_item_effects_unsupported"] == 0
+
+
+def test_inspect_reports_sixian_plan_without_effect_engine(app_env, monkeypatch):
+    """引擎缺席时的**显式**降级：三档分级整体回落 ``stored``（一条都不丢）。
+
+    这是 ``test_inspect_reports_sixian_plan`` 的反面。dnd5e 插件是运行期才装配
+    的可选依赖：拿不到镜像 schema 时 ``effect_key_tier`` 一律按「已记录」处理
+    （不猜、不丢），场景 / 墙 / 光计数与 warnings 完全不受影响。这里用
+    monkeypatch 顶掉 ``convert_actors._effect_engine``，所以本用例**不依赖**
+    ``sys.path`` 里有没有 dnd5e，任何执行顺序都稳定。
+    """
+    monkeypatch.setattr(ca, "_effect_engine", lambda: None)
+    client, _app, _rooms, _socket = app_env()
+    rv = _upload(client, "/api/plugins/fvtt-world-import/inspect", SIXIAN_ZIP)
+    assert rv.status_code == 200
+    data = rv.get_json()["data"]
+    # 场景侧口径与效果引擎无关：6 场景 / 482 墙 / 200 光 / 0 棋子。
+    assert data["scenes"] == 6 and data["convertible_scenes"] == 6
+    assert data["tokens"] == 0 and data["walls"] == 482 and data["lights"] == 200
+    assert data["warnings"] == ["journal 集合为空库，没有可转换的 journal 条目。"]
+    # 14 条效果照样挂上（挂载不经过引擎），16 条 change 全部落到「已记录」。
+    assert data["actor_item_effects"] == 14
+    assert data["actor_item_effects_imported"] == 14
+    assert data["actor_item_effects_full"] == 0
+    assert data["actor_item_effects_stored"] == 16
+    assert data["actor_item_effects_unsupported"] == 0
+    assert data["notes"] == [
+        "已导入 14 条条目级效果（transfer buff），共 16 条改动（change）："
+        "0 条接入数值（AC/先攻/豁免/攻击/抗性/速度…）、"
+        "16 条已记录但当前没有消费方（模块 flags / Token 外观 / 物品活动 / 分速等，卡面效果页签可查）、"
+        "0 条在镜像模型之外（原文保留）。"
+    ]
 
 
 @pytest.mark.parametrize(
