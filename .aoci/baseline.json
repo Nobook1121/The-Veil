@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-19T12:06:21Z",
-  "updated_at": "2026-11-25T09:17:29Z",
+  "updated_at": "2026-11-25T13:09:16Z",
   "files": {
     ".commit-build/convert_test.py": {
       "role": "observe",
@@ -971,9 +971,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "0f05917059b59796441e6559ef03fb80dfa4c132836cb5b4d4ef3772a725f183",
-      "size": 228371,
-      "normalized_sha256": "0f05917059b59796441e6559ef03fb80dfa4c132836cb5b4d4ef3772a725f183"
+      "sha256": "340678a725993eb8fd9fb24b8c2bb479bb3caf1af4c7851205f4a0d00652e4ec",
+      "size": 228751,
+      "normalized_sha256": "340678a725993eb8fd9fb24b8c2bb479bb3caf1af4c7851205f4a0d00652e4ec"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -7540,6 +7540,12 @@
       "sha256": "e2f7fe95941be4ca69a5e239ff724b530934b8525e4cb5dcde41653bb79c6636",
       "size": 3410,
       "normalized_sha256": "e2f7fe95941be4ca69a5e239ff724b530934b8525e4cb5dcde41653bb79c6636"
+    },
+    "scripts/bench_map_lighting.html": {
+      "role": "index",
+      "sha256": "18f231d9c0ad509609dc2d3c3d1e881527f4f590bd2d992b150158008708036f",
+      "size": 6026,
+      "normalized_sha256": "b2ae3bf827bc5e4a73368e1db97d46168a43e261d4496223d1a0018e05e3762b"
     },
     "scripts/bench_map_payload.py": {
       "role": "index",
