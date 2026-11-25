@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-19T12:06:21Z",
-  "updated_at": "2026-11-24T14:04:33Z",
+  "updated_at": "2026-11-25T02:44:15Z",
   "files": {
     ".commit-build/convert_test.py": {
       "role": "observe",
@@ -971,9 +971,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "2e90eb542e5a21182c58209cd6d77a37050ba8a4431e893fec5d4d3ec317938e",
-      "size": 217358,
-      "normalized_sha256": "2e90eb542e5a21182c58209cd6d77a37050ba8a4431e893fec5d4d3ec317938e"
+      "sha256": "2c95dbb4e984f695cef4b6bc6bced4733ac99031613af0895ac789c90565eddd",
+      "size": 227522,
+      "normalized_sha256": "2c95dbb4e984f695cef4b6bc6bced4733ac99031613af0895ac789c90565eddd"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1049,9 +1049,9 @@
     },
     "backend/trpg_server/agents/http_retry.py": {
       "role": "index",
-      "sha256": "449140eec473bfe0d3a4b08aed4b2a61e2e4d310c90b37a329a755af75b7e0b9",
-      "size": 5027,
-      "normalized_sha256": "567822e3799768629434a51e96aa30352b8c006fff8f5f13b7c23f6948b19143"
+      "sha256": "9e44b9c5dba99fc9c94b769bd512525ead727add70cebd4cf0d0059a8a1b7334",
+      "size": 6350,
+      "normalized_sha256": "67415ff45b59ef33fe8312ed0e695fbe336e4d3cbabc35964bd9bd2e76059134"
     },
     "backend/trpg_server/agents/knowledge_base.py": {
       "role": "index",
@@ -1121,9 +1121,9 @@
     },
     "backend/trpg_server/agents/narrative/generate_ai.py": {
       "role": "index",
-      "sha256": "692920736e42bcc4bbb88f349af59f2975fe9b6fa9bfede63eecd7933f065582",
-      "size": 12349,
-      "normalized_sha256": "0301e72078fe8b56f8c63c1263746d785dd2e25ada3f52c5684a70be0242a909"
+      "sha256": "fa557b21db537e9c0a5aff8559da9d5d428ffe7e1d7c9b74929f3d94479e095b",
+      "size": 12381,
+      "normalized_sha256": "c82b7b347d7ecea61ee1142aec6aa4e1ce006faec24534aebaf4e538e4538b84"
     },
     "backend/trpg_server/agents/narrative/guards.py": {
       "role": "index",
@@ -1295,9 +1295,9 @@
     },
     "backend/trpg_server/agents/player_agent.py": {
       "role": "index",
-      "sha256": "70ec09f034a68ce95f9f55d2996925c2a86f8b168e8e6c8e03b1351a0db9e3fb",
-      "size": 13919,
-      "normalized_sha256": "70ec09f034a68ce95f9f55d2996925c2a86f8b168e8e6c8e03b1351a0db9e3fb"
+      "sha256": "668fa9610314066e2e637ee73efe9850b49a6560f9682236bde936605e86b9bd",
+      "size": 14027,
+      "normalized_sha256": "668fa9610314066e2e637ee73efe9850b49a6560f9682236bde936605e86b9bd"
     },
     "backend/trpg_server/agents/player_roll.py": {
       "role": "index",
@@ -1317,11 +1317,17 @@
       "size": 11654,
       "normalized_sha256": "44403a0d3285b28d0a4bd30d8e056adeaefc6bbabc4f735d10690fd54ac6ff03"
     },
+    "backend/trpg_server/agents/rate_limit.py": {
+      "role": "index",
+      "sha256": "4197f7e7144e46aa925d13188c1f5e035fe1b6918f9ecfdfb727ce98d76db46c",
+      "size": 12144,
+      "normalized_sha256": "4197f7e7144e46aa925d13188c1f5e035fe1b6918f9ecfdfb727ce98d76db46c"
+    },
     "backend/trpg_server/agents/responses_transport.py": {
       "role": "index",
-      "sha256": "58e1a407100fb42a2f88ee78f1472c2587b792e624efe239a7f4a723242d59f8",
-      "size": 9289,
-      "normalized_sha256": "e74a6a6028a69ec49152cc12ccfc175847ad42c124d911bb253a493303537ee4"
+      "sha256": "f2216b0eaa3c09497f8069e26ff16a134609a25faba095fa31d09c9175e9d0d8",
+      "size": 9506,
+      "normalized_sha256": "7a36dc4bb742b51c8c7d1cf53953e8c25399ae3fad96800661982318fbcd36c2"
     },
     "backend/trpg_server/agents/room_state.py": {
       "role": "index",
@@ -1547,9 +1553,9 @@
     },
     "backend/trpg_server/agents/turn_pipeline.py": {
       "role": "index",
-      "sha256": "831a9b23305d8526d426ec845b84336be85fd20bd7dbeef7fb62be7c3ce921c2",
-      "size": 111970,
-      "normalized_sha256": "356ef085c30a4085855b2e9cdddc14a499997770bbab2b8325ebc58ab5421937"
+      "sha256": "39df082b8c3a6f37d013c69f54a9d01ad723e623dd623f7189484c0354a906a9",
+      "size": 110325,
+      "normalized_sha256": "39df082b8c3a6f37d013c69f54a9d01ad723e623dd623f7189484c0354a906a9"
     },
     "backend/trpg_server/agents/vector_migration.py": {
       "role": "index",
@@ -1571,9 +1577,9 @@
     },
     "backend/trpg_server/ai_admin.py": {
       "role": "index",
-      "sha256": "c61e049e302267914f348c00049dd1d3a6a31c6fc8637f263df1e7ebbb2a00c6",
-      "size": 9489,
-      "normalized_sha256": "6278cb872a4daf1eb339326b9d07c191563a1f32010498c84817c9d3a7750b91"
+      "sha256": "551b254d08d395f79f7e209d8d464b595f140c6a72bc43e7ae9cc6c9dfcf8090",
+      "size": 9521,
+      "normalized_sha256": "310e9f5a4767faa96cfaa4c7f96487022e5f03608c4be1116b00c728189ab6f1"
     },
     "backend/trpg_server/ai_capabilities.py": {
       "role": "index",
@@ -1583,9 +1589,9 @@
     },
     "backend/trpg_server/ai_platform_config.py": {
       "role": "index",
-      "sha256": "9a64b57db3fbe6aa54609be447f0679e67d34a1f77026652147906513f1f5fc3",
-      "size": 4226,
-      "normalized_sha256": "d89087721b1dd5ebbb9b563ab60e013c4e39832661f5a2886b22c1e32e860ec8"
+      "sha256": "562ed65376a5d829c012285ca5e16cd0e0cb4cc656d2d493cd18b5c33ad55ac5",
+      "size": 8807,
+      "normalized_sha256": "b3b285de846fded0259ac116b0750adc8f1e0d93e00459da8375c1220e56e5e8"
     },
     "backend/trpg_server/ai_platform_resolver.py": {
       "role": "index",
@@ -1613,9 +1619,9 @@
     },
     "backend/trpg_server/character_ai.py": {
       "role": "index",
-      "sha256": "d09f735beda628e69d016b6d01e67c108c115e313a23b0ddc041f358f645170c",
-      "size": 18864,
-      "normalized_sha256": "aae85d46c02da6f0b2390feb26b1b66e3b639b44034c0203bc37359eb7f0ddf5"
+      "sha256": "96583b8956af92f490c63c19e2cfbd6ba4bafbb5a1400a321b72a5a251a51023",
+      "size": 18896,
+      "normalized_sha256": "9259791606c6b8ceeeee782865d39ec47401e861f58dbd9563d70985e7b72f5d"
     },
     "backend/trpg_server/character_card_io.py": {
       "role": "index",
@@ -1805,9 +1811,9 @@
     },
     "backend/trpg_server/immersive/director.py": {
       "role": "index",
-      "sha256": "59b06b2b90131a6ed857cb885239a156be326afb7ea74870388a716f793c8fcc",
-      "size": 21929,
-      "normalized_sha256": "60fe98735cf685512b134524c76b360f0806de25a26952a24c30b844e56fbf61"
+      "sha256": "a97cf6b116f29cdb14576b14afa360a768ef50c09bfcdba3db3793157da3492f",
+      "size": 21998,
+      "normalized_sha256": "71b6f419a8efbf613707b015d2838f1b77556edce0bf55b3bf0c407c290c288e"
     },
     "backend/trpg_server/immersive/director_schema.py": {
       "role": "index",
@@ -1859,9 +1865,9 @@
     },
     "backend/trpg_server/immersive/illustration_director.py": {
       "role": "index",
-      "sha256": "6e2ca3ee2aa9b71c34207a81d6108de11fc2d023798a7764ebf68385a9744869",
-      "size": 15366,
-      "normalized_sha256": "68d0b12f5e9c517fc88d355dd3a4e559218772bc5183cc2f09fca1c9f39a99bb"
+      "sha256": "d6f3bd5a35ddcc7243aa196e160601c45632ee9938b59f53f87fe8c6e6e23628",
+      "size": 15435,
+      "normalized_sha256": "860e10374f02b14a2fcc31290f5bd37a1acf65f4a5339c273ae5129c08e1263e"
     },
     "backend/trpg_server/immersive/image_platforms.py": {
       "role": "index",
@@ -2118,9 +2124,9 @@
     },
     "backend/trpg_server/props/draft.py": {
       "role": "index",
-      "sha256": "3383850fc15686758c50ae73f07ee9fb81749270ff68ab3f090362c45800de57",
-      "size": 9123,
-      "normalized_sha256": "3383850fc15686758c50ae73f07ee9fb81749270ff68ab3f090362c45800de57"
+      "sha256": "ab1c6abb32166e0dc290fd57eaa8010157020a5f39dae4d97c46a86761fa6c9a",
+      "size": 9166,
+      "normalized_sha256": "ab1c6abb32166e0dc290fd57eaa8010157020a5f39dae4d97c46a86761fa6c9a"
     },
     "backend/trpg_server/props/image.py": {
       "role": "index",
@@ -2758,9 +2764,9 @@
     },
     "backend/trpg_server/routes/chat_helpers.py": {
       "role": "index",
-      "sha256": "bfadd219babc0e46a74c14f377d0936d052623a3739940577f38d60ec375c126",
-      "size": 41399,
-      "normalized_sha256": "5183ad0051f1939ad4d7157735ef27cb71d5cf836fc931aa65abdb69c2ecb502"
+      "sha256": "4dd554cb3fde1796f1e6993b7ba3d7f7780fef7b8f31e7b4b066ec3ef12b0987",
+      "size": 41581,
+      "normalized_sha256": "d164fbfc9442cf85752c9398822874635cfd83a2318920049a0ae956f3cc4d0a"
     },
     "backend/trpg_server/routes/combat.py": {
       "role": "index",
@@ -2770,9 +2776,9 @@
     },
     "backend/trpg_server/routes/config.py": {
       "role": "index",
-      "sha256": "59e195ae5438eb8411e2c6d114329db3b701a133b80a442204a90721e8709f23",
-      "size": 28379,
-      "normalized_sha256": "b43952f0fbd6e273766396bf98b1be6c9bcd166a2ce54e8b48d9ba0a354f5f4c"
+      "sha256": "ef2bb3c8775bc81f88f417e0515aa2be3d7ee268c7f6a1dc970873f02da740c1",
+      "size": 29900,
+      "normalized_sha256": "1205612485e15c35c0c1bc16938ac39f06c5dc772172ca1e065a9d38bc0d2250"
     },
     "backend/trpg_server/routes/dice_rolls.py": {
       "role": "index",
@@ -2908,27 +2914,27 @@
     },
     "backend/trpg_server/routes/scenario_imports.py": {
       "role": "index",
-      "sha256": "8627fa24884d051c973734c76c7d28867b5f5d7e26ae59c91bea141623ce7679",
-      "size": 18324,
-      "normalized_sha256": "f90da8adf7d2848fbe14243b488848a68a1072eb5364158f5cce2f67d0914ec6"
+      "sha256": "acbfefa99718fcfdfa0aee1ed5ad8a24880c79ed966f88e82b063c2d2f6bbee5",
+      "size": 21638,
+      "normalized_sha256": "831611a8d59137a2875aa5fee9ca812ed2c5d0a62337ffb5cbc78527c1d80975"
     },
     "backend/trpg_server/routes/scenario_summary.py": {
       "role": "index",
-      "sha256": "fa2570cedec521cbfd34de67eede4b6e8ad95082e81d4fe0cbd3e3b3c20cf57f",
-      "size": 8227,
-      "normalized_sha256": "5931ea47b3d806fede5d8a87d070b00a6c385afbd40794c3efc655c105325ed3"
+      "sha256": "d47e107fd64c81a7e9e07569428f68dd4698ab2fa287c5f5a84b944f8d1152c8",
+      "size": 8276,
+      "normalized_sha256": "c7aaf8f1eca4660fc44d7a9518a7328f230e60eac06e7cb4558108d62a10ae91"
     },
     "backend/trpg_server/routes/scenarios.py": {
       "role": "index",
-      "sha256": "c93613b053688b9614d10034c7d9b0481c45c4e14591b5e3d1f708af4283258e",
-      "size": 40000,
-      "normalized_sha256": "c01d73640217f9ce17ba560ac4699e06986025d74bded3d1f3ad588ddb2bca56"
+      "sha256": "1b3607614eacadc8e1b4e7aea82a1ca57b4bf4a33c533381102c9afe07441b1e",
+      "size": 42208,
+      "normalized_sha256": "8b43ca57fa1902b6d1c4918c07c14252117f5314e38526b3fcd6f36cba197851"
     },
     "backend/trpg_server/routes/setup.py": {
       "role": "index",
-      "sha256": "86c588943bf936a2c9d43df38119fae465a31058ddfaad01f679e3192ac693f5",
-      "size": 22296,
-      "normalized_sha256": "862d1088a3d854e12c74253c7fdc4095787225a615c5681ed5c8cdffab24b91a"
+      "sha256": "0afdf4b5135ff4f89df7b4e1c917721a69f1da1f1b7d81e1c9b235a520ab1a92",
+      "size": 22336,
+      "normalized_sha256": "7ecdf3c1d750155eea8f83548dacb9b3f6c9f98c577cbdecfbb81e1eecf75475"
     },
     "backend/trpg_server/routes/site_agent.py": {
       "role": "index",
@@ -3124,9 +3130,9 @@
     },
     "backend/trpg_server/ruleset/coc7/rules.py": {
       "role": "index",
-      "sha256": "3165656d051fe6791ea7824234b02feaa669e150a787f49f94923f22732d2b81",
-      "size": 11835,
-      "normalized_sha256": "3165656d051fe6791ea7824234b02feaa669e150a787f49f94923f22732d2b81"
+      "sha256": "4e8005d1a981d3b1854eb2a6a57e3be41495939cf3023de93f92b97fc017e73f",
+      "size": 13689,
+      "normalized_sha256": "4e8005d1a981d3b1854eb2a6a57e3be41495939cf3023de93f92b97fc017e73f"
     },
     "backend/trpg_server/ruleset/coc7/sanity.py": {
       "role": "index",
@@ -3286,9 +3292,9 @@
     },
     "backend/trpg_server/scenario_import_ai.py": {
       "role": "index",
-      "sha256": "71694545d18a13e3f4992c2a7a6c2ca5bee153fe9758d2d0d3201892bf3613e8",
-      "size": 80567,
-      "normalized_sha256": "71694545d18a13e3f4992c2a7a6c2ca5bee153fe9758d2d0d3201892bf3613e8"
+      "sha256": "de5a99d134c470151e0f8212d5e2ab3a5715f086da328c869b827c32495d0f24",
+      "size": 93095,
+      "normalized_sha256": "de5a99d134c470151e0f8212d5e2ab3a5715f086da328c869b827c32495d0f24"
     },
     "backend/trpg_server/scenario_import_jobs.py": {
       "role": "index",
@@ -3298,21 +3304,27 @@
     },
     "backend/trpg_server/scenario_import_pipeline.py": {
       "role": "index",
-      "sha256": "af1357aefbe6a2b3c1525c60e735e096c8a38ac439debca2f1f7fc6a906b6760",
-      "size": 33137,
-      "normalized_sha256": "bea30112ced0d2bf38f21bdd7e5d4103b4bd0d37db5708dd49e527351d23a7ee"
+      "sha256": "320159d2b5c9af55d0be710dba59bfc181ec9f871a2f529969e21e5a647b362d",
+      "size": 33961,
+      "normalized_sha256": "915e4bbf27d978e070ccaf695d3b8501c127f9037fa776e8c4b753b99b9c7e51"
     },
     "backend/trpg_server/scenario_import_publish.py": {
       "role": "index",
-      "sha256": "d6365c6501aeeb0658187546bf7489e1ea23d935175e10bf316066db7c651336",
-      "size": 6617,
-      "normalized_sha256": "d6365c6501aeeb0658187546bf7489e1ea23d935175e10bf316066db7c651336"
+      "sha256": "ac240ffcc3168678b9539dd361b1c1b14cbc420a38c03bf3c934947c1ecfe8b6",
+      "size": 7263,
+      "normalized_sha256": "ac240ffcc3168678b9539dd361b1c1b14cbc420a38c03bf3c934947c1ecfe8b6"
     },
     "backend/trpg_server/scenario_importer.py": {
       "role": "index",
       "sha256": "d75bbb8d6965d1d8f539e65bad55ecb574021b4c59f2f0b3281bf6fb6db088e6",
       "size": 19350,
       "normalized_sha256": "6975571a0c7498f9615c5bdd30a376d683a53a5e687e63549841f16598b9e9b7"
+    },
+    "backend/trpg_server/scenario_package.py": {
+      "role": "index",
+      "sha256": "0e0163f1d73ba56be583d3e5f7b8473ee99d5158fde60f881b9ebadc4cfd3833",
+      "size": 21268,
+      "normalized_sha256": "0e0163f1d73ba56be583d3e5f7b8473ee99d5158fde60f881b9ebadc4cfd3833"
     },
     "backend/trpg_server/scenario_service.py": {
       "role": "index",
@@ -3322,9 +3334,9 @@
     },
     "backend/trpg_server/scenario_store.py": {
       "role": "index",
-      "sha256": "582cdf9aac6356cfbe464c489a92ec9af1aa6cb556d836e15997c13774219f9e",
-      "size": 43974,
-      "normalized_sha256": "508539d66f28e444946b009e48cc4eb6a9b9fb4c32729edb766d5f9e3e6f3122"
+      "sha256": "b9f877aa89cc88a24979fe61c29a516fc629faafb7f446d3453b9f1944ae4a4b",
+      "size": 44426,
+      "normalized_sha256": "b9f877aa89cc88a24979fe61c29a516fc629faafb7f446d3453b9f1944ae4a4b"
     },
     "backend/trpg_server/security.py": {
       "role": "index",
@@ -3352,9 +3364,9 @@
     },
     "backend/trpg_server/site_agent.py": {
       "role": "index",
-      "sha256": "c8aad98f2e8b9b838fc11c04c519c80fb2bd0afc11df826ce1adeb90b154a176",
-      "size": 21307,
-      "normalized_sha256": "33a2912b19a7bca1d4b36fe84281ee3e5701fe51cee3d3f9897210d04a7c7391"
+      "sha256": "e3b44059a3ecd571e77811c7d251729b3f36f271b094bb345722981f6102d066",
+      "size": 21382,
+      "normalized_sha256": "05525dd40c822df7f8a1914469ee9137332b03c470732d8614c893e1550d1c84"
     },
     "backend/trpg_server/site_agent_auth.py": {
       "role": "index",
@@ -3454,15 +3466,21 @@
     },
     "backend/trpg_server/socket_events.py": {
       "role": "index",
-      "sha256": "f09ed6385ab1177a70307ee77db0cd8218da75c9fa65cea571b75f9d90eb25fe",
-      "size": 17640,
-      "normalized_sha256": "f61b5fd90cefd538e294493d65a5e81b88d711ce0b4787bd4244af32a76524e4"
+      "sha256": "acbe037cf0ace7be667d4dcbbc9b35564896a89ad8d02e63c27fb6856bc86c44",
+      "size": 18655,
+      "normalized_sha256": "02134a6a2f32fe97dd458384fecf2fd634ab41096bd3ac8e4c213a2154604d6c"
+    },
+    "backend/trpg_server/update_apply.py": {
+      "role": "index",
+      "sha256": "7dffb717a684fbaee43871aef3b25cd35e15f3dc843c120f91c9957f17368fa5",
+      "size": 6919,
+      "normalized_sha256": "7dffb717a684fbaee43871aef3b25cd35e15f3dc843c120f91c9957f17368fa5"
     },
     "backend/trpg_server/update_service.py": {
       "role": "index",
-      "sha256": "221a7c500cf00aca95678028da963070235d6978abe308962c44db2c2fd61f49",
-      "size": 16419,
-      "normalized_sha256": "221a7c500cf00aca95678028da963070235d6978abe308962c44db2c2fd61f49"
+      "sha256": "2d1cdb182bc178c10881244ecda0f7f61a8c581c519ecf10e416f6a4e781abda",
+      "size": 21120,
+      "normalized_sha256": "2d1cdb182bc178c10881244ecda0f7f61a8c581c519ecf10e416f6a4e781abda"
     },
     "backend/trpg_server/user_admin.py": {
       "role": "index",
@@ -3526,9 +3544,9 @@
     },
     "backend/trpg_server/version.py": {
       "role": "index",
-      "sha256": "10126857ba157dc52262a98752e0fbd15c0af1c30440a135f06a077e0213a669",
+      "sha256": "6af813cd84421ac143c3cbf0075fcfbb7adc769a0cb5e1deef361c6b739995d1",
       "size": 780,
-      "normalized_sha256": "10126857ba157dc52262a98752e0fbd15c0af1c30440a135f06a077e0213a669"
+      "normalized_sha256": "6af813cd84421ac143c3cbf0075fcfbb7adc769a0cb5e1deef361c6b739995d1"
     },
     "backend/trpg_server/voice/__init__.py": {
       "role": "index",
@@ -3700,9 +3718,9 @@
     },
     "config/templates/roles/kp.md": {
       "role": "index",
-      "sha256": "72e4e1d9c789b63ad8b75a7764baf0415c8364d173ee1b6a2846c51136c737eb",
-      "size": 8552,
-      "normalized_sha256": "72e4e1d9c789b63ad8b75a7764baf0415c8364d173ee1b6a2846c51136c737eb"
+      "sha256": "84763022f3c399d611090993ee5878e0764a89992ec6612b153369965262de5b",
+      "size": 9543,
+      "normalized_sha256": "94cb932670e0cf381b5c120d4852b2084cd10513d99e529d19058a9ff5c351e2"
     },
     "data/assets/aiplatform/aliyun.png": {
       "role": "index",
@@ -4166,9 +4184,9 @@
     },
     "data/character_skills.json": {
       "role": "index",
-      "sha256": "d906ac55ce2805b53cff42ab4221e0b586a62a044564fa4bfb068921f63a4e7a",
+      "sha256": "21701078f6cf8ed5628277ac7dccad3232da6efb389ff8be093722df7d6e102d",
       "size": 27398,
-      "normalized_sha256": "3bbd1e8847f020c1e32111f85a0fc4a29f508051f3cb2cc803fa3af47001f0da"
+      "normalized_sha256": "1c8120a883acc92daebb1a232951a94fc65d633a3f180e35939095bf453d2256"
     },
     "data/occupations/builtin/accountant.json": {
       "role": "index",
@@ -4916,9 +4934,9 @@
     },
     "data/plugins/dnd5e-vtt/entry.py": {
       "role": "index",
-      "sha256": "b63df41758bd3d03c5066a0ea3a923576f8dfce7b5f7685060d3dcdc2a755a8c",
-      "size": 69546,
-      "normalized_sha256": "319a43b8d4e05c23e6f8cc1f93b7b20ad93cb7a43bb23baf3cd94e9579bf8b4a"
+      "sha256": "bfa74a9f27f1a4a3faecd214ae5473af12842726bfb6bf90296bd50ef9a84a9e",
+      "size": 81882,
+      "normalized_sha256": "bfa74a9f27f1a4a3faecd214ae5473af12842726bfb6bf90296bd50ef9a84a9e"
     },
     "data/plugins/dnd5e-vtt/plugin.json": {
       "role": "index",
@@ -4928,15 +4946,15 @@
     },
     "data/plugins/dnd5e-vtt/ui/dnd5e-vtt.css": {
       "role": "index",
-      "sha256": "76b7216354b82cd4525ab23f43db8b395bac0157cadddd88150ea5468d42bfea",
-      "size": 43726,
-      "normalized_sha256": "76b7216354b82cd4525ab23f43db8b395bac0157cadddd88150ea5468d42bfea"
+      "sha256": "247779e863fb3dd3efca8a47ecbed88e21cec4806d9bf8857bd5b2d853b576fa",
+      "size": 45471,
+      "normalized_sha256": "247779e863fb3dd3efca8a47ecbed88e21cec4806d9bf8857bd5b2d853b576fa"
     },
     "data/plugins/dnd5e-vtt/ui/dnd5e-vtt.js": {
       "role": "index",
-      "sha256": "deacaabd3e6a86601fe6723401a84c0bf70a16d9635aac3caf0e15bfe9e028bb",
-      "size": 168189,
-      "normalized_sha256": "2cbbd199da3d2134808a1ab620a197a63b5c7438d475357620104ade85d4243d"
+      "sha256": "22d25644ff6c9719bb03c96b578523ba1a1ae40a3a572c02b0a4f54be8e24b39",
+      "size": 171336,
+      "normalized_sha256": "9a336297f590d0b4c24c8cf07228a9218332e37c5ee700aec50c77678ebca3c1"
     },
     "data/plugins/dnd5e/NOTICE-KIWEE.md": {
       "role": "index",
@@ -4958,15 +4976,15 @@
     },
     "data/plugins/dnd5e/dnd5e_plugin/checks.py": {
       "role": "index",
-      "sha256": "8166f4c4bccc5cdadd5d8b13df46ee25fb080d15547dacb8ab1f06f96757196e",
-      "size": 7869,
-      "normalized_sha256": "8166f4c4bccc5cdadd5d8b13df46ee25fb080d15547dacb8ab1f06f96757196e"
+      "sha256": "aa054340817431d2885dfb0ed0a49918dc6840bf496dfb6017660b927b66a7ce",
+      "size": 23585,
+      "normalized_sha256": "aa054340817431d2885dfb0ed0a49918dc6840bf496dfb6017660b927b66a7ce"
     },
     "data/plugins/dnd5e/dnd5e_plugin/combat.py": {
       "role": "index",
-      "sha256": "57d7bff20165928521310d7428e6369c03e5b152e912a0b76c14275df91cd732",
-      "size": 50830,
-      "normalized_sha256": "57d7bff20165928521310d7428e6369c03e5b152e912a0b76c14275df91cd732"
+      "sha256": "ecefe97a23a63a826323824c2860a5f55f68ce90721a254ccd3116342d4f2269",
+      "size": 75011,
+      "normalized_sha256": "ecefe97a23a63a826323824c2860a5f55f68ce90721a254ccd3116342d4f2269"
     },
     "data/plugins/dnd5e/dnd5e_plugin/content_search.py": {
       "role": "index",
@@ -4974,17 +4992,35 @@
       "size": 5282,
       "normalized_sha256": "b982c13f79f5944cfff871c0925cd3737fa86973b01745f9504487f019447c1e"
     },
+    "data/plugins/dnd5e/dnd5e_plugin/effect_changes.py": {
+      "role": "index",
+      "sha256": "5f129c2c92bcd0071466a868a3f43d8e1e701319d3e68206505c5f1a2307713b",
+      "size": 118130,
+      "normalized_sha256": "f059b5eb4a8439e9615754cc175f084262a098dca968cbb93e3baf63a7cc1bd6"
+    },
+    "data/plugins/dnd5e/dnd5e_plugin/effect_runtime.py": {
+      "role": "index",
+      "sha256": "7a0e240627ad2f60585e35d391dca16fc720fc0a3f45012b327f0ff0ea4eba69",
+      "size": 76184,
+      "normalized_sha256": "7a0e240627ad2f60585e35d391dca16fc720fc0a3f45012b327f0ff0ea4eba69"
+    },
     "data/plugins/dnd5e/dnd5e_plugin/effects.py": {
       "role": "index",
-      "sha256": "64b7577ffb90fcf3894aea2d77bd7782b59d4157eb7af337dcaaa9d24ae5bf13",
-      "size": 15559,
-      "normalized_sha256": "64b7577ffb90fcf3894aea2d77bd7782b59d4157eb7af337dcaaa9d24ae5bf13"
+      "sha256": "3b85ff544dd34e561ca7b581a5eeed89d5bd452c3a29934803759a24b1ff25e8",
+      "size": 17168,
+      "normalized_sha256": "6fc2d1475daa7dd6212f6615a080fbe4d08f0f0d729b37920e1bba2ea185d318"
     },
     "data/plugins/dnd5e/dnd5e_plugin/encounter.py": {
       "role": "index",
       "sha256": "59643df0b610c0086297a37f80809b2d8c33951beee405eea8fb53a3c174ec35",
       "size": 8197,
       "normalized_sha256": "59643df0b610c0086297a37f80809b2d8c33951beee405eea8fb53a3c174ec35"
+    },
+    "data/plugins/dnd5e/dnd5e_plugin/formula.py": {
+      "role": "index",
+      "sha256": "6d38b1685ab2a2392080390a76f08458d6f00b831d56bb331ef16d65a064a1ea",
+      "size": 37505,
+      "normalized_sha256": "6d38b1685ab2a2392080390a76f08458d6f00b831d56bb331ef16d65a064a1ea"
     },
     "data/plugins/dnd5e/dnd5e_plugin/house_rule_profiles.py": {
       "role": "index",
@@ -5006,9 +5042,9 @@
     },
     "data/plugins/dnd5e/dnd5e_plugin/kiwee/__init__.py": {
       "role": "index",
-      "sha256": "5c9b7aa43d84e00790b3a252a53ad798bba5437f57b1e468235f46ee51c6b9e1",
-      "size": 12382,
-      "normalized_sha256": "5c9b7aa43d84e00790b3a252a53ad798bba5437f57b1e468235f46ee51c6b9e1"
+      "sha256": "b4b2a8b813f0f7a8e3ec07bb7c09fec469943fd61afc73d861f2802268dbddc0",
+      "size": 14714,
+      "normalized_sha256": "b4b2a8b813f0f7a8e3ec07bb7c09fec469943fd61afc73d861f2802268dbddc0"
     },
     "data/plugins/dnd5e/dnd5e_plugin/kiwee/__main__.py": {
       "role": "index",
@@ -5024,9 +5060,9 @@
     },
     "data/plugins/dnd5e/dnd5e_plugin/kiwee/db.py": {
       "role": "index",
-      "sha256": "56bffd1fef59649e63c4b2a14f400628d3dd6b50fac42e392b8d57716fd9b9e5",
-      "size": 25421,
-      "normalized_sha256": "56bffd1fef59649e63c4b2a14f400628d3dd6b50fac42e392b8d57716fd9b9e5"
+      "sha256": "58c9511cb3dc757035cfedac1cb42d7309b1c5ebf129807d893103ad2163096b",
+      "size": 27629,
+      "normalized_sha256": "58c9511cb3dc757035cfedac1cb42d7309b1c5ebf129807d893103ad2163096b"
     },
     "data/plugins/dnd5e/dnd5e_plugin/kiwee/mechanics.py": {
       "role": "index",
@@ -5042,15 +5078,15 @@
     },
     "data/plugins/dnd5e/dnd5e_plugin/map_link.py": {
       "role": "index",
-      "sha256": "977370087f69bf98cbcbca0e3ac76d18256a0e1f9c5a1ddf8d0adee8b7c55b2b",
-      "size": 1766,
-      "normalized_sha256": "977370087f69bf98cbcbca0e3ac76d18256a0e1f9c5a1ddf8d0adee8b7c55b2b"
+      "sha256": "3b8b24a46115acb17c9509a2864a17533877e3e65946b10043596c7be6218b5f",
+      "size": 8778,
+      "normalized_sha256": "3b8b24a46115acb17c9509a2864a17533877e3e65946b10043596c7be6218b5f"
     },
     "data/plugins/dnd5e/dnd5e_plugin/progression.py": {
       "role": "index",
-      "sha256": "e23877dce33a05b5a5531931115e08652d4fb68c7908778a12697716e1edd573",
-      "size": 41826,
-      "normalized_sha256": "e23877dce33a05b5a5531931115e08652d4fb68c7908778a12697716e1edd573"
+      "sha256": "7f77374f308412cff2d9137de24c5f83f304ddd9f1dd37943bb31ea3c80fb367",
+      "size": 51848,
+      "normalized_sha256": "7f77374f308412cff2d9137de24c5f83f304ddd9f1dd37943bb31ea3c80fb367"
     },
     "data/plugins/dnd5e/dnd5e_plugin/rest.py": {
       "role": "index",
@@ -5060,15 +5096,15 @@
     },
     "data/plugins/dnd5e/dnd5e_plugin/rules.py": {
       "role": "index",
-      "sha256": "78a357aa8ad8770408586d662758e793f725413a7492b8642c8b0dbafc302462",
-      "size": 8018,
-      "normalized_sha256": "78a357aa8ad8770408586d662758e793f725413a7492b8642c8b0dbafc302462"
+      "sha256": "fa600cb248928523e244cebda8f123d29946a165bbc80fda721b9d4b0d1412a0",
+      "size": 8302,
+      "normalized_sha256": "fa600cb248928523e244cebda8f123d29946a165bbc80fda721b9d4b0d1412a0"
     },
     "data/plugins/dnd5e/dnd5e_plugin/schema.py": {
       "role": "index",
-      "sha256": "00c305b8891443c2439349d9fdf136df1f1d5fce913b4e0eb866a3c7520f7185",
-      "size": 13394,
-      "normalized_sha256": "00c305b8891443c2439349d9fdf136df1f1d5fce913b4e0eb866a3c7520f7185"
+      "sha256": "64ddd0eeced00c23916fcd2abdd775623d81b63e4ce2f971858319f8decee852",
+      "size": 21985,
+      "normalized_sha256": "64ddd0eeced00c23916fcd2abdd775623d81b63e4ce2f971858319f8decee852"
     },
     "data/plugins/dnd5e/dnd5e_plugin/site_agent.py": {
       "role": "index",
@@ -5084,33 +5120,33 @@
     },
     "data/plugins/dnd5e/dnd5e_plugin/spells.py": {
       "role": "index",
-      "sha256": "cb3ba955fa5419484d10bd1e05d66507695721f14e309f1054bec86f23773ccb",
-      "size": 40211,
-      "normalized_sha256": "cb3ba955fa5419484d10bd1e05d66507695721f14e309f1054bec86f23773ccb"
+      "sha256": "79772ab1b6606aa0ed7ffa66daf98c42ca92953d782574b6003f8cb8c5f303b5",
+      "size": 48235,
+      "normalized_sha256": "79772ab1b6606aa0ed7ffa66daf98c42ca92953d782574b6003f8cb8c5f303b5"
     },
     "data/plugins/dnd5e/dnd5e_plugin/statblock.py": {
       "role": "index",
-      "sha256": "2a12740c6d991ea99367b5b86512ea948efcae384205f38dff2ff9b2a53a1e47",
-      "size": 13352,
-      "normalized_sha256": "2a12740c6d991ea99367b5b86512ea948efcae384205f38dff2ff9b2a53a1e47"
+      "sha256": "5af8e478df16f1cc64b798971c33c78ba76a26cdd7d7f8ad4db25861804bd10c",
+      "size": 15586,
+      "normalized_sha256": "5af8e478df16f1cc64b798971c33c78ba76a26cdd7d7f8ad4db25861804bd10c"
     },
     "data/plugins/dnd5e/dnd5e_plugin/tools.py": {
       "role": "index",
-      "sha256": "77a59b9a5273a4dfd80fdfa897d0f0c97e0b88199457f1470ef051effe97b3e0",
-      "size": 6951,
-      "normalized_sha256": "77a59b9a5273a4dfd80fdfa897d0f0c97e0b88199457f1470ef051effe97b3e0"
+      "sha256": "4c37ce043cbef921c72a6ad7c67cdf9e1697aa74f79dcba72ecb61c99c42e20a",
+      "size": 14667,
+      "normalized_sha256": "4c37ce043cbef921c72a6ad7c67cdf9e1697aa74f79dcba72ecb61c99c42e20a"
     },
     "data/plugins/dnd5e/entry.py": {
       "role": "index",
-      "sha256": "c353e8a1df88e4248eec0289d991573a1144af1b892396b59caee3723bbe3e4c",
-      "size": 5750,
-      "normalized_sha256": "c353e8a1df88e4248eec0289d991573a1144af1b892396b59caee3723bbe3e4c"
+      "sha256": "6e890e7240097e4b53eaadd2edea842ee010fd213abd308d194f07f165f068c8",
+      "size": 5838,
+      "normalized_sha256": "6e890e7240097e4b53eaadd2edea842ee010fd213abd308d194f07f165f068c8"
     },
     "data/plugins/dnd5e/plugin.json": {
       "role": "index",
-      "sha256": "6896c4dfa1ea990f4e478d007e1c3c552123bb2903e5134f3d2608264736a699",
-      "size": 1628,
-      "normalized_sha256": "6896c4dfa1ea990f4e478d007e1c3c552123bb2903e5134f3d2608264736a699"
+      "sha256": "c8ff24aa7f6052b86a39aae819f0fd37754e46aa8e848785cb83465d51026355",
+      "size": 1712,
+      "normalized_sha256": "c5ac6040c078f5c0bfe531bfc71e9511b21ed736582a87673495318773fe3558"
     },
     "data/plugins/enabled.json": {
       "role": "index",
@@ -5120,9 +5156,9 @@
     },
     "data/plugins/fvtt-world-import/entry.py": {
       "role": "index",
-      "sha256": "527222b4b12662934a601c11589a1f8cad9170ffccfce208796311f6ad9548f8",
-      "size": 93285,
-      "normalized_sha256": "756ff71d68c0f496cac325ebdd3c82a9422ea15ab762962e49719b110f4c0570"
+      "sha256": "c0738823da19abbab1917e155d4fd909ff5dec6687334e9f17df0e19930596d4",
+      "size": 114397,
+      "normalized_sha256": "c4a71827cfb0ce425c47d0e6bf5f4c396279b09c92ee422c21781ab019d59b00"
     },
     "data/plugins/fvtt-world-import/fvtt_world_import/__init__.py": {
       "role": "index",
@@ -5132,15 +5168,15 @@
     },
     "data/plugins/fvtt-world-import/fvtt_world_import/armor_calc.py": {
       "role": "index",
-      "sha256": "73ed7f86eaeeba82b6707abf8030bcaff0f0e3ebec2ad284f26e703085dda18d",
-      "size": 7353,
-      "normalized_sha256": "73ed7f86eaeeba82b6707abf8030bcaff0f0e3ebec2ad284f26e703085dda18d"
+      "sha256": "adc3a3e47afc4a28a9bf73222cdac0df0dd67bd489903b19aacd0b35388a50dc",
+      "size": 8786,
+      "normalized_sha256": "adc3a3e47afc4a28a9bf73222cdac0df0dd67bd489903b19aacd0b35388a50dc"
     },
     "data/plugins/fvtt-world-import/fvtt_world_import/convert_actors.py": {
       "role": "index",
-      "sha256": "4f88a4d5b46c7393d8995f4f63a9432128ce1b4c999d34573fe95b419e38b0d0",
-      "size": 73282,
-      "normalized_sha256": "4401d342164bc207d75d5dce409d7f8c0f506caefc8e28b4c69a539826a46195"
+      "sha256": "b3d10b68cd8ddb2906ba9a828cf3f8b992ab627207c1a3c912ee5d0178f6fad5",
+      "size": 130636,
+      "normalized_sha256": "b3d10b68cd8ddb2906ba9a828cf3f8b992ab627207c1a3c912ee5d0178f6fad5"
     },
     "data/plugins/fvtt-world-import/fvtt_world_import/convert_journal.py": {
       "role": "index",
@@ -5150,9 +5186,9 @@
     },
     "data/plugins/fvtt-world-import/fvtt_world_import/convert_scenes.py": {
       "role": "index",
-      "sha256": "1068054cc6975b0f1adc0c998839b6896badd0c37907ef1952a2a1f657c70c70",
-      "size": 20248,
-      "normalized_sha256": "1068054cc6975b0f1adc0c998839b6896badd0c37907ef1952a2a1f657c70c70"
+      "sha256": "48a6a226b7f65bb7f6e3222a6e7b4d64ed58e46b9e5f35f08a52810d585c099e",
+      "size": 31590,
+      "normalized_sha256": "b2b715799758587137ab4f62024265be78e2766654aea056a9d9915df5c6336d"
     },
     "data/plugins/fvtt-world-import/fvtt_world_import/dump.py": {
       "role": "index",
@@ -5174,9 +5210,9 @@
     },
     "data/plugins/fvtt-world-import/fvtt_world_import/world_package.py": {
       "role": "index",
-      "sha256": "78aaf9c7fe986cba4e2da82d424548497cc51a8286b7f08814bcdac78dbf9b18",
-      "size": 33135,
-      "normalized_sha256": "c1bd396f2ad71ef6ae0e7ad318a8ec2e2b113765c3901a0f7154b348d8f49819"
+      "sha256": "c296c5bf8bba10cf059e9b869019907dce79308cd20eb623775911bae2e4ba71",
+      "size": 40950,
+      "normalized_sha256": "c296c5bf8bba10cf059e9b869019907dce79308cd20eb623775911bae2e4ba71"
     },
     "data/plugins/fvtt-world-import/plugin.json": {
       "role": "index",
@@ -5186,15 +5222,15 @@
     },
     "data/plugins/veil-map/entry.py": {
       "role": "index",
-      "sha256": "e43a13b7d55e2b1486e728eff1313522f7dfcfba065c7e20cf16f4be6f04dd23",
-      "size": 215077,
-      "normalized_sha256": "e43a13b7d55e2b1486e728eff1313522f7dfcfba065c7e20cf16f4be6f04dd23"
+      "sha256": "ad4a03366638481bbd5d2f5e9e59a7f696666520236b96b183c8efaafe04d87c",
+      "size": 243778,
+      "normalized_sha256": "c11a0bfe9149a032932ea09f90fe318fb3cc02719c77bd2d8e8bca02d1f3ed56"
     },
     "data/plugins/veil-map/importer.py": {
       "role": "index",
-      "sha256": "35d21e41f019227ee2ef702f41d4d783192b910af4edfdd710df429f712f4c83",
-      "size": 22439,
-      "normalized_sha256": "35d21e41f019227ee2ef702f41d4d783192b910af4edfdd710df429f712f4c83"
+      "sha256": "669506a8691a28dcae0e3ca1da2610b8bff2b7d6073b35ddc7c4c9453f0a524c",
+      "size": 22871,
+      "normalized_sha256": "669506a8691a28dcae0e3ca1da2610b8bff2b7d6073b35ddc7c4c9453f0a524c"
     },
     "data/plugins/veil-map/media.py": {
       "role": "index",
@@ -5204,33 +5240,39 @@
     },
     "data/plugins/veil-map/plugin.json": {
       "role": "index",
-      "sha256": "f1af32bf4d5481abf51078039d547eac67dd6bfdcd82fd6d3116f6aa1fc89ce7",
-      "size": 1453,
-      "normalized_sha256": "f1af32bf4d5481abf51078039d547eac67dd6bfdcd82fd6d3116f6aa1fc89ce7"
+      "sha256": "24ea0e235c0b6078ee5460267b6300d59104d1c471c23613899b11537e0c5066",
+      "size": 1529,
+      "normalized_sha256": "24ea0e235c0b6078ee5460267b6300d59104d1c471c23613899b11537e0c5066"
     },
     "data/plugins/veil-map/scene_store.py": {
       "role": "index",
-      "sha256": "3e9bc13b1a8035493e216043229a11a9cd46b413a884344071a03579a2eeedc3",
-      "size": 11056,
-      "normalized_sha256": "3e9bc13b1a8035493e216043229a11a9cd46b413a884344071a03579a2eeedc3"
+      "sha256": "dafbb08ff185b211224864d01831ca705e73e7c4b826b8ae257a17b7f99891ba",
+      "size": 11234,
+      "normalized_sha256": "dafbb08ff185b211224864d01831ca705e73e7c4b826b8ae257a17b7f99891ba"
     },
     "data/plugins/veil-map/spatial.py": {
       "role": "index",
-      "sha256": "a0db4de34ba10668461e9e16051117d469b22805258249fc4e1c1be47beedafe",
-      "size": 10810,
-      "normalized_sha256": "a0db4de34ba10668461e9e16051117d469b22805258249fc4e1c1be47beedafe"
+      "sha256": "c9e3c9ccc5728b55556cba78d6f61f6b9ce967d8094d5074622bbba9ffe150f8",
+      "size": 17933,
+      "normalized_sha256": "c9e3c9ccc5728b55556cba78d6f61f6b9ce967d8094d5074622bbba9ffe150f8"
+    },
+    "data/plugins/veil-map/ui/lighting.js": {
+      "role": "index",
+      "sha256": "3c335d4d17b14272270ec48733980cf545eec3dff6d32db3f2e371b1ed3a7547",
+      "size": 33449,
+      "normalized_sha256": "3c335d4d17b14272270ec48733980cf545eec3dff6d32db3f2e371b1ed3a7547"
     },
     "data/plugins/veil-map/ui/map.css": {
       "role": "index",
-      "sha256": "294609b8602e44773a29aa9014abab1409b590cf5e9b3055911d89e5bc9f52ad",
-      "size": 6735,
-      "normalized_sha256": "b36201dd9e933f0a4b377245826eb44c85028bf335af1d8494ff3ab54f41b87d"
+      "sha256": "688f15da62dbe8a9a827cc2d5fb8f39dd238f4f3e9e3671c5ed86a6db9ef6599",
+      "size": 6973,
+      "normalized_sha256": "c39d97dec9d41cbc37d626e86ced943a9e8f8038239865de318443936860cb7e"
     },
     "data/plugins/veil-map/ui/map.js": {
       "role": "index",
-      "sha256": "b5abd70afcd7746d2863150c5581d2b0189f43a55b0868d3cbdb5648ab7d4646",
-      "size": 95278,
-      "normalized_sha256": "b5abd70afcd7746d2863150c5581d2b0189f43a55b0868d3cbdb5648ab7d4646"
+      "sha256": "4eb124b5984d35eee78951d88b8894bb31a238609f0dae0df2141d10df46e105",
+      "size": 113036,
+      "normalized_sha256": "42ab8c777ece54898ae859487775ca462c8b994cc667e927620503594d88f0ca"
     },
     "data/plugins/veil-map/visibility.py": {
       "role": "index",
@@ -5862,9 +5904,9 @@
     },
     "frontend/src/app/controllers/ScenarioController.ts": {
       "role": "index",
-      "sha256": "36d3bf851be3811a4c75899b8ac0ebbab0447b4645026f1e7c7fbf39684e6676",
-      "size": 33924,
-      "normalized_sha256": "ca33c31c902a181f7bf1f55999317732940ca02360f4722cd8eb2f8bb8a8883a"
+      "sha256": "4889025fa73564d4bddb691b7949d24a7040c1cd7ae47ca876041bf5a1d0671c",
+      "size": 35638,
+      "normalized_sha256": "2ce2bb9d1e452954367882cef7cee835afa2a6002437b57519ec019c0b1e5b1c"
     },
     "frontend/src/app/cookie-consent.ts": {
       "role": "index",
@@ -5910,9 +5952,9 @@
     },
     "frontend/src/app/dice/diceOverlay.ts": {
       "role": "index",
-      "sha256": "fdfefd7c0a6123d39a05d0f4835407a0f777b2665f68fb14daf4328f23a35368",
-      "size": 9616,
-      "normalized_sha256": "5f935e308547cb8791cf57da431dc1849e79751f2a092fe8264f35cbea0ecc42"
+      "sha256": "a903fff5ff5e26d826c78120e6b714faee3ab7b2e0fd8163d0befc6ad00f01b5",
+      "size": 13548,
+      "normalized_sha256": "ba16c6f3de4654f05c925a6d5d6ed8945b02c5dfdabd82074e5793883f64cbd3"
     },
     "frontend/src/app/dice/diceSimple.ts": {
       "role": "index",
@@ -5928,9 +5970,9 @@
     },
     "frontend/src/app/diceTable.ts": {
       "role": "index",
-      "sha256": "4b7fa026c08c97faa87a1845f4b0c66ac321d8fee3ec40f4fd418ca9d3cb1f00",
-      "size": 68711,
-      "normalized_sha256": "78f480704023c1a584655ea5f3d4cf1b0ee6d3073a494324824775f9a31f547f"
+      "sha256": "4d8bf783884a5e9bf2b279701dc8849cfd9536172aad4ebaf9162b7910f22999",
+      "size": 71141,
+      "normalized_sha256": "e38b78b555ae4fed44c71cc3615eba6d16f952f6e06f16fa25ee713010e1a492"
     },
     "frontend/src/app/dom-utils.ts": {
       "role": "index",
@@ -5940,9 +5982,9 @@
     },
     "frontend/src/app/fvtt-world-import.ts": {
       "role": "index",
-      "sha256": "309829bb4f17b02191476204eb0edefad3bedbf1fa060532f0de260f84a69ad0",
-      "size": 25744,
-      "normalized_sha256": "309829bb4f17b02191476204eb0edefad3bedbf1fa060532f0de260f84a69ad0"
+      "sha256": "54313ec49be7ef90ecd01f7aeeb5b46b77250590f6e47cf6863c38f5730d44fd",
+      "size": 32094,
+      "normalized_sha256": "54313ec49be7ef90ecd01f7aeeb5b46b77250590f6e47cf6863c38f5730d44fd"
     },
     "frontend/src/app/i18n.ts": {
       "role": "index",
@@ -6036,9 +6078,9 @@
     },
     "frontend/src/app/models/ScenarioModel.ts": {
       "role": "index",
-      "sha256": "b7fc6371ad3d7e22c790d0416c8f7d7e05e6c496637da66717e8e34bd917a5b5",
-      "size": 18188,
-      "normalized_sha256": "4e9af5907501e6d3bf559b475bdbcbb7c38ec36f235ff38ce172a388edcc013b"
+      "sha256": "94b69f2e231103cb5cf8a031d2b0f8c39b78818a60d0c1c84349af33ac5acdf5",
+      "size": 19939,
+      "normalized_sha256": "d2a6fdfbb498d65f743ed47161e9ae4c94c69bd8aacedb7f04329f3b65cd455a"
     },
     "frontend/src/app/network.ts": {
       "role": "index",
@@ -6048,9 +6090,9 @@
     },
     "frontend/src/app/platform-ui.ts": {
       "role": "index",
-      "sha256": "c871c005f317ec757baf8e3b5ce8aa77df462874c149c10bc4ebb4cf366c20d5",
-      "size": 82021,
-      "normalized_sha256": "ad7139362b103b6e25b8988421f1fc726b83a811dcb1577e1536942812842311"
+      "sha256": "22d97153e0087a9cc2b26cfc73ee7ac12acf021535c66024185b9e6618bd064e",
+      "size": 85836,
+      "normalized_sha256": "d57841fe54862191355432109aa08bc2056fa9c7032dc422d25493c33597e0db"
     },
     "frontend/src/app/props/prop-api.ts": {
       "role": "index",
@@ -6102,9 +6144,9 @@
     },
     "frontend/src/app/rooms.ts": {
       "role": "index",
-      "sha256": "a6a345531ffdfc03d31014ddc342a207caaca3ab9f4b26d1148e26588bbc62ee",
-      "size": 178932,
-      "normalized_sha256": "5d96affb3f3aa9e3b07d531208c98b87ce8bc137799ac60675255fcd205487fe"
+      "sha256": "494a3c0a30d83d27559ffd17b8fb7605dc0045b27b1c72fffa0f662f35570fed",
+      "size": 179673,
+      "normalized_sha256": "0a5b462e5d147145fbfecc0a92e1c9e9438b939768f16221bd5f9157f8a563ee"
     },
     "frontend/src/app/scenario-favorites.ts": {
       "role": "index",
@@ -6210,9 +6252,9 @@
     },
     "frontend/src/app/settings/about.ts": {
       "role": "index",
-      "sha256": "46f89220f02746db1ef9053605816d716ef0c83d0465bac48fd47f6ed77b163b",
-      "size": 26936,
-      "normalized_sha256": "46f89220f02746db1ef9053605816d716ef0c83d0465bac48fd47f6ed77b163b"
+      "sha256": "5aefdb060497bdd133cb21cff2e9bf518eaf768f281a8c3bb2b5d50d6e232294",
+      "size": 29389,
+      "normalized_sha256": "5aefdb060497bdd133cb21cff2e9bf518eaf768f281a8c3bb2b5d50d6e232294"
     },
     "frontend/src/app/settings/plugins.ts": {
       "role": "index",
@@ -6340,6 +6382,12 @@
       "size": 36539,
       "normalized_sha256": "cbc25f29791b7f43ea0d7d710537d1527ed65e3628d499da77da9112e9829f91"
     },
+    "frontend/src/app/update-prompt.ts": {
+      "role": "index",
+      "sha256": "a38eed1406e89c0780de1efefb6bca527a3d3dd660ae0f416fd38c69ce16ec90",
+      "size": 10666,
+      "normalized_sha256": "a38eed1406e89c0780de1efefb6bca527a3d3dd660ae0f416fd38c69ce16ec90"
+    },
     "frontend/src/app/vendor/qrcode.ts": {
       "role": "index",
       "sha256": "02e48a518d671d10a702b6b2d74971e9a28f8914dfd78a5426d61a6d6ca4b1f7",
@@ -6348,9 +6396,9 @@
     },
     "frontend/src/app/views/ScenarioView.ts": {
       "role": "index",
-      "sha256": "3b1b1b1013a1f0745fc0c3c8a383223ac104fe84989c2bb4bc4091c94bf0751f",
-      "size": 87529,
-      "normalized_sha256": "17e8acfc84b6874ea2145dfe6c9134293fc80c48c80d9f2f4b704e66d69ef5b0"
+      "sha256": "ebec1879b16d2e671f04daf5feebf971162bd03b114eb0e2b78f75c76969a1e4",
+      "size": 88673,
+      "normalized_sha256": "3167432a5561493edf5eefb7377c01b2b0cead21f36565a1ed25d862180992ae"
     },
     "frontend/src/app/views/scenario-helpers.ts": {
       "role": "index",
@@ -6372,9 +6420,9 @@
     },
     "frontend/src/app/workspace.ts": {
       "role": "index",
-      "sha256": "e993091411e02d2d6afd63aa9dce1bf7d14efaad90a5696cf31eb66697e9950a",
-      "size": 76769,
-      "normalized_sha256": "e993091411e02d2d6afd63aa9dce1bf7d14efaad90a5696cf31eb66697e9950a"
+      "sha256": "a92a45b42802697183fffc5f0e02a386c36c1521c089d4acfbe69faa1bd13b21",
+      "size": 78528,
+      "normalized_sha256": "a92a45b42802697183fffc5f0e02a386c36c1521c089d4acfbe69faa1bd13b21"
     },
     "frontend/src/app/worldOverride.ts": {
       "role": "index",
@@ -6493,15 +6541,15 @@
     },
     "frontend/src/index/fragments/02-main-tabs.html": {
       "role": "index",
-      "sha256": "21dde1014d94bb8a48d2940e6390e09fabcabbfd78cefc4a8e4fa5ed2d9858bc",
-      "size": 39378,
-      "normalized_sha256": "9432a6d052ac7f9e48f41789ed62c69530b20649b18a0c87f2f5b1e723c07e53"
+      "sha256": "e09881efe76def58e882c645e02c3b321de0b2d9d46aac3fae62b241baba6dc8",
+      "size": 39383,
+      "normalized_sha256": "05929dfe8faa8115df05699b4267a0c2729d725809d1bedc4eeefc3ae45b583a"
     },
     "frontend/src/index/fragments/03-room-tools-auth-settings.html": {
       "role": "index",
-      "sha256": "a0a7fa0e3b48e01a7cc8cc80f34f59fff5abd574b8bf8f552a3079d53bc983f5",
-      "size": 256239,
-      "normalized_sha256": "f56adefaa7e1062fe070179c97e2787d62a915bbc645e98e133e54d5dbe66c09"
+      "sha256": "8bb269791050aff315d9b69c57dc363290997b70c6f245fcab6caa9c6bff95c8",
+      "size": 253967,
+      "normalized_sha256": "8bb269791050aff315d9b69c57dc363290997b70c6f245fcab6caa9c6bff95c8"
     },
     "frontend/src/index/fragments/04-editor-modals.html": {
       "role": "index",
@@ -6511,9 +6559,9 @@
     },
     "frontend/src/index/fragments/05-platform-modals-and-scripts.html": {
       "role": "index",
-      "sha256": "8a73abb807c3cf9b67d755d91a05891f7d16b0a1fe3d19046915694d75a220b4",
-      "size": 26167,
-      "normalized_sha256": "46d5d049c87193786709289427f2da9f0db8c5f4914c056f0793dc8d695fcf7b"
+      "sha256": "1e6d43720c383a7c75d3ec0b3dc58116b6e0de40aeea7421844cb77617706570",
+      "size": 25819,
+      "normalized_sha256": "1e6d43720c383a7c75d3ec0b3dc58116b6e0de40aeea7421844cb77617706570"
     },
     "frontend/src/index/fragments/06-setup-wizard.html": {
       "role": "index",
@@ -6529,15 +6577,15 @@
     },
     "frontend/src/locales/en_us.json": {
       "role": "index",
-      "sha256": "887f3d92c8d5950f6bbbfc7ff30bf22f0563f9f0fa3efdb85dc458ab50d55870",
-      "size": 134734,
-      "normalized_sha256": "f17f2c6264b8e905bf6b74139b8ab40fb5387c74a44bc64e312fcde88872f7c1"
+      "sha256": "07179c3aecceeb65ae77a2db7e9b3e16d76265b65f115da80b640625b02149ae",
+      "size": 133441,
+      "normalized_sha256": "07179c3aecceeb65ae77a2db7e9b3e16d76265b65f115da80b640625b02149ae"
     },
     "frontend/src/locales/zh_cn.json": {
       "role": "index",
-      "sha256": "48d4685924c099302a3e0d58df24cda607072175dd55abf6450096b812df7a9f",
-      "size": 121859,
-      "normalized_sha256": "5278f0545908c429f5bf6830934b9f1216826e72e9346f0155d48016a99618e2"
+      "sha256": "c92c5b6bbbf80ad1f7b54ef7306c5d8bb028485df25d28f1ca713efa36b712ce",
+      "size": 120727,
+      "normalized_sha256": "c92c5b6bbbf80ad1f7b54ef7306c5d8bb028485df25d28f1ca713efa36b712ce"
     },
     "frontend/src/react/agent/AgentActionCard.tsx": {
       "role": "index",
@@ -6625,9 +6673,9 @@
     },
     "frontend/src/rulesets/coc7/character-sheet.ts": {
       "role": "index",
-      "sha256": "de7914f3c35203051c4963265de216d2412080008f4d7670e970b16626e70e15",
-      "size": 275550,
-      "normalized_sha256": "8bac4ad867e5e42de84c28bd11bd3cbdf59a353f8da083d0122f5ac61c613f30"
+      "sha256": "0f4e8d2c7af4a79f96effcec883c081151ac8f530ec20106d36927dbf417d08e",
+      "size": 276031,
+      "normalized_sha256": "55ec863aa3122ed02ec67babd01f0225c99dcb2bfe7c4fb67b8b9d0f25fe5ae7"
     },
     "frontend/src/rulesets/coc7/checkTool.ts": {
       "role": "index",
@@ -6643,15 +6691,15 @@
     },
     "frontend/src/rulesets/dnd5e/character-levelup.ts": {
       "role": "index",
-      "sha256": "cf90bff3b63d3a57fcdb5b784b1b89408c59e1af4008cc0f82e1bb8863151938",
-      "size": 51337,
-      "normalized_sha256": "cf90bff3b63d3a57fcdb5b784b1b89408c59e1af4008cc0f82e1bb8863151938"
+      "sha256": "0ffdc8fc07f4bfd4f736f25b719811dca964de6eabd4de4a361c065d1b8ce664",
+      "size": 58440,
+      "normalized_sha256": "0ffdc8fc07f4bfd4f736f25b719811dca964de6eabd4de4a361c065d1b8ce664"
     },
     "frontend/src/rulesets/dnd5e/character-sheet.ts": {
       "role": "index",
-      "sha256": "9d3df07e29af6023f76eda3d078e700b4e6ca7ebbfa66d3a8750273c57db2641",
-      "size": 125511,
-      "normalized_sha256": "9d3df07e29af6023f76eda3d078e700b4e6ca7ebbfa66d3a8750273c57db2641"
+      "sha256": "4d5eb02c67c69341819754137129f253c4bfe481c3fdc4822273f25ab7279ef6",
+      "size": 137097,
+      "normalized_sha256": "4d5eb02c67c69341819754137129f253c4bfe481c3fdc4822273f25ab7279ef6"
     },
     "frontend/src/rulesets/dnd5e/character-wizard.ts": {
       "role": "index",
@@ -6673,9 +6721,9 @@
     },
     "frontend/src/styles/02-scenario-character.css": {
       "role": "index",
-      "sha256": "78146987682ac9d197fb52c762f950bdecbcb5a54b8d8d930e6a51107d9b882f",
-      "size": 147672,
-      "normalized_sha256": "7f2fd390e384242a8319cbc31c33c59ce6ac335b4ca574f4633c8c42fb57dd3b"
+      "sha256": "d3bf39b48df2e791d5525d0cb84a6817269b2cea6f0e4b96c83794c35d560238",
+      "size": 148487,
+      "normalized_sha256": "55a9bf86d4a8491294cf5cefe2b2194bffb6333b148aaef4b35ab8b79d19f992"
     },
     "frontend/src/styles/03-tools-settings-platform.css": {
       "role": "index",
@@ -6691,9 +6739,9 @@
     },
     "frontend/src/styles/05-dice-animation.css": {
       "role": "index",
-      "sha256": "57659f182336bc3298edf6dd3f8c6ad1e2722a2b3a68abb66d73fa420154ed8e",
-      "size": 13860,
-      "normalized_sha256": "28f0d532eb50b492db1a21c11969082ccc4cf049af036a0a3c0cf2ecfadb89ed"
+      "sha256": "ae532d247bd52562cdd45ba2f4ec9e83964a215063aa80530f6fb26ad5c95d80",
+      "size": 14490,
+      "normalized_sha256": "04f25fe76fe47f499bec35429dcae2abe479c48a1bdd7bcf36f174a7ae3ef232"
     },
     "frontend/src/styles/06-combat-world-override.css": {
       "role": "index",
@@ -6739,9 +6787,9 @@
     },
     "frontend/src/styles/13-settings-redesign.css": {
       "role": "index",
-      "sha256": "199925f373f16431acca1e988877a74d601bd4cbc469b3c85cfc4e862baf2645",
-      "size": 32815,
-      "normalized_sha256": "199925f373f16431acca1e988877a74d601bd4cbc469b3c85cfc4e862baf2645"
+      "sha256": "99edfa1a42a60a1dbe5350a6ce7108c64bef0196c05613f367a61cae9bf42fa3",
+      "size": 33871,
+      "normalized_sha256": "99edfa1a42a60a1dbe5350a6ce7108c64bef0196c05613f367a61cae9bf42fa3"
     },
     "frontend/src/styles/14-room-log.css": {
       "role": "index",
@@ -6775,9 +6823,9 @@
     },
     "frontend/src/templates/rooms.html": {
       "role": "index",
-      "sha256": "fd823a19c2654703bde0e0e4016a2e32f377b7704772e6aaa990a27a65d8639e",
-      "size": 7940,
-      "normalized_sha256": "c09cb34d0a69904aea56edd704db01ecf67ed1ee8f7bf11b194106c7df1b6699"
+      "sha256": "353266d2ffee7d3ca95a97cd7e583354cf58520f3ebbe5f8fdf9ab08c590c069",
+      "size": 7967,
+      "normalized_sha256": "647a935a9d582cc35f51f2612361698eb37af6770d0378d6f0250f006f4f92e3"
     },
     "frontend/src/templates/scenario.html": {
       "role": "index",
@@ -6811,9 +6859,9 @@
     },
     "frontend/src/types/about.d.ts": {
       "role": "index",
-      "sha256": "891eb2b53651f1fbee0f84ee12af53f26d0443cb7775caaddfb2399984b1c33e",
-      "size": 3010,
-      "normalized_sha256": "891eb2b53651f1fbee0f84ee12af53f26d0443cb7775caaddfb2399984b1c33e"
+      "sha256": "96282e6242d23b2ee64a6007ee133ff45709fc3844114fbb7c93596db73b7dc7",
+      "size": 3136,
+      "normalized_sha256": "96282e6242d23b2ee64a6007ee133ff45709fc3844114fbb7c93596db73b7dc7"
     },
     "frontend/src/types/bgm.d.ts": {
       "role": "index",
@@ -6829,9 +6877,9 @@
     },
     "frontend/src/types/config.d.ts": {
       "role": "index",
-      "sha256": "2e2e2f55ba9d3b69c66ed56c23145458346c970f45a43be37c477dc5d188f179",
-      "size": 5076,
-      "normalized_sha256": "2a15ff1712b19cbac4510926c6a404976cb7cb762989f2891c0f8e1924b90749"
+      "sha256": "5e2b30c187ebb0a58977b33bc78d7ed41648217caca26eca9eb3ae8d1323f1f8",
+      "size": 5392,
+      "normalized_sha256": "b57ec1d8c26c94b631dc32a8ea0d72a6d3097a3e69e329f311ed8c2841045849"
     },
     "frontend/src/types/core.d.ts": {
       "role": "index",
@@ -6841,9 +6889,9 @@
     },
     "frontend/src/types/dice.d.ts": {
       "role": "index",
-      "sha256": "9745982a76d139bf13408d2531857a6329ca59f2eb574395fa31f64819eda05f",
-      "size": 6822,
-      "normalized_sha256": "57644894fe4fdee8b41ba8ad77f25421b3912e5d4ac61ca2bb851044a02fb4f6"
+      "sha256": "768f2c57936897de702e48c004eb58c077eeecfc7b953e322e04a867ce4d2bc6",
+      "size": 7235,
+      "normalized_sha256": "1dfcd8de67db7d5a5b2fbf82820543789db328c6d6155903e1e988d57587ed3d"
     },
     "frontend/src/types/global.d.ts": {
       "role": "index",
@@ -6859,9 +6907,9 @@
     },
     "frontend/src/types/room.d.ts": {
       "role": "index",
-      "sha256": "f0b2f2a492bd8c420b1b2e73cb134a89d21db90c0a3c61abe2a36a8cb9cf8fa4",
-      "size": 11946,
-      "normalized_sha256": "bbbccfd44e8b1a8060e5964f6fb37a7fb797b3ada94ce135c1a39f6eb50ff0cd"
+      "sha256": "d243bf6394d067fa890324f5c0a68de66231d870d84eade6852d85e1276e1296",
+      "size": 12079,
+      "normalized_sha256": "30b303976511fdb233b8aebeac633fe8de6a934037bc2a917924757b83a93711"
     },
     "frontend/src/types/scenario-narrative.d.ts": {
       "role": "index",
@@ -6871,9 +6919,9 @@
     },
     "frontend/src/types/scenario.d.ts": {
       "role": "index",
-      "sha256": "15837288747671d7ccd55a3969e3940bebe9d75a2094d0ed963b388f08a0f31d",
-      "size": 13333,
-      "normalized_sha256": "748a2297fd94e258e4027e68bc99e21bd4d332bc77f17bd1fb61cff06a0e8832"
+      "sha256": "c0b07ec0ff5ebb2b52db04a6212ae2d995fba8e7e21ed8f780dd978a3e2eee23",
+      "size": 13665,
+      "normalized_sha256": "34b4e50002e33fce6515cc945236035a732ff1d375e40c2ecdd8aab89e00e391"
     },
     "frontend/src/types/templates.d.ts": {
       "role": "index",
@@ -6913,9 +6961,9 @@
     },
     "package.json": {
       "role": "index",
-      "sha256": "952ea6568740c0aed246989121aa1cfa7e4e3e2bf8d1b09d5f4b1698c8752224",
-      "size": 1132,
-      "normalized_sha256": "0d1c05f6c4b4cc84fa06dec3b0c68cb7ceee95cd2eba5da7e5824b4e5e1d1234"
+      "sha256": "72670dcb62d7ef8d65949eaef8dbddd0a87ec5ea5f32521118a18598cc61de2c",
+      "size": 1106,
+      "normalized_sha256": "72670dcb62d7ef8d65949eaef8dbddd0a87ec5ea5f32521118a18598cc61de2c"
     },
     "pyrightconfig.json": {
       "role": "index",
@@ -6931,9 +6979,9 @@
     },
     "release/RELEASE_MANIFEST.md": {
       "role": "index",
-      "sha256": "3f8208aa802caf5bccc6fa24e066f4afb788cc2652f2fc08637f7bbc28e0e6d5",
-      "size": 16202,
-      "normalized_sha256": "3f8208aa802caf5bccc6fa24e066f4afb788cc2652f2fc08637f7bbc28e0e6d5"
+      "sha256": "723a21e446a2e4818e5ea599a9cf94e0add0cf447b73428181337d83a10c20ff",
+      "size": 17348,
+      "normalized_sha256": "723a21e446a2e4818e5ea599a9cf94e0add0cf447b73428181337d83a10c20ff"
     },
     "release/changelog/v0.4.1b.md": {
       "role": "index",
@@ -7135,9 +7183,21 @@
     },
     "release/changelog/v1.0.7.md": {
       "role": "index",
-      "sha256": "dccc745f572229ef7253a61349e72d2b4c0712bb70221342c8c1c8763511c5b9",
-      "size": 50514,
-      "normalized_sha256": "dccc745f572229ef7253a61349e72d2b4c0712bb70221342c8c1c8763511c5b9"
+      "sha256": "ebba7d098efb1fdbcb974fec57d8f35f5e72cbf8e7b8197521a78f50abbc8ad9",
+      "size": 53443,
+      "normalized_sha256": "ebba7d098efb1fdbcb974fec57d8f35f5e72cbf8e7b8197521a78f50abbc8ad9"
+    },
+    "release/changelog/v1.1.0.md": {
+      "role": "index",
+      "sha256": "51ffa295f8d4e16c58381d1e76910d5ede701b8a7ddfc4af7f6812a36308aff6",
+      "size": 10894,
+      "normalized_sha256": "51ffa295f8d4e16c58381d1e76910d5ede701b8a7ddfc4af7f6812a36308aff6"
+    },
+    "requirements-all.txt": {
+      "role": "index",
+      "sha256": "ce5b974a43c921916e027d9d03772f8364767a5f00a3be5ca228108f2ddab453",
+      "size": 310,
+      "normalized_sha256": "ce5b974a43c921916e027d9d03772f8364767a5f00a3be5ca228108f2ddab453"
     },
     "requirements-ocr.txt": {
       "role": "index",
@@ -7159,9 +7219,9 @@
     },
     "requirements.txt": {
       "role": "index",
-      "sha256": "5ea7b1ed84099c7cc7d1166233c1f7f0f7557a8dcaac3802ed4cd918b32d99ea",
-      "size": 344,
-      "normalized_sha256": "64c88e224c9f5015f30e916f60fc96b0e6f6c1357177f49c45d3193741fed320"
+      "sha256": "7c381622593bc54c361891c8729cd47cd46cd9ce1ea4426ac18fdf23d2ce7cd1",
+      "size": 347,
+      "normalized_sha256": "7c381622593bc54c361891c8729cd47cd46cd9ce1ea4426ac18fdf23d2ce7cd1"
     },
     "research/cordis/Cordis-调研报告.md": {
       "role": "index",
@@ -7463,6 +7523,12 @@
       "size": 119,
       "normalized_sha256": "6510053403c27b66199acb3ff793e8e4f20d3848dd5d59a4b4184e8fd93c6680"
     },
+    "scripts/apply_update.py": {
+      "role": "index",
+      "sha256": "e2f7fe95941be4ca69a5e239ff724b530934b8525e4cb5dcde41653bb79c6636",
+      "size": 3410,
+      "normalized_sha256": "e2f7fe95941be4ca69a5e239ff724b530934b8525e4cb5dcde41653bb79c6636"
+    },
     "scripts/build-frontend.mjs": {
       "role": "index",
       "sha256": "472ec5548c51b0b03a97dccfb286f529298219a7c32100b1d17bc56f1ebe8b0f",
@@ -7525,9 +7591,9 @@
     },
     "scripts/package-release.ps1": {
       "role": "index",
-      "sha256": "e135795dd7589439e262e8c999d2e97a533175837a8b2acdd7e63ca3cc513c28",
-      "size": 21758,
-      "normalized_sha256": "3cd827b46b51e1c7ea70cc2029087d20ecfc80cc39acba014ad9093ab49ee49e"
+      "sha256": "8aa48e7c12181679d118002c359525d1b33c90f8df48f817c19d29efa6ec6bf8",
+      "size": 21744,
+      "normalized_sha256": "8aa48e7c12181679d118002c359525d1b33c90f8df48f817c19d29efa6ec6bf8"
     },
     "scripts/reindex-scenarios.py": {
       "role": "index",
@@ -7541,6 +7607,12 @@
       "size": 1291,
       "normalized_sha256": "57a98bd56e2e6051b89486c1e141db048213e5d973c538d168c60186c75cad52"
     },
+    "scripts/update-release.ps1": {
+      "role": "index",
+      "sha256": "6a314b014dabf4138a166a114b810b759c7503adc241b6706d06196ad3620980",
+      "size": 8958,
+      "normalized_sha256": "6a314b014dabf4138a166a114b810b759c7503adc241b6706d06196ad3620980"
+    },
     "scripts/verify.ps1": {
       "role": "index",
       "sha256": "20b3ddb2559ea3328a492258dd9ddc278622576fe8a73f521a3a43924ebe7ded",
@@ -7549,9 +7621,9 @@
     },
     "server.py": {
       "role": "index",
-      "sha256": "135350aaa697c9ea5c281fd37a17075076c85863c808cdcb04aaf8451415a5ce",
-      "size": 11255,
-      "normalized_sha256": "83ddbb73c80f6fcc75772e97c267630514e5d25b46c3924bde7a01923ebb1991"
+      "sha256": "969cda6f49a38504bafae6184552525999ef4407c2ed427341f35330e4f38ba9",
+      "size": 11538,
+      "normalized_sha256": "969cda6f49a38504bafae6184552525999ef4407c2ed427341f35330e4f38ba9"
     },
     "skills/film-scoring/SKILL.md": {
       "role": "index",
@@ -7591,9 +7663,9 @@
     },
     "skills/scenario-create/SKILL.md": {
       "role": "index",
-      "sha256": "27fc943d5e3d968b43c057fa19018ec2021999b9e0afc0414aa1f43d6a02e57e",
-      "size": 7781,
-      "normalized_sha256": "27fc943d5e3d968b43c057fa19018ec2021999b9e0afc0414aa1f43d6a02e57e"
+      "sha256": "24de5d56605288d98ec381988653cb39d4ce1f7a701b82cee79af0bba47a247e",
+      "size": 8337,
+      "normalized_sha256": "24de5d56605288d98ec381988653cb39d4ce1f7a701b82cee79af0bba47a247e"
     },
     "skills/scenario-create/references/bundle-schema.md": {
       "role": "index",
@@ -7627,15 +7699,15 @@
     },
     "skills/scenario-import/SKILL.md": {
       "role": "index",
-      "sha256": "5ad92e0d5b9b296f57e8ad3738dc9442a665c5554647d8b2310f26ed67d1d979",
-      "size": 6185,
-      "normalized_sha256": "5ad92e0d5b9b296f57e8ad3738dc9442a665c5554647d8b2310f26ed67d1d979"
+      "sha256": "7d617a171f5cf6f8f6edcb030e1098e3d0935448fe456b56d6f3073a53f91d6f",
+      "size": 9233,
+      "normalized_sha256": "7d617a171f5cf6f8f6edcb030e1098e3d0935448fe456b56d6f3073a53f91d6f"
     },
     "skills/scenario-import/references/bundle-schema.md": {
       "role": "index",
-      "sha256": "883ae3eba4584b1590fecc3db5b5d273fbc87fba56ac598cd5d2dc3dfe5c87b2",
-      "size": 6464,
-      "normalized_sha256": "883ae3eba4584b1590fecc3db5b5d273fbc87fba56ac598cd5d2dc3dfe5c87b2"
+      "sha256": "b92a37cd41676b927efe571ba4fc044203c03393efeab00d065d6ba392eecfcf",
+      "size": 7689,
+      "normalized_sha256": "b92a37cd41676b927efe571ba4fc044203c03393efeab00d065d6ba392eecfcf"
     },
     "skills/scenario-import/references/prompts.md": {
       "role": "index",
@@ -7643,11 +7715,23 @@
       "size": 7959,
       "normalized_sha256": "26140cc80bdfe78ba0137aaf5f775ec70a3e149e88fb0b62034a2b2a554d0119"
     },
+    "skills/scenario-import/scripts/build_package.py": {
+      "role": "index",
+      "sha256": "8154dda2d063b461939eed88d95ff3d7d4c7812bbd514ce205779e7af853f454",
+      "size": 12077,
+      "normalized_sha256": "8154dda2d063b461939eed88d95ff3d7d4c7812bbd514ce205779e7af853f454"
+    },
     "skills/scenario-import/scripts/validate_bundle.py": {
       "role": "index",
       "sha256": "4bbb36a5aae370037bfc735143e6392cc3cd764c50479fd121adf6ff7cec8dcc",
       "size": 18074,
       "normalized_sha256": "4bbb36a5aae370037bfc735143e6392cc3cd764c50479fd121adf6ff7cec8dcc"
+    },
+    "skills/scenario-import/scripts/validate_package.py": {
+      "role": "index",
+      "sha256": "5544680c351ed620fb9d6a63eed5eab4800c053cbdbd6a852ad0c357befba167",
+      "size": 6687,
+      "normalized_sha256": "5544680c351ed620fb9d6a63eed5eab4800c053cbdbd6a852ad0c357befba167"
     },
     "start-bootstrap.ps1": {
       "role": "index",
@@ -7696,6 +7780,12 @@
       "sha256": "9ec0c9e56408c0dc279bb68d8f6ebefa729af90b41ca533fde10518fb6684819",
       "size": 7650,
       "normalized_sha256": "32142981848194b45440945475a7447cda41677371f2d514b5fe5cd89b2456be"
+    },
+    "tests/test_ai_rate_limit.py": {
+      "role": "observe",
+      "sha256": "c194b06563e790263b1b984f97be395cbf9b503c64bc0fb779ab536fa327befd",
+      "size": 17487,
+      "normalized_sha256": "c194b06563e790263b1b984f97be395cbf9b503c64bc0fb779ab536fa327befd"
     },
     "tests/test_ai_telemetry.py": {
       "role": "observe",
@@ -8815,9 +8905,9 @@
     },
     "tests/test_scenario_import_ai.py": {
       "role": "observe",
-      "sha256": "5ef660e6a02d8b1b6040b8be558f94615a96345ec927ff23016d194c1a4dedde",
-      "size": 11509,
-      "normalized_sha256": "5ef660e6a02d8b1b6040b8be558f94615a96345ec927ff23016d194c1a4dedde"
+      "sha256": "79f898313266c2552948aca0a0476e4693aa01573d78336103617a64d2f15e18",
+      "size": 21105,
+      "normalized_sha256": "79f898313266c2552948aca0a0476e4693aa01573d78336103617a64d2f15e18"
     },
     "tests/test_scenario_import_pipeline.py": {
       "role": "observe",
@@ -8836,6 +8926,12 @@
       "sha256": "e5df0679fdaf78d21302c5f0553df3091d0c69b25f13bb5e9b02d722f655c1be",
       "size": 4093,
       "normalized_sha256": "e5df0679fdaf78d21302c5f0553df3091d0c69b25f13bb5e9b02d722f655c1be"
+    },
+    "tests/test_scenario_package.py": {
+      "role": "observe",
+      "sha256": "ff98434579c88284e354675fe5b1d4be754a3532faa673b5533822b48d6106e0",
+      "size": 17927,
+      "normalized_sha256": "ff98434579c88284e354675fe5b1d4be754a3532faa673b5533822b48d6106e0"
     },
     "tests/test_security_fixes.py": {
       "role": "observe",
@@ -9034,6 +9130,12 @@
       "sha256": "d24f3bbec2c282a7712cfda7013ae7d1fed57a5ebca2f3feba4f2dadf9fd89d0",
       "size": 9160,
       "normalized_sha256": "32da7b65c6458b7c60220d1a9254fa4860af53d563046a4f01257102a3900c1a"
+    },
+    "更新.cmd": {
+      "role": "index",
+      "sha256": "125c1b6d3b4796a1b45a20397623ed988ec6af98c4061637ee8beca440877ac5",
+      "size": 212,
+      "normalized_sha256": "125c1b6d3b4796a1b45a20397623ed988ec6af98c4061637ee8beca440877ac5"
     }
   },
   "managed_scope": {
