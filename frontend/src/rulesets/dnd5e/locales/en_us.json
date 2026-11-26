@@ -1,0 +1,16 @@
+{
+  "locale": "en_us",
+  "fallbackLocale": "zh_cn",
+  "translations": {
+    "sheet.dnd5e.advanced": "Advanced",
+    "sheet.dnd5e.ac_formula": "AC Formula",
+    "sheet.dnd5e.ac_input_label": "Armor Class",
+    "sheet.dnd5e.ac_note_manual": "Armor Class · manual",
+    "sheet.dnd5e.ac_note_manual_title": "AC uses the hand-filled armorClass until an AC formula is set",
+    "sheet.dnd5e.ac_note_formula": "Computed from formula",
+    "sheet.dnd5e.ac_note_formula_title": "AC is computed from the formula under Advanced; edit the formula, not this number",
+    "sheet.dnd5e.ac_formula_error_dice": "The AC formula cannot contain dice (e.g. 1d4): derivation never rolls, only fixed values.",
+    "sheet.dnd5e.ac_formula_error_too_long": "The AC formula is too long; 200 characters at most."
+  },
+  "legacy": {}
+}

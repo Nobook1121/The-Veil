@@ -133,6 +133,11 @@ interface Dnd5eSheet {
     proficiencies?: Dnd5eProficiencies;
     hp?: { current?: number; max?: number; temp?: number };
     armorClass?: number;
+    /**
+     * 手填卡的 AC 公式（后端 ``acFormula``）。非空且能求值时由它决定 AC，
+     * ``armorClass`` 退化成只读展示值；空串等于「没有公式」。
+     */
+    acFormula?: string;
     speed?: number;
     /** 分速模型（效果引擎 ``attributes.movement.*``）：walk 之外有值时出现。 */
     speeds?: Partial<Record<"walk" | "fly" | "swim" | "climb" | "burrow" | "jump", number>>;
@@ -235,6 +240,25 @@ interface Dnd5eRoomInfo {
 
     const RULESET_ID = "dnd5e";
     const TAB_STORAGE_PREFIX = "trpg:dnd5e:tab:";
+
+    /**
+     * 卡面 AC 公式（``acFormula``）的长度上限，与插件
+     * ``schema.AC_FORMULA_MAX_LENGTH`` 是同一个数：后端超限按「公式不生效」
+     * 处理且不截断，卡面这里只负责在失焦时提前把问题说清楚。
+     */
+    const AC_FORMULA_MAX_LENGTH = 200;
+
+    /** 骰式（``1d4`` / ``d20`` / ``2 d 6``）：派生阶段不掷，后端同样拒收。 */
+    const AC_FORMULA_DICE = /\d*\s*d\s*\d+/i;
+
+    /** 规则集自带的 i18n 命名空间：``frontend/src/rulesets/dnd5e/locales``。 */
+    const I18N_PREFIX = "sheet.dnd5e.";
+
+    /** 取规则集文案；没装 i18n 运行时或查不到键时回退中文原文。 */
+    function tr(key: string, fallback: string, values?: Record<string, string | number>): string {
+        const text = global.TrpgI18n?.t(`${I18N_PREFIX}${key}`, fallback, values);
+        return text || fallback;
+    }
 
     const ABILITIES: Array<{ key: Dnd5eAbility; short: string; label: string }> = [
         { key: "str", short: "STR", label: "力量" },
@@ -456,6 +480,7 @@ interface Dnd5eRoomInfo {
             proficiencies: { saves: [], skills: [], expertise: [], armor: [], weapons: [], tools: [], languages: [] },
             hp: { current: 8, max: 8, temp: 0 },
             armorClass: 10,
+            acFormula: "",
             speed: 30,
             hitDice: "",
             spellcasting: { ability: "", known: [], prepared: [], slots: {} },
@@ -504,6 +529,9 @@ interface Dnd5eRoomInfo {
             temp: Math.max(0, asInt(hp.temp, 0)),
         };
         base.armorClass = Math.max(0, asInt(source.armorClass, 10));
+        // 公式只收字符串：后端 pack 对空串/非字符串都当「没有公式」并删键，
+        // 这里保持同一口径，卡面才能用「有没有非空公式」决定输入框是否只读。
+        base.acFormula = String(source.acFormula ?? "");
         base.speed = Math.max(0, asInt(source.speed, 30));
         base.hitDice = String(source.hitDice ?? "");
         if (source.hit_dice && typeof source.hit_dice === "object") {
@@ -570,11 +598,28 @@ interface Dnd5eRoomInfo {
         card.currentHp = sheet.hp?.current ?? 0;
         card.maxHp = sheet.hp?.max ?? 1;
         card.tempHp = sheet.hp?.temp ?? 0;
-        card.armorClass = input.armorClass ?? sheet.armorClass ?? 0;
+        // 后端 pack 会把「公式算出来的 AC」写回 ``sheet.armorClass``，所以
+        // 有非空 ``acFormula`` 时卡面以 ``sheet.armorClass`` 为准——顶层
+        // ``input.armorClass`` 是上一次保存前的旧镜像，用它会让公式白算。
+        card.armorClass = hasAcFormula(sheet)
+            ? sheet.armorClass ?? 0
+            : input.armorClass ?? sheet.armorClass ?? 0;
         return card;
     }
 
     // ---------------------------------------------------------------- 派生
+
+    /**
+     * 卡面是否声明了 AC 公式。
+     *
+     * 只判「非空字符串」：能不能求值由后端决定（``@abilities.dex.mod + 13``
+     * 这类公式卡面不重复实现一遍求值器）。公式写错时后端回退手填
+     * ``armorClass``，卡面仍按「公式优先」把数字框灰掉——这样用户改的是公式，
+     * 而不是去调一个不会再被读的旧数字。
+     */
+    function hasAcFormula(sheet: Dnd5eSheet): boolean {
+        return String(sheet.acFormula ?? "").trim() !== "";
+    }
 
     function abilityScore(sheet: Dnd5eSheet, key: Dnd5eAbility): number {
         return asInt(sheet.abilities?.[key], 10);
@@ -902,6 +947,67 @@ function spellcastingOf(sheet: Dnd5eSheet): { ability: Dnd5eAbility | ""; dc: nu
         `;
     }
 
+    /** AC 徽章的可变片段：手填 / 公式两条路径只在这里分叉，标记只写一处。 */
+    interface AcBadgeState {
+        formulaDriven: boolean;
+        field: string;
+        note: string;
+        noteTitle: string;
+        chip: string;
+        advanced: string;
+    }
+
+    function acBadgeState(sheet: Dnd5eSheet, editable: boolean): AcBadgeState {
+        const ac = asInt(sheet.armorClass, 10);
+        const formula = String(sheet.acFormula ?? "").trim();
+        const formulaDriven = formula !== "";
+        const manualTitle = tr("ac_note_manual_title", "AC 取手填的 armorClass；写了 AC 公式后改由公式决定");
+        const formulaTitle = tr("ac_note_formula_title", "AC 由下方「高级」里的公式计算；改公式而不是改这个数字");
+        const noteTitle = escapeHtml(formulaDriven ? formulaTitle : manualTitle);
+        const note = escapeHtml(formulaDriven
+            ? tr("ac_note_formula", "由公式计算 / Computed from formula")
+            : tr("ac_note_manual", "护甲等级 · 手填"));
+        const field = editable
+            // 公式生效时数字框只读：它显示的是后端的计算结果，改它不会改 AC。
+            ? `<input type="number" inputmode="numeric" class="dnd5e-ac-input" ${bindAttrs("armorClass", "number")}
+                value="${escapeHtml(String(ac))}" min="0" aria-label="${escapeHtml(tr("ac_input_label", "护甲等级"))}"
+                ${formulaDriven ? 'readonly aria-readonly="true"' : ""}>`
+            : `<strong class="dnd5e-ac-value">${ac}</strong>`;
+        const chip = formulaDriven
+            ? `<code class="dnd5e-ac-formula-chip" title="${noteTitle}">${escapeHtml(formula)}</code>`
+            : "";
+        return { formulaDriven, field, note, noteTitle, chip, advanced: advancedAcSection(sheet, editable) };
+    }
+
+    /** 「高级 / Advanced」折叠区：只有 AC 公式一项，占位符写清可用路径。 */
+    function advancedAcSection(sheet: Dnd5eSheet, editable: boolean): string {
+        const value = String(sheet.acFormula ?? "");
+        const label = tr("ac_formula", "AC 公式");
+        const placeholder = "@abilities.dex.mod + 13";
+        // 输入的 kind 必须是 ``text``：默认分支按逗号切列表，公式里的 ``max(a, b)`` 会被切碎。
+        const input = editable
+            ? `<input type="text" class="dnd5e-input dnd5e-ac-formula-input" ${bindAttrs("acFormula", "text")}
+                value="${escapeHtml(value)}" maxlength="${AC_FORMULA_MAX_LENGTH}"
+                aria-label="${escapeHtml(label)}" placeholder="${escapeHtml(placeholder)}"
+                data-dnd5e-formula-validate="acFormula">`
+            : `<span class="dnd5e-field-static">${escapeHtml(value || "—")}</span>`;
+        return `
+            <details class="dnd5e-ac-advanced" ${value ? "open" : ""}>
+                <summary>${escapeHtml(tr("advanced", "高级 / Advanced"))}</summary>
+                <div class="dnd5e-ac-advanced-body">
+                    <label class="dnd5e-field dnd5e-ac-formula-field">
+                        <span>${escapeHtml(label)}</span>
+                        ${input}
+                    </label>
+                    <small class="dnd5e-hint">${escapeHtml(tr(
+                        "ac_formula_hint",
+                        "留空 = 手填 AC。写了公式就由公式算，例：@abilities.dex.mod + 13（不能含骰式 1d4）。",
+                    ))}</small>
+                </div>
+            </details>
+        `;
+    }
+
     function renderRail(card: Dnd5eCard, sheet: Dnd5eSheet, avatar: string, editable: boolean): string {
         const hp = sheet.hp || {};
         const current = Math.max(0, asInt(hp.current, 0));
@@ -913,7 +1019,9 @@ function spellcastingOf(sheet: Dnd5eSheet): { ability: Dnd5eAbility | ""; dc: nu
         const failure = clamp(deathSaves.failure, 0, 3, 0);
         const deathActive = current === 0 || success > 0 || failure > 0;
         const exhaustion = clamp(sheet.exhaustion, 0, 6, 0);
-        const ac = asInt(sheet.armorClass, 10);
+        // 有公式时 ``armorClass`` 是后端的计算结果：不再让手改数字盖掉它，
+        // 但公式原文留在「高级」小节里可编辑（只读视图连公式也不给改）。
+        const acState = acBadgeState(sheet, editable);
 
         const pip = (side: "success" | "failure", index: number, filled: boolean): string => `
             <button type="button" class="dnd5e-pip dnd5e-pip-${side} ${index <= (side === "success" ? success : failure) ? "is-filled" : ""}"
@@ -933,13 +1041,12 @@ function spellcastingOf(sheet: Dnd5eSheet): { ability: Dnd5eAbility | ""; dc: nu
             <aside class="dnd5e-sheet-rail" aria-label="角色卡侧栏">
                 ${renderPortrait(card, sheet, avatar, editable)}
 
-                <div class="dnd5e-ac-badge">
+                <div class="dnd5e-ac-badge ${acState.formulaDriven ? "is-formula" : ""}">
                     <span class="dnd5e-ac-label">AC</span>
-                    ${editable
-                        ? `<input type="number" inputmode="numeric" class="dnd5e-ac-input" ${bindAttrs("armorClass", "number")}
-                            value="${escapeHtml(String(ac))}" min="0" aria-label="护甲等级">`
-                        : `<strong class="dnd5e-ac-value">${ac}</strong>`}
-                    <small class="dnd5e-ac-note" title="后端派生只按 armorClass 字段计算，不读装备">护甲等级</small>
+                    ${acState.field}
+                    <small class="dnd5e-ac-note" title="${acState.noteTitle}">${acState.note}</small>
+                    ${acState.chip}
+                    ${acState.advanced}
                 </div>
 
                 <div class="dnd5e-hp">
@@ -1174,8 +1281,9 @@ function spellcastingOf(sheet: Dnd5eSheet): { ability: Dnd5eAbility | ""; dc: nu
                 <h4 class="dnd5e-section-title"><i class="fa fa-suitcase" aria-hidden="true"></i> 装备清单</h4>
                 <p class="dnd5e-hint">
                     合计重量 ${totalWeight.toFixed(1)} 磅 · 已装备 ${equippedCount} 件。
-                    <strong>AC 仍以左侧徽章（armorClass 字段）为准</strong>：后端派生只读这个字段，不按装备推算，
-                    所以「是否装备」只作为物品状态记录，不会自动改 AC。
+                    <strong>AC 的取值优先级</strong>：卡面 AC 公式（有值且能求值时）&gt;
+                    手填 armorClass &gt; 10 + 敏捷调整值。徽章里的数字是<b>派生结果</b>（后端会把算出来的值写回
+                    armorClass），装备的「是否装备」只决定战斗里按哪件护甲推算 AC，不会在此处自动改这个数。
                 </p>
                 <div class="dnd5e-table-shell">
                     <table class="dnd5e-table">
@@ -2739,6 +2847,12 @@ function spellcastingOf(sheet: Dnd5eSheet): { ability: Dnd5eAbility | ""; dc: nu
             return;
         }
 
+        // 公式输入框失焦（change 只在值真变了时触发，Enter/Tab 都覆盖）。
+        if (input && formulaFieldOf(input)) {
+            if (validateAcFormula(input.value)) renderDetailView();
+            return;
+        }
+
         // checkbox 类字段（是否装备 / 灵感等）走这里。
         const path = input?.dataset.dnd5eBind;
         if (input && path && input.dataset.dnd5eBindKind === "bool") {
@@ -2746,6 +2860,49 @@ function spellcastingOf(sheet: Dnd5eSheet): { ability: Dnd5eAbility | ""; dc: nu
             draftDirty = true;
             renderDetailView();
         }
+    }
+
+    /** 公式输入框识别：``data-dnd5e-formula-validate`` 标注的那个 AC 公式框。 */
+    function formulaFieldOf(input: HTMLInputElement): boolean {
+        return input.dataset.dnd5eFormulaValidate === "acFormula";
+    }
+
+    /**
+     * AC 公式失焦校验：空 / 超长 / 含骰式 → 可读错误并聚焦回输入框。
+     *
+     * 只做「卡面能提前发现」的三条——语法错、引用不存在的路径这些要跑求值器，
+     * 口径在后端（``schema._ac_formula``），卡面不复制一份实现；这类错误由后端
+     * 派生时回退手填 ``armorClass``，卡面照旧把数字框显示为公式驱动。
+     *
+     * 返回 ``true`` 表示值合法、调用方应当重渲染（公式有无决定徽章形态）。
+     */
+    function validateAcFormula(raw: string): boolean {
+        const text = String(raw ?? "").trim();
+        if (!text) return true;
+        if (text.length > AC_FORMULA_MAX_LENGTH) {
+            notify(
+                tr("ac_formula_error_too_long", `AC 公式最多 ${AC_FORMULA_MAX_LENGTH} 个字符（现在 ${text.length} 个）。`, {
+                    max: AC_FORMULA_MAX_LENGTH,
+                    length: text.length,
+                }),
+                "error",
+            );
+            focusAcFormulaInput();
+            return false;
+        }
+        if (AC_FORMULA_DICE.test(text)) {
+            notify(tr("ac_formula_error_dice", "AC 公式不能包含骰式（如 1d4）：派生时不会掷骰，只能写确定值。"), "error");
+            focusAcFormulaInput();
+            return false;
+        }
+        return true;
+    }
+
+    /** 错误后把光标放回公式框，用户不必再找一遍。 */
+    function focusAcFormulaInput(): void {
+        const input = document.querySelector<HTMLInputElement>('[data-dnd5e-formula-validate="acFormula"]');
+        input?.focus({ preventScroll: true });
+        input?.select();
     }
 
     function markDirty(root: HTMLElement): void {

@@ -11,8 +11,10 @@ from typing import Any, Mapping
 from dnd5e_plugin.effect_changes import (
     EffectiveSheet,
     annotate_sheet,
+    deterministic_formula_number,
     effective_sheet,
 )
+from dnd5e_plugin.formula import roll_data_from_sheet
 from dnd5e_plugin.rules import (
     ABILITY_KEYS,
     ability_key,
@@ -38,6 +40,10 @@ ENVELOPE_FIELDS = (
     "updatedAt",
 )
 
+#: 卡面 AC 公式的长度上限（``acFormula``）。卡面输入框也按这个数校验；
+#: 超过按「语法不合法」处理（不截断——半条公式算出的数是静默错误）。
+AC_FORMULA_MAX_LENGTH = 200
+
 SHEET_FIELDS = (
     "level",
     "class",
@@ -49,6 +55,10 @@ SHEET_FIELDS = (
     "proficiencies",
     "hp",
     "armorClass",
+    # 手填卡的 AC 公式（如 ``@abilities.dex.mod + 13``）：非空且能求值时
+    # 由它决定 AC，``armorClass`` 退化成只读展示值。导入器的卡不写这个键，
+    # 行为与加它之前一致。
+    "acFormula",
     "speed",
     "initiative",
     "hitDice",
@@ -123,6 +133,18 @@ SECTIONS = (
         "fields": [
             {"key": "hp", "type": "resource", "label_i18n": "sheet.dnd5e.hp"},
             {"key": "armorClass", "type": "derived", "label_i18n": "sheet.dnd5e.armor_class", "read_only": True},
+            # 高级可选项：写了公式就由公式算 AC，``armorClass`` 变成只读展示值。
+            {
+                "key": "acFormula",
+                "type": "string",
+                "label_i18n": "sheet.dnd5e.ac_formula",
+                "read_only": False,
+                "max": AC_FORMULA_MAX_LENGTH,
+                "detail": {
+                    "placeholder": "@abilities.dex.mod + 13",
+                    "deterministic_only": True,
+                },
+            },
             {"key": "speed", "type": "integer", "label_i18n": "sheet.dnd5e.speed", "min": 0},
             {"key": "initiative", "type": "derived", "label_i18n": "sheet.dnd5e.initiative", "read_only": True},
             {"key": "hitDice", "type": "string", "label_i18n": "sheet.dnd5e.hit_dice"},
@@ -225,7 +247,66 @@ def _normalize_hp(value: Any, stored: Mapping[str, Any]) -> dict[str, int]:
     return {"current": current, "max": maximum, "temp": temporary}
 
 
+def _ac_formula(sheet: Mapping[str, Any]) -> dict[str, Any]:
+    """卡面 ``acFormula`` → 结算结论（:data:`AC_FORMULA_MAX_LENGTH` 上限内求值）。
+
+    返回 ``{"formula": 原文, "value": int|None, "reason": ""|"empty"|"dice"|"formula"}``：
+
+    - ``value`` 有值 → **公式决定基础 AC**（手填的 ``armorClass`` 降级为展示值）；
+    - ``reason`` 非空 → 回退手填 ``armorClass``，从不抛异常：
+      ``empty`` 没写公式、``dice`` 含骰式（派生阶段不掷）、``formula`` 语法错 /
+      引用不存在的路径 / 结果不是数字 / 超过长度上限。
+
+    求值口径与效果引擎共用 :func:`~dnd5e_plugin.effect_changes.deterministic_formula_number`
+    （内部走 :mod:`dnd5e_plugin.formula`，子集不在这里另扩一份）。
+
+    **幂等**：公式求值时不读卡面 ``armorClass``（见 :func:`_formula_roll_data`）。
+    派生会把公式结果写回 ``armorClass``（展示用），若允许公式读自己，
+    ``@attributes.ac.value + 1`` 这种写法会每打包一次涨 1——同一张卡两次
+    ``derive`` / ``pack`` 就不再一致。
+    """
+    raw = sheet.get("acFormula")
+    text = raw.strip() if isinstance(raw, str) else ""
+    if not text:
+        return {"formula": "", "value": None, "reason": "empty"}
+    if len(text) > AC_FORMULA_MAX_LENGTH:
+        # 超长不截断：半条公式可能语法合法却算错数，比「公式不生效」更难发现。
+        return {"formula": text, "value": None, "reason": "formula"}
+    number, failure = deterministic_formula_number(text, _formula_roll_data(sheet))
+    return {"formula": text, "value": number, "reason": failure}
+
+
+def _formula_roll_data(sheet: Mapping[str, Any]) -> dict[str, Any]:
+    """``acFormula`` 求值用的 roll data。
+
+    ``sheet["armorClass"]`` 由派生写回，值是**公式结果**（或公式不生效时的
+    手填值），公式不能再读它——否则 ``@attributes.ac.value + 1`` 每打包一次
+    涨 1，幂等就没了。所以这里把它换成**无甲口径** ``10 + 敏捷调整值``：
+    它是确定值、与公式无关，``10 + dex.mod`` 恰好等于「没写公式时的默认 AC」。
+
+    其余路径（``@abilities.*``、``@level``、``@prof``、``@attributes.hp.*``、
+    ``@attributes.movement.*``）原样透传——与效果引擎共用
+    :func:`~dnd5e_plugin.formula.roll_data_from_sheet` 的同一份口径。
+    """
+    data = roll_data_from_sheet(sheet)
+    attributes = data.get("attributes")
+    if isinstance(attributes, dict):
+        attributes["ac"] = {"value": 10 + _dex_modifier(sheet)}
+    return data
+
+
 def _armor_class(sheet: Mapping[str, Any]) -> int:
+    """基础 AC（效果引擎末端加值之前）。
+
+    优先级：``acFormula``（能求值则决定 AC）> 手填 ``armorClass`` > 10 + 敏捷调整值。
+
+    这里刻意**先**看公式再看 ``armorClass``：派生会把算出来的 AC 写回
+    ``sheet["armorClass"]``（见 :meth:`Dnd5eCharacterSchema.pack`），所以
+    ``armorClass`` 恒为「有值」，把公式判在它后面就永远不生效。
+    """
+    formula = _ac_formula(sheet)
+    if formula["value"] is not None:
+        return max(0, int(formula["value"]))
     explicit = sheet.get("armorClass")
     if explicit is not None:
         try:
@@ -239,13 +320,30 @@ def _dex_modifier(sheet: Mapping[str, Any]) -> int:
     return ability_modifier(ability_score(sheet, "dex"))
 
 
-def _effective_armor_class(sheet: Mapping[str, Any], effects: EffectiveSheet | None = None) -> int:
-    """基础 AC → 效果引擎处理后的 AC（无效果时与原实现完全一致）。"""
+def _effective_armor_class(
+    sheet: Mapping[str, Any],
+    effects: EffectiveSheet | None = None,
+    *,
+    base: int | None = None,
+) -> int:
+    """基础 AC → 效果引擎处理后的 AC（无效果时与原实现完全一致）。
+
+    ``base`` 由调用方传入时直接沿用（``pack`` 先算一次基础 AC 写进
+    ``sheet["armorClass"]``，顶层镜像必须用同一个数，否则「公式引用
+    ``@attributes.ac.value``」这类写法会在一次打包里被求值两次）。
+
+    公式生效时按 ``explicit=True`` 交给效果引擎：基础值已经包含公式结果，
+    效果侧只负责末端加值档（``ac.bonus`` / ``ac.cover`` / ``ac.min``）——
+    效果自带的 ``attributes.ac.formula`` 不能反过来覆盖卡面公式。
+    """
     view = effects if effects is not None else effective_sheet(sheet)
-    base = _armor_class(sheet)
+    formula = _ac_formula(sheet)
+    if base is None:
+        base = _armor_class(sheet)
     if view.empty:
         return base
-    return view.armor_class(base, explicit=sheet.get("armorClass") is not None, dex_mod=_dex_modifier(sheet))
+    explicit = sheet.get("armorClass") is not None or formula["value"] is not None
+    return view.armor_class(base, explicit=explicit, dex_mod=_dex_modifier(sheet))
 
 
 def _proficiency(sheet: Mapping[str, Any], effects: EffectiveSheet | None) -> int:
@@ -327,6 +425,18 @@ class Dnd5eCharacterSchema:
         sheet["hp"] = _normalize_hp(sheet.get("hp"), {**data, **sheet})
         sheet["speed"] = max(0, _as_int(sheet.get("speed"), 30))
         sheet["xp"] = max(0, _as_int(sheet.get("xp"), 0))
+        # ``acFormula`` 只收字符串：空串等于「没有公式」直接删键，非字符串
+        # （导入器/第三方写入的脏数据）同样视为没有公式。长度上限不在这里
+        # 截断——超限的原文留着，卡面才能把「公式太长」指给用户改。
+        raw_formula = sheet.get("acFormula")
+        if isinstance(raw_formula, str):
+            formula_text = raw_formula.strip()
+            if formula_text:
+                sheet["acFormula"] = formula_text
+            else:
+                sheet.pop("acFormula", None)
+        else:
+            sheet.pop("acFormula", None)
         # 效果引擎的计算视图：先取视图，再写 ``sheet.armorClass``——镜像里
         # 存的始终是**基础值**（含护甲），效果加值只进顶层派生镜像，
         # 否则下次 pack 会把加值当基础值再叠一次。
@@ -371,7 +481,12 @@ class Dnd5eCharacterSchema:
             sheet["proficiency_bonus"] = prof
         else:
             sheet.pop("proficiency_bonus", None)
-        sheet["armorClass"] = _armor_class(sheet)
+        # 基础 AC 算一次就够：``sheet["armorClass"]``（卡面/二次打包的输入镜像）
+        # 与顶层 ``data["armorClass"]``（含末端加值的展示值）分属两个口径，
+        # 但基础值必须是同一个数——否则公式里写 ``@attributes.ac.value``
+        # 会在一次打包内被求值两次。
+        base_ac = _armor_class(sheet)
+        sheet["armorClass"] = base_ac
         sheet.setdefault("equipment", [])
         sheet.setdefault("features", [])
         if not isinstance(sheet.get("equipment"), list):
@@ -426,7 +541,7 @@ class Dnd5eCharacterSchema:
         data["maxHp"] = max_hp
         data["currentHp"] = current_hp
         data["tempHp"] = hp["temp"]
-        data["armorClass"] = _effective_armor_class(sheet, effects)
+        data["armorClass"] = _effective_armor_class(sheet, effects, base=base_ac)
         data["proficiencyBonus"] = effects.proficiency_bonus(sheet["level"]) if not effects.empty else proficiency_bonus(
             sheet["level"]
         )

@@ -265,7 +265,20 @@ def armor_strength_requirement(sheet: Mapping[str, Any]) -> int:
 
 
 def armor_class_from_equipment(sheet: Mapping[str, Any]) -> int:
-    """按已装备的护甲/盾牌计算 AC；没有护甲条目时退回卡面显式 AC。"""
+    """按已装备的护甲/盾牌计算 AC；没有护甲条目时退回卡面显式 AC。
+
+    卡面 ``acFormula`` 能求值时**先返回公式结果**，装备推算整段让位：公式通常
+    已经自己写进护甲/盾牌（``@abilities.dex.mod + 13``），再叠一遍装备就是
+    双算。这也让战斗 AC 与卡面徽章（``schema`` 同一条公式结论）逐位一致。
+
+    公式缺席 / 含骰式 / 写错时行为与加这条之前完全相同——导入器的卡不写
+    ``acFormula``，走原来的装备推算。
+    """
+    from dnd5e_plugin.schema import _ac_formula  # 局部导入：schema 反向依赖 combat 层面的数据包查找
+
+    formula = _ac_formula(sheet)
+    if formula["value"] is not None:
+        return max(0, _as_int(formula["value"], 10))
     dex_mod = ability_modifier(ability_score(sheet, "dex"))
     armors = _equipment_rows(sheet, "armor")
     body: dict[str, Any] | None = None

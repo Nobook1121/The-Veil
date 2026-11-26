@@ -235,3 +235,22 @@ def test_item_without_attunement_is_rejected(plugins, tmp_path):
     with pytest.raises(room_rules.RuleOperationError) as exc:
         room_rest.attune(tmp_path, info, member, "longsword", during_rest=True)
     assert exc.value.code == "attunement_not_required"
+
+
+def test_armor_class_formula_wins_over_equipment_in_combat(plugins) -> None:
+    """卡面写了 AC 公式时，战斗 AC 与卡面徽章一致（不再按装备二次推算）。"""
+    from dnd5e_plugin.combat import armor_class_from_equipment
+
+    # 敏捷 14（+2）：公式 13 + 2 = 15，而链甲衫按装备推算是 15 —— 故意选一个
+    # 两者不同的公式，才能证明是公式在生效。
+    sheet = dict(_card(equipment=["chain-mail"])["sheet"])
+    sheet.pop("armorClass", None)
+    sheet["acFormula"] = "@abilities.dex.mod + 18"
+    sheet["armorClass"] = 20  # 派生后写回的值
+
+    assert armor_class_from_equipment(sheet) == 20
+
+    # 公式失效（含骰式）时回落到装备推算：链甲 16。
+    broken = dict(sheet)
+    broken["acFormula"] = "10 + 1d4"
+    assert armor_class_from_equipment(broken) == 16

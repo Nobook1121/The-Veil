@@ -1,0 +1,16 @@
+{
+  "locale": "zh_cn",
+  "fallbackLocale": "zh_cn",
+  "translations": {
+    "sheet.dnd5e.advanced": "高级",
+    "sheet.dnd5e.ac_formula": "AC 公式",
+    "sheet.dnd5e.ac_input_label": "护甲等级",
+    "sheet.dnd5e.ac_note_manual": "护甲等级 · 手填",
+    "sheet.dnd5e.ac_note_manual_title": "AC 取手填的 armorClass；写了 AC 公式后由公式决定",
+    "sheet.dnd5e.ac_note_formula": "由公式计算",
+    "sheet.dnd5e.ac_note_formula_title": "AC 由「高级」里的公式计算；改公式而不是改这个数字",
+    "sheet.dnd5e.ac_formula_error_dice": "AC 公式不能包含骰式（如 1d4）：派生时不会掷骰，只能写确定值。",
+    "sheet.dnd5e.ac_formula_error_too_long": "AC 公式过长，最多 200 个字符。"
+  },
+  "legacy": {}
+}
