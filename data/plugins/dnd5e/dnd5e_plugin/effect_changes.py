@@ -758,14 +758,25 @@ MIRROR_SCHEMA: Node = Node(
                                     "无甲 AC 算法覆盖（mage/natural；custom/formula 走 attributes.ac.formula），"
                                     "schema.derive",
                                 ),
-                                "flat": _num(TIER_STORED, "固定 AC 覆盖：卡面显式 armorClass 优先，未接"),
+                                "flat": _num(
+                                    TIER_STORED,
+                                    "固定 AC 输入值（不含敏捷，FVTT 用它当 base/override）："
+                                    "**导入期已消费**——armor_calc 决策树第 1 条把它原样写进卡面 "
+                                    "armorClass，运行时再接一次会与显式 armorClass 双算，故保持 stored",
+                                ),
                                 "formula": _txt(
                                     TIER_FULL,
                                     "AC 公式：运行时由 armor_class 求值"
                                     "（只结算确定性公式，含骰式的不掷、回退基础值）",
                                 ),
                                 "min": _num(TIER_FULL, "AC 下限：armor_class 求出结果后夹下限"),
-                                "cover": _num(TIER_STORED),
+                                "cover": _num(
+                                    TIER_FULL,
+                                    "掩蔽 AC 加值（数值，半掩 +2 / 四分之三 +5，不是档位记号）："
+                                    "armor_class 在 ac.bonus 之后叠加，与 ac.bonus 同处末端加值档"
+                                    "（显式 armorClass 只压基底重算，掩蔽照加）；"
+                                    "combat 通过 armorClass + ac_cover 读，攻击结算只补差，不重复叠加",
+                                ),
                             }
                         ),
                         "hp": _obj(
@@ -1562,6 +1573,17 @@ class EffectiveSheet:
         return max(0, self.number("attributes.ac.min"))
 
     @property
+    def ac_cover(self) -> int:
+        """``attributes.ac.cover`` → 掩蔽带来的 **AC 加值**（半掩 2 / 四分之三 5）。
+
+        FVTT 里这是 NumberField（``initial: 0``），最终 AC 是
+        ``base + shield + bonus + cover``——它带的是加值，不是「当前掩蔽档位」
+        的记号；档位由 ``coverBonus`` 归约成 2 / 5 之后写进这里，多来源取高
+        （``Math.max``），所以这里也是绝对值语义而非累加量。
+        """
+        return max(0, self.number("attributes.ac.cover"))
+
+    @property
     def initiative_bonus(self) -> int:
         return self.number("attributes.init.bonus")
 
@@ -1871,8 +1893,24 @@ class EffectiveSheet:
            10 + 敏捷）；
         4. 其余情况原样用 ``base``。
 
-        求出结果后统一加 ``attributes.ac.bonus``，再夹 ``attributes.ac.min``
-        下限（两条路径都是效果引擎的 ``full`` 级）。
+        求出结果后统一加 ``attributes.ac.bonus`` **与** ``attributes.ac.cover``
+        （掩蔽 AC 加值），再夹 ``attributes.ac.min`` 下限（三条路径都是效果
+        引擎的 ``full`` 级）。
+
+        ``ac.cover`` 插在**最后加值档**，与 ``ac.bonus`` 同处，口径对应 FVTT
+        ``prepareArmorClass`` 的收尾一行
+        ``Math.max(ac.min, ac.base + ac.shield + ac.bonus + ac.cover)``：
+
+        - 它**不参与**上面第 1~4 条的优先级竞争——那四档回答「AC 的基底从哪
+          算」，掩蔽只回答「算完还加多少」。因此 ``explicit`` 对它只意味着
+          「基底不重算」，加值照加：导入卡把护甲/公式结果烘进
+          ``sheet.armorClass`` 时，掩蔽（来自 token 状态，不在卡面数据里）
+          本来就没被烘进去，这里必须补上。这与 ``ac.bonus`` 的处理完全一致。
+        - 它是**加值**（半掩 2 / 四分之三 5），不是掩蔽档位记号；同一张卡多次
+          写这条路径按 change 模式结算（ADD/OVERRIDE…），不额外累加。
+        - 战斗侧读的是「已含掩蔽的 AC」（见 ``combat._prepare_player`` 的
+          ``ac_cover``），所以 ``resolve_attack_action`` 里只补
+          ``max(0, action_cover - ac_cover)`` 的差额，同一个掩蔽不会再加一次。
         """
         value = _as_int(base, 10)
         computed = self._ac_from_formula(explicit=explicit)
@@ -1884,7 +1922,7 @@ class EffectiveSheet:
                 value = 13 + dex_mod
             elif calc == "natural":
                 value = 10 + dex_mod
-        return max(0, self.ac_min, value + self.ac_bonus)
+        return max(0, self.ac_min, value + self.ac_bonus + self.ac_cover)
 
     def _ac_from_formula(self, *, explicit: bool) -> int | None:
         """``attributes.ac.formula`` → AC 数值；``None`` = 本次不用公式。

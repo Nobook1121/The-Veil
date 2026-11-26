@@ -379,6 +379,9 @@ def test_supported_paths_have_consumers_and_unknown_ones_do_not() -> None:
         "system.traits.dr.value",
         "system.traits.ci.value",
         "system.attributes.ac.calc",
+        # 掩蔽 AC 加值：``armor_class`` 在 ac.bonus 之后叠加，战斗侧再按
+        # ``armorClass`` + ``ac_cover`` 只补差额（见下方的双算测试）。
+        "system.attributes.ac.cover",
         # 第二刀补全的消费方：属性值合并 / 熟练 / 分速 / 语言 / 减伤 / HP。
         "system.abilities.str.value",
         "system.attributes.prof",
@@ -406,10 +409,10 @@ def test_supported_paths_have_consumers_and_unknown_ones_do_not() -> None:
         "system.attributes.movement.hover",
         "system.damage.base.number",
         "system.properties",
-        # AC 的 flat / cover 仍然没有消费方：卡面显式 armorClass 优先，半掩蔽
-        # 由战斗结算自己处理，不在这条路径上。
+        # ``ac.flat`` 仍没有运行时消费方：它是**导入期**的 AC 输入值（armor_calc
+        # 决策树第 1 条把它原样写进卡面 ``armorClass``），运行时再接一次会与显式
+        # ``armorClass`` 双算。掩蔽 ``ac.cover`` 已升 full（见上面的 supported）。
         "system.attributes.ac.flat",
-        "system.attributes.ac.cover",
     ):
         kind, path, tier, _note, _scope = ec.classify_path(key)
         assert kind != "unsupported", key
@@ -548,6 +551,142 @@ def test_pack_mirrors_match_legacy_snapshot_without_effects() -> None:
     )
     assert {key: card[key] for key in PACK_MIRRORS} == PACK_MIRRORS
     assert card["sheet"]["armorClass"] == 15
+
+
+#: 「卡面有效果、但**没有**声明 ``ac.cover``」时的全量输出指纹。做法：把
+#: :data:`COVER_FREE_CARD` 走一遍 ``pack`` / 二次 ``pack`` / ``derive``，再拿
+#: NPC 模块走 ``combatant_from_module``，四份结果按 ``sort_keys`` 序列化后取
+#: sha256。**这份基线由合入 ``ac.cover`` 之前的插件（``git show HEAD`` 的三个
+#: 文件）跑出**，用来证明「没声明该字段的角色输出一个字都不变」。
+#:
+#: 注：改名 ``pип`` → ``皮普``（修西里尔字母笔误）后按 HEAD 插件重算过，值随之
+#: 变化（UTF-8 从 3 字节变 6 字节）；同一份 HEAD 代码用旧名字跑得到 6774 字节，
+#: 与改名前的当前实现逐字节一致，即新消费方没有改动任何输出。
+#: 谁改了派生/打包口径都会让它失败；只有真的变了才重算。
+COVER_FREE_DIGEST = "f4b8f0c3bc139b79a0715e4084b1ae84cd0cba7284e65b44afec73ebf04f6c01"
+COVER_FREE_BYTES = 6776
+
+COVER_FREE_CARD = {
+    "level": 5,
+    "class": "游荡者",
+    "subclass": "刺客",
+    "race": "半身人",
+    "background": "罪犯",
+    "alignment": "混乱中立",
+    "abilities": {"str": 10, "dex": 18, "con": 12, "int": 14, "wis": 11, "cha": 8},
+    "proficiencies": {
+        "saves": ["dex", "int"],
+        "skills": ["stealth", "perception", "acrobatics"],
+        "expertise": ["stealth"],
+        "armor": ["light"],
+        "weapons": ["simple", "martial"],
+        "tools": ["thieves-tools"],
+        "languages": ["common", "halfling"],
+    },
+    "hp": {"current": 27, "max": 27, "temp": 3},
+    "armorClass": 15,
+    "speed": 25,
+    "initiative": 4,
+    "hitDice": "5d8",
+    "equipment": [
+        {"name": "短剑", "quantity": 2, "weight": 2.0, "notes": "武器", "equipped": True},
+        {"name": "皮甲", "quantity": 1, "weight": 10.0, "notes": "轻甲", "equipped": True},
+    ],
+    "features": ["偷袭", "灵巧动作"],
+    "spellcasting": {"ability": "int", "slots": {"1": {"max": 2, "used": 0}}},
+    "notes": "",
+    "xp": 6500,
+    # 有效果（一条 full 的 ac.bonus + 一条 stored 的模块 flag），但**没有**
+    # ``system.attributes.ac.cover``：新增的掩蔽消费方不许在它身上留任何痕迹。
+    "effect_changes": [
+        _effect([_ac_change(ec.MODE_ADD, 1)], name="battle-style-defense"),
+        _effect(
+            [{"key": "flags.midi-qol.someFlag", "mode": ec.MODE_OVERRIDE, "value": True}],
+            name="module-leftover",
+        ),
+    ],
+}
+
+COVER_FREE_NPC = {
+    "id": "npc_cover_baseline",
+    "title": "npc-cover-baseline",
+    "module_type": "npc",
+    "card_type": "npc",
+    "statblock": {
+        "abilities": {"str": 16, "dex": 10, "con": 14, "int": 8, "wis": 10, "cha": 8},
+        "armorClass": 14,
+        "maxHp": 30,
+        "attacks": [
+            {
+                "name": "slam",
+                "kind": "melee",
+                "attack_bonus": 5,
+                "damage_dice": "1d8+3",
+                "damage_type": "bludgeoning",
+            }
+        ],
+        "effect_changes": [_effect([_ac_change(ec.MODE_ADD, 2)], name="stone-talisman")],
+    },
+}
+
+
+def _cover_free_blob() -> str:
+    """上面那张卡 / 那个 NPC 的四份输出（pack、二次 pack、derive、statblock）。"""
+    import copy
+    import json
+
+    from dnd5e_plugin.statblock import combatant_from_module
+
+    schema = Dnd5eCharacterSchema()
+    card = schema.pack({"id": "cover-free", "name": "皮普", "sheet": copy.deepcopy(COVER_FREE_CARD)})
+    return json.dumps(
+        {
+            "card": card,
+            "pack_again": schema.pack(copy.deepcopy(card)),
+            "derive": schema.derive(copy.deepcopy(COVER_FREE_CARD)),
+            "spec": combatant_from_module(copy.deepcopy(COVER_FREE_NPC)),
+            "plain_spec": combatant_from_module(
+                {"id": "npc_plain", "module_type": "npc", "card_type": "npc", "monster_id": "bugbear"}
+            ),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+
+
+def test_card_without_ac_cover_stays_byte_identical(plugins) -> None:
+    """没声明 ``ac.cover`` 的角色 / NPC：输出与合入这条消费方之前逐字节一致。
+
+    需要 ``plugins`` fixture：``plain_spec`` 那条走数据包查表（``bugbear``），
+    没有加载内容包时 ``combatant_from_module`` 会按设计抛 ``ValueError``。
+    """
+    import hashlib
+
+    blob = _cover_free_blob()
+    assert len(blob.encode("utf-8")) == COVER_FREE_BYTES
+    assert hashlib.sha256(blob.encode("utf-8")).hexdigest() == COVER_FREE_DIGEST
+    # 具体一点的护栏：新字段不许漏进这类输出里。
+    assert "ac_cover" not in blob
+
+
+def test_declaring_ac_cover_does_move_the_output() -> None:
+    """反向验证：同一张卡加上 ``ac.cover`` 后输出确实变了（指纹不是空转）。"""
+    import copy
+    import hashlib
+
+    with_cover = copy.deepcopy(COVER_FREE_CARD)
+    with_cover["effect_changes"] = [
+        *with_cover["effect_changes"],
+        _effect([_ac_cover_change(2)], name="半掩蔽"),
+    ]
+    blob = Dnd5eCharacterSchema().pack(
+        {"id": "cover-free", "name": "皮普", "sheet": with_cover}
+    )
+    import json
+
+    text = json.dumps(blob, ensure_ascii=False, sort_keys=True)
+    assert hashlib.sha256(text.encode("utf-8")).hexdigest() != COVER_FREE_DIGEST
+    assert blob["armorClass"] == 18  # 15 + 1（防御风格）+ 2（掩蔽）
 
 
 # --- schema 接入 -----------------------------------------------------------
@@ -725,6 +864,136 @@ def test_combatant_ac_untouched_without_effects(plugins) -> None:
     combatant = {"is_player": True, "name": "皮普"}
     plugin.combat.prepare_combatant(combatant, card=card)
     assert combatant["armorClass"] == 15
+
+
+# --- 掩蔽不双算（战斗侧：armorClass 已含 ac.cover） -------------------------
+
+
+def _cover_guard_module() -> dict:
+    """NPC 模块：``armorClass`` 14 + 一条 ``ac.cover`` 2 的效果。"""
+    return {
+        "id": "npc_cover_guard",
+        "title": "NPC：掩体守卫",
+        "module_type": "npc",
+        "card_type": "npc",
+        "statblock": {
+            "abilities": {"str": 16, "dex": 10, "con": 14, "int": 8, "wis": 10, "cha": 8},
+            "armorClass": 14,
+            "maxHp": 30,
+            "attacks": [
+                {
+                    "name": "石拳",
+                    "kind": "melee",
+                    "attack_bonus": 5,
+                    "damage_dice": "1d8+3",
+                    "damage_type": "bludgeoning",
+                }
+            ],
+            "effect_changes": [_effect([_ac_cover_change(2)], name="半掩壁垒")],
+        },
+    }
+
+
+def _striker(plugin) -> dict:
+    """一个只为掷攻击而存在的攻击者（效果与掩蔽都在目标一侧）。"""
+    card = _card_with(plugin, [])
+    card["sheet"]["equipment"] = [
+        {"name": "长剑", "quantity": 1, "weight": 3.0, "notes": "武器", "equipped": True}
+    ]
+    combatant = {"is_player": True, "name": "Aria"}
+    plugin.combat.prepare_combatant(combatant, card=card)
+    return combatant
+
+
+def test_action_cover_is_not_double_counted_over_the_effect(plugins) -> None:
+    """action ``cover=half`` + 效果 ``ac.cover=2``：target_ac 只 +2 一次。
+
+    ``_prepare_player`` 已经把 ``ac.cover`` 并进 ``armorClass`` 并记下
+    ``ac_cover``：攻击结算只补 ``max(0, action_cover - ac_cover)`` 的差额。
+    """
+    plugin = builtin_registry().resolve("dnd5e")
+    gear = _gear([_effect([_ac_cover_change(2)], name="半掩壁垒")], equipped=True)
+    card = _card_with(plugin, [])
+    card["sheet"]["armorClass"] = 15
+    card["sheet"]["equipment"] = [gear]
+    target = {"is_player": True, "name": "木桩"}
+    plugin.combat.prepare_combatant(target, card=card)
+    # 卡面 15 + 效果掩蔽 2 = 17，且掩蔽值被记在战斗者上。
+    assert target["armorClass"] == 17
+    assert target["ac_cover"] == 2
+
+    attacker = _striker(plugin)
+    half = plugin.combat.resolve_attack_action(
+        attacker, target, {"weapon": "长剑", "attack_roll": 10, "cover": "half"}
+    )
+    # 只 +2 一次（17），不是 17 + 2 = 19。
+    assert half["target_ac"] == 17
+    # 不带 action cover：掩蔽来自效果，仍按 17 结算。
+    plain = plugin.combat.resolve_attack_action(
+        attacker, target, {"weapon": "长剑", "attack_roll": 10}
+    )
+    assert plain["target_ac"] == 17
+    # 四分之三掩蔽取高不叠加：max(5, 2) 的差额是 +3 → 20，不是 17 + 5 = 22。
+    tq = plugin.combat.resolve_attack_action(
+        attacker, target, {"weapon": "长剑", "attack_roll": 10, "cover": "three_quarters"}
+    )
+    assert tq["target_ac"] == 20
+    # 房规关掉掩体：连效果并进 AC 的那份也摘掉（回到 15）。
+    off = plugin.combat.resolve_attack_action(
+        attacker,
+        target,
+        {"weapon": "长剑", "attack_roll": 10, "cover": "half"},
+        settings=_no_cover_settings(),
+    )
+    assert off["target_ac"] == 15
+
+
+def test_npc_cover_is_not_double_counted_over_the_effect(plugins) -> None:
+    """NPC 路径同口径：``statblock`` 透出 ``ac_cover``，攻击不重复叠加。"""
+    from dnd5e_plugin.statblock import combatant_from_module
+
+    plugin = builtin_registry().resolve("dnd5e")
+    module = _cover_guard_module()
+    spec = combatant_from_module(module)
+    assert spec["armorClass"] == 16  # 14 + 掩蔽 2
+    assert spec["ac_cover"] == 2
+    # 没有掩蔽效果的 NPC 不带这个键（输出与旧实现一致）。
+    plain = combatant_from_module(
+        {"id": "npc_bugbear_plain", "module_type": "npc", "card_type": "npc", "monster_id": "bugbear"}
+    )
+    assert "ac_cover" not in plain
+
+    target = {"name": "掩体守卫"}
+    plugin.combat.prepare_combatant_from_module(target, module)
+    assert target["armorClass"] == 16 and target["ac_cover"] == 2
+
+    attacker = _striker(plugin)
+    half = plugin.combat.resolve_attack_action(
+        attacker, target, {"weapon": "长剑", "attack_roll": 10, "cover": "half"}
+    )
+    assert half["target_ac"] == 16  # 只 +2 一次
+    tq = plugin.combat.resolve_attack_action(
+        attacker, target, {"weapon": "长剑", "attack_roll": 10, "cover": "three_quarters"}
+    )
+    assert tq["target_ac"] == 19  # 16 + (5 - 2)
+    off = plugin.combat.resolve_attack_action(
+        attacker,
+        target,
+        {"weapon": "长剑", "attack_roll": 10, "cover": "half"},
+        settings=_no_cover_settings(),
+    )
+    assert off["target_ac"] == 14  # 掩蔽被摘掉，回到基底
+
+
+class _StubSettings:
+    """最小的房规载体：combat 只用 ``settings.house_rules``。"""
+
+    def __init__(self, house_rules: dict) -> None:
+        self.house_rules = dict(house_rules)
+
+
+def _no_cover_settings() -> _StubSettings:
+    return _StubSettings({"dnd5e_cover_rule": "none"})
 
 
 # --- statblock 接入 --------------------------------------------------------
@@ -923,6 +1192,109 @@ def test_ac_bonus_is_added_on_top_of_the_formula(plugins) -> None:
     assert view.armor_class(10, explicit=False, dex_mod=3) == 18  # 3 + 13 + 2
     clamped = _ac_formula_sheet("8", min_ac=16, bonus=2)
     assert ec.effective_sheet(clamped).armor_class(10, explicit=False, dex_mod=3) == 16
+
+
+# --- 掩蔽 AC 加值（system.attributes.ac.cover） -----------------------------
+#
+# FVTT 里 ``attributes.ac.cover`` 是 NumberField（``initial: 0``），装的是
+# **掩蔽带来的 AC 加值**（半掩 +2 / 四分之三 +5），不是档位记号。最终 AC 的
+# 收尾一行是 ``Math.max(ac.min, ac.base + ac.shield + ac.bonus + ac.cover)``：
+# 它和 ``ac.bonus`` 同处「算完还加多少」那一档，不参与「AC 的基底从哪算」的
+# 优先级竞争——所以显式 ``armorClass`` 只压基底重算，不压这条加值。
+
+
+def _ac_cover_change(value, mode: int = ec.MODE_OVERRIDE) -> dict:
+    return {"key": "system.attributes.ac.cover", "mode": mode, "value": value}
+
+
+def _ac_cover_sheet(
+    cover: int,
+    *,
+    mode: int = ec.MODE_OVERRIDE,
+    formula=None,
+    armor_class: int | None = None,
+) -> dict:
+    """带一条掩蔽加值的卡面（敏捷 16 → +3）；可选再挂政策略里的公式/显式 AC。"""
+    changes = [_ac_cover_change(cover, mode)]
+    if formula is not None:
+        changes.append(_ac_formula_change("calc", "custom"))
+        changes.append(_ac_formula_change("formula", formula))
+    sheet: dict = {
+        "level": 5,
+        "abilities": {"str": 10, "dex": 16, "con": 12, "int": 10, "wis": 10, "cha": 10},
+        "hp": {"current": 30, "max": 30},
+        "speed": 30,
+        "effect_changes": [_effect(changes, name="掩蔽")],
+    }
+    if armor_class is not None:
+        sheet["armorClass"] = armor_class
+    return sheet
+
+
+def test_ac_cover_is_added_on_top_of_the_base_ac(plugins) -> None:
+    """半掩 +2 加在基础 AC 之后（``base + ac.cover``），不参与基底竞争。"""
+    view = ec.effective_sheet(_ac_cover_sheet(2))
+    assert not view.empty
+    assert view.ac_cover == 2
+    assert view.armor_class(13, explicit=False, dex_mod=3) == 15  # 13 + 2
+    # ``ac.bonus`` 与 ``ac.cover`` 同为最后加值档：一起叠。
+    sheet = _ac_cover_sheet(2)
+    sheet["effect_changes"].append(
+        _effect([_ac_change(ec.MODE_ADD, 1)], name="防御风格")
+    )
+    both = ec.effective_sheet(sheet)
+    assert (both.ac_bonus, both.ac_cover) == (1, 2)
+    assert both.armor_class(13, explicit=False, dex_mod=3) == 16  # 13 + 1 + 2
+
+
+def test_ac_cover_survives_an_explicit_armor_class(plugins) -> None:
+    """显式 ``armorClass`` 只压「基底重算」：掩蔽加值照加。
+
+    导入卡把护甲/公式结果烘进了 ``sheet.armorClass``，而掩蔽来自 token 状态
+    （不在卡面数据里），所以显式 AC 18 + 四分之三掩蔽 5 → 23。
+    """
+    sheet = _ac_cover_sheet(5, armor_class=18)
+    view = ec.effective_sheet(sheet)
+    assert view.armor_class(18, explicit=True, dex_mod=3) == 23  # 18 + 5
+    # 派生面（derive 吃卡面）同口径：显式 18 是基底，掩蔽再 +5。
+    assert Dnd5eCharacterSchema().derive(sheet)["armorClass"] == 23
+
+
+def test_ac_cover_is_stacked_after_the_formula(plugins) -> None:
+    """公式先出基底（16），掩蔽再加：``formula + 4/3 cover``，不互相顶掉。"""
+    sheet = _ac_cover_sheet(5, formula="@abilities.dex.mod + 13")
+    view = ec.effective_sheet(sheet)
+    # ``ac_formula`` 是 ``armor_class`` 的**副产品**（「上一次结算结论」，
+    # 空 dict = 还没算过），所以先结算再读诊断。
+    assert view.armor_class(10, explicit=False, dex_mod=3) == 21  # 16 + 5
+    assert view.ac_formula == {"formula": "@abilities.dex.mod + 13", "value": 16, "reason": ""}
+    # 公式与显式 AC 同时存在时：显式当基底、掩蔽照加（公式被 explicit 压掉）。
+    both = _ac_cover_sheet(5, formula="@abilities.dex.mod + 13", armor_class=18)
+    both_view = ec.effective_sheet(both)
+    assert both_view.armor_class(18, explicit=True, dex_mod=3) == 23
+    assert both_view.ac_formula["reason"] == "explicit"
+
+
+def test_ac_cover_pack_is_idempotent(plugins) -> None:
+    """同一张卡连打两次包：``ac.cover`` 不叠第二遍，输出逐字节一致。"""
+    import copy
+    import json
+
+    sheet = copy.deepcopy(FIXTURE_SHEET)
+    sheet["effect_changes"] = [_effect([_ac_cover_change(2)], name="半掩蔽")]
+    schema = Dnd5eCharacterSchema()
+    first = schema.pack({"id": "cover-idem", "name": "皮普", "sheet": sheet})
+    second = schema.pack(copy.deepcopy(first))
+    third = schema.pack(copy.deepcopy(second))
+    dump = lambda card: json.dumps(card, ensure_ascii=False, sort_keys=True)  # noqa: E731
+    assert dump(first) == dump(second) == dump(third)
+    # 卡面只存基础值 15；掩蔽只进顶层派生镜像（15 + 2）。
+    assert first["sheet"]["armorClass"] == second["sheet"]["armorClass"] == 15
+    assert first["armorClass"] == second["armorClass"] == third["armorClass"] == 17
+    # 四分之三掩蔽同理：+5 只算一次。
+    sheet["effect_changes"] = [_effect([_ac_cover_change(5)], name="四分之三掩蔽")]
+    cover5 = schema.pack({"id": "cover-idem", "name": "皮普", "sheet": sheet})
+    assert schema.pack(copy.deepcopy(cover5))["armorClass"] == 20  # 15 + 5
 
 
 def test_formula_number_keeps_the_deferred_contract() -> None:

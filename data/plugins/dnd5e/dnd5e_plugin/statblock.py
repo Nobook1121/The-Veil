@@ -333,6 +333,12 @@ def combatant_from_module(module: Mapping[str, Any]) -> dict[str, Any]:
             explicit=True,
             dex_mod=ability_modifier(abilities.get("dex", 10)),
         )
+        # ``attributes.ac.cover`` 已经并进上面的 AC：与
+        # :meth:`Dnd5eCombatRules._prepare_player` 同口径透出 ``ac_cover``，
+        # 攻击结算才能「只补差额」，同一个掩蔽不会加两次。
+        cover = effects.ac_cover
+        if cover:
+            spec["ac_cover"] = cover
         spec["max_hp"] = effects.max_hp(_as_int(spec["max_hp"], 1))
         spec["hp"] = min(_as_int(spec["hp"], spec["max_hp"]), spec["max_hp"])
         spec["speed_ft"] = effects.speed(_as_int(spec["speed_ft"], 30))

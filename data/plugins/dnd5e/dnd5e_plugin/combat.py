@@ -820,6 +820,10 @@ class Dnd5eCombatRules:
                 "statblock_source": spec.get("source") or "",
             }
         )
+        # statblock 把 ``attributes.ac.cover`` 并进了 ``armorClass``（与
+        # :meth:`_prepare_player` 同口径）：这里一并透给战斗者，攻击结算只补差额。
+        if _as_int(spec.get("ac_cover"), 0) > 0:
+            combatant["ac_cover"] = _as_int(spec.get("ac_cover"), 0)
         # 施法透传：模块 statblock 自带的施法档案/法术位/法术清单落到战斗者上，
         # 核心法术管线（spells.py）按 spellcasting.spellSaveDC、spell_slots、
         # spells_known/spells_prepared 消费，反制与升环判定无需再查卡面。
@@ -888,6 +892,11 @@ class Dnd5eCombatRules:
                 explicit=sheet.get("armorClass") not in (None, ""),
                 dex_mod=ability_modifier(abilities.get("dex", 10)),
             )
+            # ``attributes.ac.cover`` 已经含在上面的 AC 里：记下它，攻击结算
+            # 才能「只补差额」，同一个掩蔽不会加两次。
+            cover = effects.ac_cover
+            if cover:
+                combatant["ac_cover"] = cover
         # 卡面 ``base_speed`` 是效果前原始速度（pack 写入）；没有时用 speed。
         base_speed = max(0, _as_int(sheet.get("base_speed"), _as_int(sheet.get("speed"), 30)))
         # ``system.attributes.movement.*`` → 分速模型；walk 继续落 ``speed_ft``，
@@ -1107,13 +1116,18 @@ class Dnd5eCombatRules:
             natural = rerolled
 
         target_ac = _as_int(target.get("armorClass") or target.get("ac"), 10)
+        # ``attributes.ac.cover`` 已经并进 ``armorClass``（见 :meth:`_prepare_player`
+        # 与 ``statblock`` 的 ``ac_cover``）：这里按 FVTT 的「掩蔽取高、不叠加」
+        # 口径**只补差额**——action 的 cover 参数与效果里的同名值加起来只算一次。
+        baked_cover = max(0, _as_int(target.get("ac_cover"), 0))
         cover = _text(action.get("cover")).lower()
         # 掩体规则关闭时忽略所有掩体加值与全掩体禁攻。
         cover_enabled = _text(house_rule(settings, "dnd5e_cover_rule", "standard")).lower() != "none"
+        action_cover = 0
         if cover_enabled and cover in {"half", "半", "half_cover"}:
-            target_ac += 2
+            action_cover = 2
         elif cover_enabled and cover in {"three_quarters", "3/4", "四分之三"}:
-            target_ac += 5
+            action_cover = 5
         elif cover_enabled and cover in {"full", "全", "full_cover"}:
             return self._attack_result(
                 attacker,
@@ -1130,6 +1144,12 @@ class Dnd5eCombatRules:
                 advantage=advantage,
                 disadvantage=disadvantage,
             )
+        if cover_enabled:
+            target_ac += max(0, action_cover - baked_cover)
+        else:
+            # 房规关掉掩体时，效果并进 AC 的那份也要摘掉——否则「忽略掩体」
+            # 只对 action 参数生效，对效果路径失效。
+            target_ac = max(0, target_ac - baked_cover)
         target_ac += max(0, _as_int(ac_bonus, 0))
 
         attack_bonus = _as_int(attack.get("attack_bonus"), 0)
