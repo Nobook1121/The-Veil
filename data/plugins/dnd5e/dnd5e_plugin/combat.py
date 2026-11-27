@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import random
 import re
 from typing import Any, Callable, Mapping
@@ -27,6 +28,8 @@ from dnd5e_plugin.rules import (
 )
 from trpg_server.combat.contracts import DamageOutcome, RoundEndOutcome
 from trpg_server.ruleset.resources import ResourceDelta, apply_delta
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_UNARMED = {
     "id": "unarmed",
@@ -1732,9 +1735,21 @@ class Dnd5eCombatRules:
         光源同步顺带在这里做（而不是只在施法时做一次）：战斗里效果会到期、
         被驱散、被专注打断，那些路径拿不到房间上下文；每回合落盘时按「当前
         效果集合」重算一次，光源最迟在下一次战斗落盘时跟上。
+
+        可选加值的「每回合 / 每轮恢复一次」也在这里清（:mod:`dnd5e_plugin.bonus_sync`）：
+        这是唯一同时拿得到推进结果（``combat`` 的 ``round`` / ``turn``）和房间上下文
+        （能读/写角色卡）的既有钩子。``skip_combat_map_sync`` 的调用方（地图移动）
+        正在持锁，钩子里再写房间文件会撞锁，所以这种情况整段跳过——那种落盘也不
+        推进回合，下一次正常落盘补上就好。
         """
         if context is None or getattr(context, "skip_combat_map_sync", False):
             return
+        from dnd5e_plugin import bonus_sync
+
+        try:
+            bonus_sync.reset_for_advance(context, combat)
+        except Exception:  # noqa: BLE001 - 次数恢复失败不能影响战斗落盘与棋子同步
+            logger.warning("dnd5e optional bonus reset failed", exc_info=True)
         from dnd5e_plugin.map_link import sync_combat_effect_lights, sync_combat_tokens
 
         if isinstance(combat, dict) and combat.get("id"):

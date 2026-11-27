@@ -23,6 +23,38 @@
 
 **没有配置 ``count`` 的加值（``count == 0`` = 不限，含卡面推迟的骰式加值）
 永远 ``remaining=None``、不扣、不限**：没有次数概念的加值行为与 1.2.1 逐字一致。
+
+## 重置粒度（``optional.<name>`` 的 ``each-turn`` / ``each-round``）
+
+配了次数的加值还可能是「每回合 / 每轮恢复一次」，不都是「一天用几次」。粒度记在
+卡面 ``sheet.optional_bonus_reset = {option id: "turn" | "round"}``（没有记录 =
+长休口径），由 :func:`reset_optional_bonus_usage` 在回合 / 轮推进时清零；真扣次数时
+（:func:`_consume_optional_usage`）顺手把粒度写进这张旁注表，所以只有**真的用过**
+的加值才会有记录。清零点接在 ``combat.on_combat_saved``（唯一同时拿得到推进结果
+与房间上下文的钩子），细节见 ``dnd5e_plugin.bonus_sync``。
+
+**``count`` 写成时间词时按「每粒度 1 次」**（:func:`optional_bonus_count`）：
+``each-turn`` / ``turn`` / ``each-round`` 读到的是 1 而不是 0——把时间词当 0 会变成
+「不限次数」，比上游松。其余时间词（``every`` = 不限、``reaction`` /
+``bonusAction`` / ``ItemUses.*`` / ``@{path}``）没有可解析的次数，仍按不限（0）。
+
+**取值从哪来（已按真实数据与上游源码核对，不许猜）**：
+
+- midi-qol 的官方 ``FLAGS.md`` 把 ``optional.<name>.activation`` 定义为「激活条件」
+  （一个求值表达式），而把 ``each-turn`` / ``each-round`` / ``turn`` / ``every`` /
+  ``reaction`` / ``bonusAction`` / ``ItemUses.*`` / ``ActivityUses.*`` / ``@{path}``
+  这些**时间词**列在 ``count`` / ``countAlt`` 的取值表里；
+  ``utils.ts`` 的 ``getOptionalCountRemaining`` / ``expirePerTurnBonusActions``
+  也只从 ``count``/``countAlt`` 读这些词。
+- 本仓库两个真实导入样本（``heroes-to-yuanshan``、``sixianyuchanmian``）里
+  ``optional.*`` 只有 ``guidance`` 的 ``label``/``count``/``check.all``/``skill.all``，
+  **一个 ``activation`` 都没有**。
+- 所以两边都认，谁先出现用谁：``activation``（本仓库/任务约定它写粒度）优先，其次
+  ``count`` / ``countAlt`` 上的时间词（上游真正的位置）。
+
+**能落到我们重置时点的只有两个**（其余按长休，理由写在
+:data:`_RESET_TURN_TOKENS` 旁边）：``each-turn`` / ``turn`` → 回合推进时清；
+``each-round`` → 轮推进时清。
 """
 
 from __future__ import annotations
@@ -65,6 +97,39 @@ _ATTACK_BONUS_KINDS = ("mwak", "rwak", "msak", "rsak")
 #: ``count`` 的加值才会写进这张表：没有上限的加值永远不扣、不限，也不会出现
 #: 多余的键。
 OPTIONAL_BONUS_USAGE_KEY = "optional_bonus_used"
+#: 「可选加值的重置粒度」的卡面落点：``sheet.optional_bonus_reset = {option id: 粒度}``。
+#:
+#: 与已用次数分开存（而不是把 ``optional_bonus_used`` 的值扩成对象）的原因：老卡
+#: 上那一列全是纯数字，混两种形态会让每个读取方都要先判类型；分一张表则两边各自
+#: 干净——老数据完全不受影响，新数据只多一条旁注。没有记录的加值等于「长休口径」。
+OPTIONAL_BONUS_RESET_KEY = "optional_bonus_reset"
+#: 重置粒度：回合推进时清（``each-turn`` / ``turn``）。
+RESET_TURN = "turn"
+#: 重置粒度：轮推进时清（``each-round``）。
+RESET_ROUND = "round"
+#: 时间词 → 我们的重置时点。**只有这两个真的落到时点**：
+#:
+#: - ``each-turn`` / ``turn``：midi-qol 在每次换手时清掉 ``used`` 标记；我们对应
+#:   「该角色回合结束」；
+#: - ``each-round``：换轮时清；我们对应「轮结束」。
+#:
+#: 其余出现在 ``count`` / ``activation`` 上的取值**没有对应时点**，按长休处理：
+#: ``each-save`` / ``each-check`` / ``each-attack``（按事件恢复，我们还没有
+#: 「每次豁免/检定/攻击」这种事件重置点）、``every``（本来就是不限次数）、
+#: ``reaction`` / ``bonusAction``（绑定反应/附赠动作额度，不是时间）、
+#: ``ItemUses.*`` / ``ActivityUses.*`` / ``@{path}``（绑定物品/活动/字段消耗）。
+#: 长休兜底只会**少恢复**不会多给，属于我们敢选的保守方向。
+_RESET_TURN_TOKENS = frozenset({"each-turn", "turn"})
+_RESET_ROUND_TOKENS = frozenset({"each-round"})
+#: 时间词 → 我们的重置粒度。只收**两种真的落到时点**的词；``every``（不限）与
+#: 绑定物品/活动/字段的取值不在表里，读到它们就当没有粒度（按长休口径）。
+_RESET_TOKEN_SCOPES = {
+    **{token: RESET_TURN for token in _RESET_TURN_TOKENS},
+    **{token: RESET_ROUND for token in _RESET_ROUND_TOKENS},
+}
+#: 声明粒度时按这个顺序找：``activation`` 优先（本仓库/任务约定），其次 ``count``
+#: / ``countAlt``（midi-qol 上游 FLAGS.md 与 utils.ts 里时间词真正的位置）。
+_RESET_TOKEN_FIELDS = ("activation", "count", "countalt", "count_alt")
 #: ``detail`` 里的「卡面字段更新」：规则集声明改了什么，核心只负责落盘。
 #: 形态是 ``{sheet 字段: 绝对值}``；与 ``bonus_dice`` / ``bonus_notes`` 同处
 #: ``detail``，由 ``check_service`` 透传给工具层写回房间快照。
@@ -80,6 +145,51 @@ def _as_int(value: Any, fallback: int = 0) -> int:
 
 def _text(value: Any) -> str:
     return str(value or "").strip()
+
+
+def _entry_field(entry: Mapping[str, Any], name: str) -> Any:
+    """按字段名取 ``optional.<name>.*`` 上的值（大小写不敏感）。
+
+    导入的包里有 ``countAlt`` 这种驼峰的写法，也有 ``count_alt`` 这种下划线的；
+    差一个大小写就当成「没配次数」会把有上限的加值读成不限，所以这里按
+    casefold 比对。
+    """
+    if name in entry:
+        return entry[name]
+    wanted = name.casefold()
+    for key, value in entry.items():
+        if _text(key).casefold() == wanted:
+            return value
+    return None
+
+
+def optional_bonus_count(entry: Mapping[str, Any]) -> int:
+    """``optional.<name>.count`` → 可用次数（0 = 不限）。
+
+    数字原样；**时间词按「每粒度 1 次」**（``each-turn`` / ``turn`` /
+    ``each-round``）——上游的这类取值就是「这个粒度内只能用一次」，读成 0 会变成
+    「不限次数」，比上游松。其它时间词（``every`` = 不限、``reaction`` /
+    ``bonusAction`` / ``ItemUses.*`` / ``ActivityUses.*`` / ``@{path}``）解析不出
+    次数，仍按不限处理（0），与没配 ``count`` 的加值同一条路。
+    """
+    raw = _entry_field(entry, "count")
+    if isinstance(raw, bool):
+        return 0
+    if _text(raw).casefold() in _RESET_TOKEN_SCOPES:
+        return 1
+    return max(0, _as_int(raw, 0))
+
+
+def optional_bonus_scope(entry: Mapping[str, Any]) -> str:
+    """``optional.<name>`` 声明的**重置粒度**：``"turn"`` / ``"round"`` / ``""``。
+
+    ``""`` = 没有声明（按长休口径，不该被回合/轮推进清掉）。
+    """
+    for field in _RESET_TOKEN_FIELDS:
+        scope = _RESET_TOKEN_SCOPES.get(_text(_entry_field(entry, field)).casefold())
+        if scope:
+            return scope
+    return ""
 
 
 def _fmt_modifier(value: int) -> str:
@@ -255,6 +365,8 @@ def clear_optional_bonus_usage(card: Any) -> int:
 
     短休**不清**（5e 的短休只回生命骰与部分法术位；midi-qol 的次数也是按长休
     重置的「一次休整」口径）。卡是只读映射时什么也不做，返回 0。
+    重置粒度的旁注（``optional_bonus_reset``）跟着已用次数一起清：没有次数的
+    加值没有「多久恢复一次」可言，留着只会让卡面越积越多。
     """
     store = _writable_usage_store(card)
     if store is None:
@@ -263,7 +375,74 @@ def clear_optional_bonus_usage(card: Any) -> int:
     if not usage:
         return 0
     store.pop(OPTIONAL_BONUS_USAGE_KEY, None)
+    store.pop(OPTIONAL_BONUS_RESET_KEY, None)
     return len(usage)
+
+
+def optional_bonus_reset(card: Any) -> dict[str, str]:
+    """卡面上记着的「重置粒度」：``{option id: "turn" | "round"}``。
+
+    没有记录（老卡 / 没声明粒度的加值）就是空 dict，一律按长休口径处理。
+    脏值（既不 ``turn`` 也不 ``round``）同样当没有记录——宁可按长休，
+    也不擅自提前恢复。
+    """
+    store = _usage_store(card)
+    raw = store.get(OPTIONAL_BONUS_RESET_KEY) if isinstance(store, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return {}
+    resets: dict[str, str] = {}
+    for key, value in raw.items():
+        option_id = _text(key)
+        scope = _text(value).casefold()
+        if option_id and scope in (RESET_TURN, RESET_ROUND):
+            resets[option_id] = scope
+    return resets
+
+
+def reset_optional_bonus_usage(
+    card: Any,
+    *,
+    turn_ended: bool = False,
+    round_ended: bool = False,
+) -> int:
+    """回合 / 轮推进时按粒度清掉「已用次数」，返回清掉的条目数。
+
+    - ``turn_ended`` 清 ``each-turn`` / ``turn`` 那批（该角色回合结束）；
+    - ``round_ended`` 清 ``each-round`` 那批（轮结束）。
+
+    只清**记了对应粒度**的加值：没配 ``count`` 的加值根本不在已用表里，老数据
+    （纯数字已用次数、没有粒度旁注）一律按长休口径，这里一条都不会碰。
+    卡是只读映射时什么也不做，返回 0。
+    """
+    if not (turn_ended or round_ended):
+        return 0
+    store = _writable_usage_store(card)
+    if store is None:
+        return 0
+    usage = optional_bonus_usage(card)
+    if not usage:
+        return 0
+    resets = optional_bonus_reset(card)
+    scopes: set[str] = set()
+    if turn_ended:
+        scopes.add(RESET_TURN)
+    if round_ended:
+        scopes.add(RESET_ROUND)
+    cleared = [option_id for option_id in usage if resets.get(option_id) in scopes]
+    if not cleared:
+        return 0
+    remaining = {key: value for key, value in usage.items() if key not in cleared}
+    # 粒度旁注只服务「还在表里的已用次数」：清掉的条目连旁注一起收走。
+    remaining_resets = {key: value for key, value in resets.items() if key in remaining}
+    if remaining:
+        store[OPTIONAL_BONUS_USAGE_KEY] = remaining
+    else:
+        store.pop(OPTIONAL_BONUS_USAGE_KEY, None)
+    if remaining_resets:
+        store[OPTIONAL_BONUS_RESET_KEY] = remaining_resets
+    else:
+        store.pop(OPTIONAL_BONUS_RESET_KEY, None)
+    return len(cleared)
 
 
 def _consume_optional_usage(
@@ -277,6 +456,9 @@ def _consume_optional_usage(
       永远不扣，``option id → count`` 表里没有它就跳过；
     - 同一次检定里同一个 id 只扣一次（重复勾选不重复消耗）；
     - 已用次数按上限夹取，不会因为脏卡（已用 > 上限）继续往上加；
+    - 声明了粒度的加值顺手把粒度写进旁注表 ``OPTIONAL_BONUS_RESET_KEY``
+      （「多久恢复一次」只在真的用过之后才有意义，也才不会给没用过的加值平白
+      多写一个键）；
     - 返回的是**绝对值** ``{OPTIONAL_BONUS_USAGE_KEY: {id: 已用次数}}``：核心按
       它整字段写回房间快照，重复落盘不会叠加扣减。
 
@@ -302,11 +484,56 @@ def _consume_optional_usage(
     if not consumed:
         return {}
     merged = {**usage, **consumed}
+    scopes = _option_resets(card, request, consumed)
+    annotations = _merge_reset_annotations(card, scopes, merged)
     store = _writable_usage_store(card)
     if store is not None:
         # 就地写回传入的卡面：同一次调用里再清点（bonus_options）立刻能看见扣减。
         store[OPTIONAL_BONUS_USAGE_KEY] = dict(merged)
-    return {OPTIONAL_BONUS_USAGE_KEY: dict(merged)}
+        if annotations:
+            store[OPTIONAL_BONUS_RESET_KEY] = dict(annotations)
+    updates: dict[str, Any] = {OPTIONAL_BONUS_USAGE_KEY: dict(merged)}
+    if annotations:
+        updates[OPTIONAL_BONUS_RESET_KEY] = dict(annotations)
+    return updates
+
+
+def _merge_reset_annotations(
+    card: Mapping[str, Any],
+    scopes: Mapping[str, str],
+    merged: Mapping[str, int],
+) -> dict[str, str]:
+    """扣减后要落盘的粒度旁注：老记录里还有效的 + 这次用掉的那些。
+
+    只留**还在已用表里**的 id：条目被长休/推进清掉后，旁注跟着失效。没有声明
+    粒度的加值不进这张表（老路径不会因为这个特性多出任何键）。
+    """
+    annotations = {key: scope for key, scope in optional_bonus_reset(card).items() if key in merged}
+    for option_id, scope in scopes.items():
+        if scope and option_id in merged:
+            annotations[option_id] = scope
+    return annotations
+
+
+def _option_resets(
+    card: Mapping[str, Any],
+    request: CheckRequest,
+    limit: Mapping[str, int] | None = None,
+) -> dict[str, str]:
+    """本次判定里声明了重置粒度的可选加值 → ``{id: "turn" | "round"}``。
+
+    与 :func:`_optional_limits` 同一批来源（:func:`_collect_options`），所以清单里
+    勾得到的加值一定有对应的粒度记录。``limit`` 给了就只留这批 id。
+    """
+    resets: dict[str, str] = {}
+    for item in _collect_options(card, request):
+        option_id = str(item.get("id"))
+        if limit is not None and option_id not in limit:
+            continue
+        scope = _text(item.get("reset"))
+        if scope:
+            resets[option_id] = scope
+    return resets
 
 
 def bonus_options(card: Mapping[str, Any], request: CheckRequest) -> list[dict[str, Any]]:
@@ -317,7 +544,8 @@ def bonus_options(card: Mapping[str, Any], request: CheckRequest) -> list[dict[s
     - ``id``：稳定标识，工具层用它在 ``use_optional`` 里点名（→ formula）；
     - ``formula``：骰式原文（如 ``1d4``），选中后由 :meth:`roll_outcome`
       通过 ``extra["bonus_terms"]`` 真掷；
-    - ``count``：可用次数上限（midi-qol 的 ``count``，没有就是 0 = 不限）；
+    - ``count``：可用次数上限（midi-qol 的 ``count``，没有就是 0 = 不限；
+      写成时间词（``each-turn`` / ``each-round``）时按「每粒度 1 次」读成 1）；
     - ``remaining``：还剩几次（配置了 ``count`` 才有；不限时是 ``None``）。
       次数已经用完的加值**不再出现在清单里**，玩家也就勾不到。
 
@@ -333,7 +561,10 @@ def bonus_options(card: Mapping[str, Any], request: CheckRequest) -> list[dict[s
             remaining = max(0, count - usage.get(str(item.get("id")), 0))
             if remaining <= 0:
                 continue
-        options.append({**item, "remaining": remaining})
+        # ``reset`` 是内部粒度标记，不在公开清单里露出来（骰桌/前端不认识它）。
+        entry = {key: value for key, value in item.items() if key != "reset"}
+        entry["remaining"] = remaining
+        options.append(entry)
     return options
 
 
@@ -400,7 +631,10 @@ def _collect_options(card: Mapping[str, Any], request: CheckRequest) -> list[dic
                 "formula": formula.lstrip("+"),
                 "source": f"optional.{name}",
                 "kind": scope,
-                "count": max(0, _as_int(entry.get("count"), 0)),
+                "count": optional_bonus_count(entry),
+                # 重置粒度（"turn" / "round" / ""）：只给扣减与清零点看，不进
+                # 公开清单（``bonus_options`` 会把它摘掉）。
+                "reset": optional_bonus_scope(entry),
             }
         )
 

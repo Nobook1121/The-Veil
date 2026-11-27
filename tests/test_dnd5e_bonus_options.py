@@ -16,6 +16,11 @@ d. ``bonus_options`` 的 ability/skill/save/attack 四类过滤（Bless + Guidan
 e. ``flags.midi-qol.optional.*`` 分级为 full，其余子字段仍 stored；
 f. ``apply_bonus_options`` 只在 pending 态生效，非 pending 拒绝。
 
+「次数」相关（文件后半段）：已用次数写在卡面、扣减经 ``sheet_updates`` 落盘、长休
+清零、短休不清。``count`` 写成时间词（``each-turn`` / ``each-round``）时是**每粒度
+1 次**，并在战斗推进（``combat.on_combat_saved`` → ``dnd5e_plugin.bonus_sync``）到
+对应粒度时恢复；没配 ``count`` 的加值全程不写键、不扣、不限。
+
 随机数一律注入：``rng`` 在 d20 上回 10、在 d4 上回 3，于是期望值是算术题。
 """
 
@@ -592,8 +597,11 @@ def _remaining(card: dict, request: CheckRequest | None = None) -> dict:
     return {str(item["id"]): item["remaining"] for item in options}
 
 
-def _counsel_effect(*, count: int | None = None) -> dict:
-    """只有 ``check.all`` 的可选加值；``count=None`` 表示没配次数（不限）。"""
+def _counsel_effect(*, count: int | str | None = None) -> dict:
+    """只有 ``check.all`` 的可选加值；``count=None`` 表示没配次数（不限）。
+
+    ``count`` 也可以是 midi-qol 的时间词（``each-turn`` / ``each-round``）。
+    """
     changes = [
         _change("flags.midi-qol.optional.counsel.label", "建言", ec.MODE_OVERRIDE),
         _change("flags.midi-qol.optional.counsel.check.all", "1d4", ec.MODE_OVERRIDE),
@@ -882,3 +890,316 @@ def test_long_rest_clears_the_persisted_usage(plugins, tmp_path) -> None:
     assert "皮普 的长休可选加值次数已恢复（1 项）。" in row["notes"]
     assert _tally(_stored_card(tmp_path)) == {}
     assert _remaining(_stored_card(tmp_path)) == {"midi:guidance": 2}
+
+
+# ---------------------------------------------------------------------------
+# 重置粒度：``count`` 写成时间词（each-turn / each-round）
+#
+# 接在 ``combat.on_combat_saved`` 上（核心每次战斗落盘都会调），清零点读的卡面字段
+# 只有 ``optional_bonus_used`` / ``optional_bonus_reset``。战斗快照里只有**当前**
+# ``round`` / ``turn``，没有「上一位置」，所以插件在房间目录记一份进度
+# （``plugins/dnd5e/optional-bonus-progress.json``）来比对边界。
+# ---------------------------------------------------------------------------
+
+
+def _worded_effect(name: str, word: str, *, label: str = "") -> dict:
+    """``count`` 写成时间词的可选加值（``each-turn`` / ``each-round``）。"""
+    title = label or name
+    return _effect(
+        title,
+        [
+            _change(f"flags.midi-qol.optional.{name}.label", title, ec.MODE_OVERRIDE),
+            _change(f"flags.midi-qol.optional.{name}.count", word, ec.MODE_OVERRIDE),
+            _change(f"flags.midi-qol.optional.{name}.check.all", "1d4", ec.MODE_OVERRIDE),
+        ],
+    )
+
+
+def _used(card: dict, used: dict, resets: dict | None = None) -> dict:
+    """直接在卡面写下「已用次数」（+ 粒度旁注），省掉掷骰那一段。"""
+    card["sheet"]["optional_bonus_used"] = dict(used)
+    if resets is not None:
+        card["sheet"]["optional_bonus_reset"] = dict(resets)
+    return card
+
+
+def _granularity(card: dict) -> dict:
+    """卡面上的粒度旁注（没有记录就是空 dict）。"""
+    return dict((card.get("sheet") or {}).get("optional_bonus_reset") or {})
+
+
+def _combat_snapshot(round_no: int, turn: int, *, combat_id: str = "combat-1") -> dict:
+    """最小可用的战斗快照：一个玩家（皮普）+ 一个怪物（Goblin）。"""
+    order = ["皮普", "Goblin"]
+    combatants = {
+        "皮普": {"name": "皮普", "is_player": True, "side": "player", "user_id": 1},
+        "Goblin": {"name": "Goblin", "is_player": False, "side": "enemy"},
+    }
+    return {
+        "active": True,
+        "id": combat_id,
+        "round": round_no,
+        "turn": turn,
+        "order": order,
+        "combatants": combatants,
+        "ruleset": "dnd5e",
+        "log": [],
+    }
+
+
+def _save(round_no: int, turn: int, context, *, combat_id: str = "combat-1") -> None:
+    """走真实接线点：``on_combat_saved``（核心每次战斗落盘都会调用它）。"""
+    _plugin().combat.on_combat_saved(
+        _combat_snapshot(round_no, turn, combat_id=combat_id), context=context
+    )
+
+
+# --- a. each-turn：跨回合（非跨轮）恢复 --------------------------------------
+
+
+def test_each_turn_scope_restores_when_a_turn_ends(plugins, tmp_path) -> None:
+    card = _used(
+        _card([_worded_effect("counsel", "each-turn", label="建言")]),
+        {"midi:counsel": 1},
+        {"midi:counsel": "turn"},
+    )
+    context = _room(tmp_path, card)
+
+    # 这场战斗的第一次落盘：没有上一次位置可比，只记起点、不清卡。
+    _save(1, 0, context)
+    assert _tally(_stored_card(tmp_path)) == {"midi:counsel": 1}
+
+    # 换人（同在第 1 轮）：有人结束过回合 → 每回合的加值恢复。
+    _save(1, 1, context)
+    assert _tally(_stored_card(tmp_path)) == {}
+    assert _granularity(_stored_card(tmp_path)) == {}
+    # 恢复之后清单里又有了（每回合 1 次）。
+    assert _remaining(_stored_card(tmp_path)) == {"midi:counsel": 1}
+
+
+# --- b. each-round：只在跨轮时恢复，跨回合不恢复 ------------------------------
+
+
+def test_each_round_scope_restores_only_when_the_round_changes(plugins, tmp_path) -> None:
+    card = _used(
+        _card(
+            [
+                _worded_effect("counsel", "each-turn", label="建言"),
+                _worded_effect("ward", "each-round", label="护佑"),
+            ]
+        ),
+        {"midi:counsel": 1, "midi:ward": 1},
+        {"midi:counsel": "turn", "midi:ward": "round"},
+    )
+    context = _room(tmp_path, card)
+    _save(1, 0, context)
+    assert _tally(_stored_card(tmp_path)) == {"midi:counsel": 1, "midi:ward": 1}
+
+    # 跨回合不跨轮：只清 turn 档，round 档原样留着。
+    _save(1, 1, context)
+    assert _tally(_stored_card(tmp_path)) == {"midi:ward": 1}
+    assert _granularity(_stored_card(tmp_path)) == {"midi:ward": "round"}
+
+    # 跨轮：round 档恢复，旁注跟着条目一起收走。
+    _save(2, 0, context)
+    assert _tally(_stored_card(tmp_path)) == {}
+    assert _granularity(_stored_card(tmp_path)) == {}
+    assert _remaining(_stored_card(tmp_path)) == {"midi:counsel": 1, "midi:ward": 1}
+
+
+# --- c. 没声明时间词：长休才清（回归） ----------------------------------------
+
+
+def test_usage_without_a_declared_granularity_survives_advance(plugins, tmp_path) -> None:
+    card = _used(_card([_guidance_effect(count=2)]), {"midi:guidance": 1})
+    context = _room(tmp_path, card)
+    for round_no, turn in ((1, 0), (1, 1), (2, 0)):
+        _save(round_no, turn, context)
+
+    # 没有粒度旁注 = 长休口径：回合/轮推进一条都不碰。
+    assert _tally(_stored_card(tmp_path)) == {"midi:guidance": 1}
+    assert _granularity(_stored_card(tmp_path)) == {}
+    assert _remaining(_stored_card(tmp_path)) == {"midi:guidance": 1}
+
+    stored = _stored_card(tmp_path)
+    outcome = _plugin().rest.long_rest(_holder(), stored, rng=lambda sides: 1, settings={})
+    assert outcome["optional_bonus_reset"] == 1
+    assert _tally(stored) == {}
+    assert _remaining(stored) == {"midi:guidance": 2}
+
+
+# --- d. 老数据：optional_bonus_used 是纯数字 ----------------------------------
+
+
+def test_legacy_numeric_usage_reads_and_consumes(plugins) -> None:
+    card = _card([_guidance_effect(count=3)])
+    # 老卡：纯数字（历史数据里还有字符串形态），没有粒度旁注。
+    card["sheet"]["optional_bonus_used"] = {"midi:guidance": "1"}
+    assert _remaining(card) == {"midi:guidance": 2}
+
+    outcome = _plugin().checks.roll_outcome(
+        card, _check_request(extra={"bonus_terms": [_term("midi:guidance")]}), rng=_rng
+    )
+    assert outcome.total == D20 + STAT_MODIFIER + D4
+    assert outcome.detail["sheet_updates"] == {"optional_bonus_used": {"midi:guidance": 2}}
+    assert _tally(card) == {"midi:guidance": 2}
+    # 没声明粒度就不该凭空多出旁注键。
+    assert _granularity(card) == {}
+
+
+# --- e. 没有 count 的加值全程不受推进影响（回归） ----------------------------
+
+
+def test_option_without_count_is_untouched_by_combat_advance(plugins, tmp_path) -> None:
+    card = _card([_counsel_effect()])
+    context = _room(tmp_path, card)
+    for round_no, turn in ((1, 0), (1, 1), (2, 0)):
+        _save(round_no, turn, context)
+
+    sheet = _stored_card(tmp_path)["sheet"]
+    assert "optional_bonus_used" not in sheet
+    assert "optional_bonus_reset" not in sheet
+    assert _remaining(_stored_card(tmp_path)) == {"midi:counsel": None}
+
+
+# --- f. 时间词 = 每粒度 1 次（收紧：之前被读成 0 = 不限） --------------------
+
+
+def test_time_word_count_is_one_use_per_granularity(plugins) -> None:
+    card = _card([_worded_effect("counsel", "each-turn", label="建言")])
+    # 收紧前：``"each-turn"`` 被 _as_int 读成 0 → remaining None（不限次数）。
+    assert _remaining(card) == {"midi:counsel": 1}
+
+    first = _plugin().checks.roll_outcome(
+        card, _check_request(extra={"bonus_terms": [_term("midi:counsel", label="建言")]}), rng=_rng
+    )
+    assert first.total == D20 + STAT_MODIFIER + D4
+    # 扣减顺手记下粒度：清零点据此知道「什么时候恢复」。
+    assert first.detail["sheet_updates"] == {
+        "optional_bonus_used": {"midi:counsel": 1},
+        "optional_bonus_reset": {"midi:counsel": "turn"},
+    }
+    assert _tally(card) == {"midi:counsel": 1}
+    assert _granularity(card) == {"midi:counsel": "turn"}
+    # 每回合 1 次：本回合内清单里没有它了。
+    assert _remaining(card) == {}
+
+    blocked = _roll(
+        {"player_name": "皮普", "name": "力量检定", "dc": 15, "use_optional": ["midi:counsel"]},
+        card,
+    )
+    assert blocked["total"] == D20 + STAT_MODIFIER
+    assert blocked["bonus_notes"] == ["可选加值「midi:counsel」不在本次判定的可用清单里，已忽略。"]
+    assert _tally(card) == {"midi:counsel": 1}
+
+
+def test_direct_terms_cannot_exceed_the_per_granularity_cap(plugins) -> None:
+    """绕过工具层直接塞 terms 也扣不过上限（每粒度 1 次）。"""
+    card = _card([_worded_effect("counsel", "each-turn", label="建言")])
+    request = _check_request(extra={"bonus_terms": [_term("midi:counsel", label="建言")]})
+    _plugin().checks.roll_outcome(card, request, rng=_rng)
+    second = _plugin().checks.roll_outcome(card, request, rng=_rng)
+    # 骰式照掷（与既有 count 行为一致），但已用次数停在 1，不会累加到 2。
+    assert second.total == D20 + STAT_MODIFIER + D4
+    assert _tally(card) == {"midi:counsel": 1}
+
+
+
+# --- 真实战斗推进：接线确实生效，且同一回合内不重复恢复 ----------------------
+
+
+def test_real_combat_advance_restores_a_per_turn_option(plugins, tmp_path, monkeypatch) -> None:
+    from trpg_server.agents.tools import combat as combat_tools
+
+    card = _card([_worded_effect("counsel", "each-turn", label="建言")])
+    # 高敏让玩家先攻在前：这样第一次 next_turn 只换人、不跨轮。
+    card["sheet"]["abilities"]["dex"] = 20
+    context = _room(tmp_path, card)
+    monkeypatch.setattr(combat_tools, "_roller", lambda sides: 10 if sides == 20 else 3)
+
+    used = dice_tools.roll_room_check(
+        {"player_name": "皮普", "name": "力量检定", "dc": 15, "use_optional": ["midi:counsel"]},
+        context,
+        rng=_rng,
+    )
+    assert used["total"] == D20 + STAT_MODIFIER + D4
+    assert _tally(_stored_card(tmp_path)) == {"midi:counsel": 1}
+
+    started = combat_tools.start_combat(
+        {
+            "participants": [
+                "皮普",
+                {"name": "Goblin", "monster_id": "goblin", "is_npc": True, "side": "enemy"},
+            ]
+        },
+        context,
+    )
+    assert "error" not in started, started
+    state = combat_tools._load_combat(context)
+    assert state["order"][state["turn"]] == "皮普"
+    # 开战那次落盘只记位置：还没人结束回合，次数仍在。
+    assert _tally(_stored_card(tmp_path)) == {"midi:counsel": 1}
+
+    combat_tools.next_turn({}, context)
+    state = combat_tools._load_combat(context)
+    assert state["round"] == 1
+    assert state["order"][state["turn"]] == "Goblin"
+    # 皮普 的回合结束 → 每回合的加值恢复（卡面写回 info.json）。
+    assert _tally(_stored_card(tmp_path)) == {}
+    assert _remaining(_stored_card(tmp_path)) == {"midi:counsel": 1}
+
+    # 同一回合内再落盘（不推进）：不会把刚用掉的那一次又退回去。
+    again = dice_tools.roll_room_check(
+        {"player_name": "皮普", "name": "力量检定", "dc": 15, "use_optional": ["midi:counsel"]},
+        context,
+        rng=_rng,
+    )
+    assert again["total"] == D20 + STAT_MODIFIER + D4
+    spent = combat_tools.spend_combat_action(
+        {"actor": "皮普", "slot": "movement", "amount": 5}, context
+    )
+    assert "error" not in spent, spent
+    assert _tally(_stored_card(tmp_path)) == {"midi:counsel": 1}
+
+
+def test_combat_saved_without_room_context_changes_nothing(plugins) -> None:
+    """拿不到房间上下文（``context=None``）时钩子照旧安全退出。"""
+    _plugin().combat.on_combat_saved(_combat_snapshot(1, 0), context=None)
+
+
+def test_map_lock_combat_save_defers_the_reset(plugins, tmp_path) -> None:
+    """地图持锁的落盘（``skip_combat_map_sync``）不写卡，下一次正常落盘补上。"""
+    from types import SimpleNamespace
+
+    card = _used(
+        _card([_worded_effect("counsel", "each-turn", label="建言")]),
+        {"midi:counsel": 1},
+        {"midi:counsel": "turn"},
+    )
+    context = _room(tmp_path, card)
+    _save(1, 0, context)
+
+    locked = SimpleNamespace(room_dir=tmp_path, room_id="room-bonus-usage", skip_combat_map_sync=True)
+    _plugin().combat.on_combat_saved(_combat_snapshot(1, 1), context=locked)
+    assert _tally(_stored_card(tmp_path)) == {"midi:counsel": 1}
+
+    _save(1, 1, context)
+    assert _tally(_stored_card(tmp_path)) == {}
+
+
+def test_new_combat_primes_instead_of_clearing(plugins, tmp_path) -> None:
+    """换一场战斗（新 combat id）只记起点：不拿上一场的位置去清这一场的卡。"""
+    card = _used(
+        _card([_worded_effect("counsel", "each-turn", label="建言")]),
+        {"midi:counsel": 1},
+        {"midi:counsel": "turn"},
+    )
+    context = _room(tmp_path, card)
+    _save(3, 1, context, combat_id="combat-old")
+    assert _tally(_stored_card(tmp_path)) == {"midi:counsel": 1}
+
+    _save(1, 0, context, combat_id="combat-new")
+    assert _tally(_stored_card(tmp_path)) == {"midi:counsel": 1}
+
+    _save(1, 1, context, combat_id="combat-new")
+    assert _tally(_stored_card(tmp_path)) == {}
