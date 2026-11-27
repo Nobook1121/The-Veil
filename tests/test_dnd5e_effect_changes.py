@@ -562,9 +562,18 @@ def test_pack_mirrors_match_legacy_snapshot_without_effects() -> None:
 #: 注：改名 ``pип`` → ``皮普``（修西里尔字母笔误）后按 HEAD 插件重算过，值随之
 #: 变化（UTF-8 从 3 字节变 6 字节）；同一份 HEAD 代码用旧名字跑得到 6774 字节，
 #: 与改名前的当前实现逐字节一致，即新消费方没有改动任何输出。
+#:
+#: 注 2（``base_ac`` 快照）：这张卡带一条 ``ac.bonus +1``，所以「有效 AC 16 ≠
+#: 基础 AC 15」，``pack`` / 二次 ``pack`` / ``derive`` 会按新规则各记一份
+#: ``base_ac: 15``。指纹因此在原值（6776 / ``f4b8…``）上多了 45 字节
+#: （= 3 × ``"base_ac": 15, ``）。逐键对账过：相对上一版只多了
+#: ``/card/sheet/base_ac``、``/pack_again/sheet/base_ac``、``/derive/base_ac``
+#: 这三个键，其它一个字没动——包括那个带 ``ac.bonus`` 的 NPC（它走 statblock
+#: 的 AC 路径，不记卡面快照）。没有效果的卡不受影响：用另一份「改动前后同一个
+#: 指纹」的基线单独守着（``test_imported_card_without_effects_is_byte_identical``）。
 #: 谁改了派生/打包口径都会让它失败；只有真的变了才重算。
-COVER_FREE_DIGEST = "f4b8f0c3bc139b79a0715e4084b1ae84cd0cba7284e65b44afec73ebf04f6c01"
-COVER_FREE_BYTES = 6776
+COVER_FREE_DIGEST = "19f2014e6c48174fc2b6a6d639e83987ecad151122276891c295b8e412a7c323"
+COVER_FREE_BYTES = 6821
 
 COVER_FREE_CARD = {
     "level": 5,
@@ -1649,3 +1658,266 @@ def test_annotate_sheet_leaves_effect_free_sheets_byte_identical() -> None:
     annotated = ec.annotate_sheet(sheet)
     assert "effect_changes" not in annotated
     assert repr(sheet) == before  # 不就地改写调用方的 dict
+
+# --- ``base_ac`` 快照：回写卡面 / derive(derive) 的二次叠加 ------------------
+#
+# 背景：卡面只有 ``armorClass`` 一个数字，它同时是「用户手填的输入」和「上次
+# 派生的输出」。派生值里已经含过 ``ac.bonus`` / ``ac.cover``，一旦它被当成
+# 手填值再算一遍，AC 每次打包涨一次。``pack`` / ``derive`` 现在把基础值记进
+# ``base_ac``，并与卡面做「回写识别」（方案 B）：
+#
+#   卡面 == 快照                        → 用快照；
+#   卡面 != 快照 且 == 快照过效果的结果  → 判为派生回写，用快照；
+#   其余                                → 判为手改，以卡面为准并刷新快照。
+#
+# **每条用例都带「回写卡面」这一步**：不含它时，``pack`` 只写基础值、根本不会
+# 双算，用例修补前就是绿的——那是空转。回写卡面才是真实发生的污染路径。
+
+
+def _ac_min_change(value, mode: int = ec.MODE_OVERRIDE) -> dict:
+    return {"key": "system.attributes.ac.min", "mode": mode, "value": value}
+
+
+def _writeback_chain(sheet: dict, *, rounds: int = 4) -> list[tuple[int, int]]:
+    """pack → 把派生值写回卡面 → pack …… 重复 ``rounds`` 次，返回每轮 (卡面, 顶层)。"""
+    import copy
+
+    schema = Dnd5eCharacterSchema()
+    card = schema.pack({"id": "wb", "name": "皮普", "sheet": copy.deepcopy(sheet)})
+    history: list[tuple[int, int]] = []
+    for _ in range(rounds):
+        history.append((card["sheet"]["armorClass"], card["armorClass"]))
+        card["sheet"]["armorClass"] = card["armorClass"]  # 回写派生值到卡面
+        card = schema.pack(copy.deepcopy(card))
+    return history
+
+
+def test_ac_bonus_survives_writeback_to_the_card_face(plugins) -> None:
+    """a. ``ac.bonus``：pack → 回写派生值到卡面 → pack ×3，AC 恒等（不涨）。"""
+    import copy
+
+    sheet = copy.deepcopy(FIXTURE_SHEET)
+    sheet["effect_changes"] = [_effect([_ac_change(ec.MODE_ADD, 1)], name="防御风格")]
+    history = _writeback_chain(sheet)
+
+    assert history == [(15, 16)] * 4
+    # 快照记的是基础值；卡面始终是基础值，派生值只在顶层镜像。
+    card = Dnd5eCharacterSchema().pack({"id": "wb", "name": "皮普", "sheet": sheet})
+    assert card["sheet"]["base_ac"] == 15
+    assert card["sheet"]["armorClass"] == 15
+    assert card["armorClass"] == 16
+
+
+def test_ac_bonus_cover_min_combo_survives_writeback(plugins) -> None:
+    """b. ``ac.bonus + ac.cover + ac.min`` 组合同链条：回写也不累加（15+1+2 → min 18 = 18）。"""
+    import copy
+
+    sheet = copy.deepcopy(FIXTURE_SHEET)
+    sheet["effect_changes"] = [
+        _effect(
+            [
+                _ac_change(ec.MODE_ADD, 1),   # +1
+                _ac_cover_change(2),          # +2
+                _ac_min_change(18),           # 下限 18
+            ],
+            name="组合效果",
+        )
+    ]
+    # 15 + 1 + 2 = 18，恰好触到下限；回写派生值后不能变成 19/20。
+    assert _writeback_chain(sheet) == [(15, 18)] * 4
+
+    # 下限抬得更高时也稳定：min 20 压住 base + bonus + cover。
+    sheet["effect_changes"][0]["changes"][2] = _ac_min_change(20)
+    assert _writeback_chain(sheet) == [(15, 20)] * 4
+
+
+def test_ac_formula_plus_bonus_survives_writeback(plugins) -> None:
+    """c. ``acFormula + ac.bonus`` 同链条：公式出基底（17），加值 +1 → 18，回写不累加。"""
+    import copy
+
+    sheet = copy.deepcopy(FIXTURE_SHEET)
+    sheet["acFormula"] = "@abilities.dex.mod + 13"  # 敏捷 +4 → 17
+    sheet["effect_changes"] = [_effect([_ac_change(ec.MODE_ADD, 1)], name="护甲同调")]
+    assert _writeback_chain(sheet) == [(17, 18)] * 4
+
+
+def test_derive_derive_does_not_compound(plugins) -> None:
+    """d. ``derive(derive(x))`` 不累加（裸 sheet 输入也要留住 ``base_ac``）。"""
+    import copy
+
+    schema = Dnd5eCharacterSchema()
+    sheet = copy.deepcopy(FIXTURE_SHEET)
+    sheet["effect_changes"] = [_effect([_ac_change(ec.MODE_ADD, 1)], name="防御风格")]
+
+    first = schema.derive(copy.deepcopy(sheet))
+    assert first["armorClass"] == 16
+    assert first["base_ac"] == 15  # 裸 sheet 路径记一份基础值
+
+    second = schema.derive(copy.deepcopy(first))
+    third = schema.derive(copy.deepcopy(second))
+    assert first["armorClass"] == second["armorClass"] == third["armorClass"] == 16
+
+    # 完整卡输入不往顶层镜像写 base_ac（``sheet_of`` 读子字典，不会累加）。
+    card = schema.pack({"id": "wb", "name": "皮普", "sheet": sheet})
+    derived = schema.derive(copy.deepcopy(card))
+    assert derived["armorClass"] == 16
+    assert "base_ac" not in derived
+
+
+def test_hand_edited_ac_wins_over_the_snapshot(plugins) -> None:
+    """e. 手改 AC（卡面值 ≠ 重算值）→ 以卡面为准，且下次仍稳定。"""
+    import copy
+
+    schema = Dnd5eCharacterSchema()
+    sheet = copy.deepcopy(FIXTURE_SHEET)
+    sheet["effect_changes"] = [_effect([_ac_change(ec.MODE_ADD, 1)], name="防御风格")]
+    sheet["armorClass"] = 18  # 重算是 15+1=16，18 是用户真正手改的
+
+    card = schema.pack({"id": "wb", "name": "皮普", "sheet": copy.deepcopy(sheet)})
+    assert card["sheet"]["armorClass"] == 18  # 以卡面为准
+    assert card["armorClass"] == 19          # 18 + 1
+    assert card["sheet"]["base_ac"] == 18    # 快照刷新成手改值
+
+    # 再打一次（不回写）仍是 18 / 19；回写链条也稳定。
+    again = schema.pack(copy.deepcopy(card))
+    assert again["sheet"]["armorClass"] == 18 and again["armorClass"] == 19
+    assert _writeback_chain(sheet) == [(18, 19)] * 4
+
+
+def test_writeback_recognition_treats_recomputed_face_as_derived(plugins) -> None:
+    """方案 B 判定：卡面恰等于「快照重算值」→ 当作派生回写，用快照（不误判成手改）。"""
+    import copy
+
+    schema = Dnd5eCharacterSchema()
+    sheet = copy.deepcopy(FIXTURE_SHEET)
+    sheet["effect_changes"] = [_effect([_ac_change(ec.MODE_ADD, 1)], name="防御风格")]
+
+    # 先正常打包：快照 15，派生 16。
+    card = schema.pack({"id": "wb", "name": "皮普", "sheet": sheet})
+    # 模拟一次「外部把派生值回写进卡面、但快照还在」的历史卡。
+    card["sheet"]["armorClass"] = 16  # == 15 + 1，恰好命中重算结果
+    card["sheet"]["base_ac"] = 15
+    resolved = schema.pack(copy.deepcopy(card))
+    # 判为回写：基础值仍取 15，而不是把手改值 16 再当基底（那样会变 17）。
+    assert resolved["sheet"]["armorClass"] == 15
+    assert resolved["armorClass"] == 16
+
+
+def test_imported_card_without_effects_is_byte_identical(plugins) -> None:
+    """f. 导入卡（无 ``effect_changes``）：输出与加 ``base_ac`` 之前逐字节一致。
+
+    指纹由**改动前**的插件跑出（pack、二次 pack、derive 完整卡、derive 裸 sheet
+    四份），用来证明「没有效果的卡不会被写入任何新键」。带效果、但效果不碰 AC
+    的卡同样不留 ``base_ac``（见 ``test_card_without_ac_cover_stays_byte_identical``）。
+    """
+    import copy
+    import hashlib
+    import json
+
+    imported = {
+        "level": 7,
+        "class": "圣武士",
+        "subclass": "奉献",
+        "race": "人类",
+        "background": "士兵",
+        "alignment": "守序善良",
+        "abilities": {"str": 16, "dex": 8, "con": 14, "int": 10, "wis": 12, "cha": 16},
+        "proficiencies": {
+            "saves": ["wis", "cha"],
+            "skills": ["athletics", "persuasion"],
+            "expertise": [],
+            "armor": ["light", "medium", "heavy", "shield"],
+            "weapons": ["simple", "martial"],
+            "tools": [],
+            "languages": ["common"],
+        },
+        "hp": {"current": 60, "max": 60, "temp": 0},
+        "armorClass": 18,
+        "speed": 30,
+        "hitDice": "7d10",
+        "equipment": [
+            {
+                "name": "链甲",
+                "quantity": 1,
+                "weight": 55.0,
+                "notes": "重甲",
+                "equipped": True,
+                "base_ac": 16,
+                "armor_category": "heavy",
+                "dex_bonus": False,
+                "strength_min": 13,
+            },
+            {
+                "name": "盾牌",
+                "quantity": 1,
+                "weight": 6.0,
+                "notes": "盾",
+                "equipped": True,
+                "ac_bonus": 2,
+                "armor_category": "shield",
+            },
+        ],
+        "features": ["至圣斩", "神恩"],
+        "spellcasting": {"ability": "cha", "slots": {"1": {"max": 4, "used": 1}}},
+        "notes": "导入卡",
+        "xp": 23000,
+    }
+    schema = Dnd5eCharacterSchema()
+    card = schema.pack({"id": "paladin-7", "name": "布里安娜", "sheet": copy.deepcopy(imported)})
+    blob = json.dumps(
+        {
+            "card": card,
+            "pack_again": schema.pack(copy.deepcopy(card)),
+            "derive": schema.derive(copy.deepcopy(card)),
+            "derive_bare": schema.derive(copy.deepcopy(imported)),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    assert len(blob.encode("utf-8")) == 5209
+    assert hashlib.sha256(blob.encode("utf-8")).hexdigest() == (
+        "8ea83ad13b5f72fa944759dfe0abe5de2870884f0d9247990502d41f4cdf5e29"
+    )
+    assert "base_ac" not in card["sheet"]
+
+
+def test_frontend_roundtrip_does_not_double_count_ac(plugins) -> None:
+    """g. 前端往返：存一次不会把保护弄丢、下次也不会双算。
+
+    实测链条（见汇报）：``pack`` 把**基础值**（不是派生值）写进
+    ``sheet.armorClass``；前端 ``normalizeSheet`` 按白名单重建，丢掉的
+    ``base_ac`` / ``effect_changes`` 不影响这个口径。两条都要测：
+
+    1. 前端保留 ``base_ac`` 与效果、只是把派生值回写进卡面 —— 数据层用回写
+       识别挡住，不双算（这是 ``base_ac`` 存在的意义）；
+    2. 当前前端实际行为（白名单丢掉 ``effect_changes`` + ``base_ac``）—— 效果
+       不再重算，AC 回到基础值，也不会双算。
+    """
+    import copy
+
+    schema = Dnd5eCharacterSchema()
+    sheet = copy.deepcopy(FIXTURE_SHEET)
+    sheet["effect_changes"] = [_effect([_ac_change(ec.MODE_ADD, 1)], name="防御风格")]
+    card = schema.pack({"id": "fe", "name": "皮普", "sheet": sheet})
+    assert card["sheet"]["armorClass"] == 15 and card["armorClass"] == 16
+
+    # 1) 保留 base_ac + 效果，卡面被写成派生值 16：回写识别判回快照 15。
+    keep_snapshot = copy.deepcopy(card)
+    keep_snapshot["sheet"]["armorClass"] = card["armorClass"]  # 16（派生值）
+    resolved = schema.pack(copy.deepcopy(keep_snapshot))
+    assert resolved["sheet"]["armorClass"] == 15
+    assert resolved["armorClass"] == 16
+
+    # 2) 当前前端白名单：丢掉 base_ac 与 effect_changes，只留 armorClass=15。
+    whitelist = {
+        key: copy.deepcopy(value)
+        for key, value in card["sheet"].items()
+        if key in SHEET_FIELDS
+    }
+    whitelist.pop("effect_changes", None)  # 前端 normalizeSheet 不收 effect_changes
+    whitelist.pop("base_ac", None)          # 也不收基础值快照
+    resaved = schema.pack({**copy.deepcopy(card), "sheet": whitelist})
+    # 效果已不在卡上 → 不再重算；AC 停在基础值 15，不会因为「上次是 16」而涨。
+    assert resaved["sheet"]["armorClass"] == 15
+    assert resaved["armorClass"] == 15
+    assert "base_ac" not in resaved["sheet"]

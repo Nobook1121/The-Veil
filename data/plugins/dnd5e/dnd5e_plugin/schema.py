@@ -295,29 +295,92 @@ def _formula_roll_data(sheet: Mapping[str, Any]) -> dict[str, Any]:
     return data
 
 
-def _armor_class(sheet: Mapping[str, Any]) -> int:
+def _ac_value(value: Any) -> int | None:
+    """卡面 AC 类字段 → 非负整数；缺席 / 脏数据一律 ``None``（不猜数）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _armor_class(sheet: Mapping[str, Any], effects: EffectiveSheet | None = None) -> int:
     """基础 AC（效果引擎末端加值之前）。
 
-    优先级：``acFormula``（能求值则决定 AC）> 手填 ``armorClass`` > 10 + 敏捷调整值。
+    优先级：``acFormula``（能求值则决定 AC）> ``base_ac`` 快照 > 手填
+    ``armorClass`` > 10 + 敏捷调整值。
 
     这里刻意**先**看公式再看 ``armorClass``：派生会把算出来的 AC 写回
     ``sheet["armorClass"]``（见 :meth:`Dnd5eCharacterSchema.pack`），所以
     ``armorClass`` 恒为「有值」，把公式判在它后面就永远不生效。
+
+    ``base_ac`` 是 ``pack`` / ``derive`` 写进卡面的**基础值快照**，和
+    ``base_speed`` / ``base_abilities`` 同级（纯派生镜像键，不在字段表里、
+    不进 schema 版本）。没有它，卡面只有一个 ``armorClass``，无法区分「用户
+    手填的 AC」和「上一次派生写回去的 AC」——而后者已经含过 ``ac.bonus`` /
+    ``ac.cover``，再当基础值算一遍就是二次叠加。
+
+    快照与卡面不一致时按**回写识别**判定（见 :func:`_ac_is_derived_writeback`）：
+    先用快照重算一遍，卡面值恰等于重算结果 → 判为派生回写、继续用快照；
+    否则判为手改、以卡面为准。
     """
     formula = _ac_formula(sheet)
     if formula["value"] is not None:
         return max(0, int(formula["value"]))
-    explicit = sheet.get("armorClass")
-    if explicit is not None:
-        try:
-            return max(0, int(explicit))
-        except (TypeError, ValueError):
-            pass
+    face = _ac_value(sheet.get("armorClass"))
+    stored = _ac_value(sheet.get("base_ac"))
+    if stored is not None:
+        if face is None or face == stored:
+            return stored
+        if _ac_is_derived_writeback(sheet, stored, face, effects):
+            return stored
+        return face
+    if face is not None:
+        return face
     return 10 + ability_modifier(ability_score(sheet, "dex"))
+
+
+def _ac_is_derived_writeback(
+    sheet: Mapping[str, Any],
+    stored: int,
+    face: int,
+    effects: EffectiveSheet | None = None,
+) -> bool:
+    """卡面 ``armorClass`` 是不是「把派生值写回卡面」而不是用户手改。
+
+    ``stored`` 是 ``base_ac`` 快照，``face`` 是卡面现值。相等的情形由调用方
+    先处理掉；这里只判不相等的两种解释：
+
+    - 用快照重算（快照过一遍效果引擎）恰好等于卡面值 → 卡面只是上一次
+      派生的回写，基础值仍是快照；
+    - 否则是用户手改 → 以卡面为准（``pack`` 会顺手把快照刷新成新值）。
+
+    **已知代价**：如果外部同时改了效果、又把旧的派生值写回卡面，重算结果会
+    不等于卡面值，这里只能判成「手改」并采纳那个旧派生值——那一轮 AC 会少
+    掉新效果的加值（下一次 ``pack`` 起才稳定）。要分辨它得记住「上次是哪个
+    效果集合」，代价（多一个快照键 + 迁移）比误判本身更贵，所以记在这里。
+    """
+    view = effects if effects is not None else effective_sheet(sheet)
+    if view.empty:
+        return False
+    return _ac_with_effects(sheet, view, stored) == face
 
 
 def _dex_modifier(sheet: Mapping[str, Any]) -> int:
     return ability_modifier(ability_score(sheet, "dex"))
+
+
+def _ac_with_effects(sheet: Mapping[str, Any], view: EffectiveSheet, base: int) -> int:
+    """基础 AC 过一遍效果引擎（末端加值档）。
+
+    公式生效时按 ``explicit=True`` 交给效果引擎：基础值已经包含公式结果，
+    效果侧只负责末端加值档（``ac.bonus`` / ``ac.cover`` / ``ac.min``）——
+    效果自带的 ``attributes.ac.formula`` 不能反过来覆盖卡面公式。
+    """
+    formula = _ac_formula(sheet)
+    explicit = sheet.get("armorClass") is not None or formula["value"] is not None
+    return view.armor_class(base, explicit=explicit, dex_mod=_dex_modifier(sheet))
 
 
 def _effective_armor_class(
@@ -332,18 +395,15 @@ def _effective_armor_class(
     ``sheet["armorClass"]``，顶层镜像必须用同一个数，否则「公式引用
     ``@attributes.ac.value``」这类写法会在一次打包里被求值两次）。
 
-    公式生效时按 ``explicit=True`` 交给效果引擎：基础值已经包含公式结果，
-    效果侧只负责末端加值档（``ac.bonus`` / ``ac.cover`` / ``ac.min``）——
-    效果自带的 ``attributes.ac.formula`` 不能反过来覆盖卡面公式。
+    基础值取自 :func:`_armor_class`（含 ``base_ac`` 快照与回写识别），效果侧
+    只负责末端加值档（``ac.bonus`` / ``ac.cover`` / ``ac.min``）。
     """
     view = effects if effects is not None else effective_sheet(sheet)
-    formula = _ac_formula(sheet)
     if base is None:
-        base = _armor_class(sheet)
+        base = _armor_class(sheet, view)
     if view.empty:
         return base
-    explicit = sheet.get("armorClass") is not None or formula["value"] is not None
-    return view.armor_class(base, explicit=explicit, dex_mod=_dex_modifier(sheet))
+    return _ac_with_effects(sheet, view, base)
 
 
 def _proficiency(sheet: Mapping[str, Any], effects: EffectiveSheet | None) -> int:
@@ -485,8 +545,26 @@ class Dnd5eCharacterSchema:
         # 与顶层 ``data["armorClass"]``（含末端加值的展示值）分属两个口径，
         # 但基础值必须是同一个数——否则公式里写 ``@attributes.ac.value``
         # 会在一次打包内被求值两次。
-        base_ac = _armor_class(sheet)
+        base_ac = _armor_class(sheet, effects)
+        effective_ac = _effective_armor_class(sheet, effects, base=base_ac)
         sheet["armorClass"] = base_ac
+        # ``base_ac``：效果**生效前**的基础 AC 快照（与 ``base_speed`` /
+        # ``base_abilities`` 同一类纯派生镜像键，不进 ``SHEET_FIELDS``、
+        # 不动 schema 版本）。
+        #
+        # 为什么需要它：卡面只有 ``armorClass`` 一个数字，而它同时承担「用户
+        # 手填的输入」和「上次派生的输出」两种角色。派生值里已经含过
+        # ``ac.bonus`` / ``ac.cover``，一旦它被当成手填值再算一遍，AC 每次
+        # 打包涨一次（回写卡面 / ``derive(derive(x))`` 都是这条路径）。留下
+        # 基础值快照，下一次打包才有东西可与卡面比对，进而区分「回写」与
+        # 「手改」（判定规则见 :func:`_ac_is_derived_writeback`）。
+        #
+        # 只有「有效值 ≠ 基础值」才记：效果不碰 AC 时不留键，没有效果的卡
+        # 输出与加这个键之前逐字节一致。
+        if effective_ac != base_ac:
+            sheet["base_ac"] = base_ac
+        else:
+            sheet.pop("base_ac", None)
         sheet.setdefault("equipment", [])
         sheet.setdefault("features", [])
         if not isinstance(sheet.get("equipment"), list):
@@ -541,7 +619,9 @@ class Dnd5eCharacterSchema:
         data["maxHp"] = max_hp
         data["currentHp"] = current_hp
         data["tempHp"] = hp["temp"]
-        data["armorClass"] = _effective_armor_class(sheet, effects, base=base_ac)
+        # 顶层镜像沿用同一份结论（见上面 ``base_ac`` 那段）：再算一次等于把
+        # 效果加值在一轮打包里重复求值，AC 会与写入 ``base_ac`` 的那个数脱钩。
+        data["armorClass"] = effective_ac
         data["proficiencyBonus"] = effects.proficiency_bonus(sheet["level"]) if not effects.empty else proficiency_bonus(
             sheet["level"]
         )
@@ -613,7 +693,21 @@ class Dnd5eCharacterSchema:
             else:
                 result.pop("base_abilities", None)
         result["maxHp"] = effects.max_hp(_normalize_hp(source.get("hp"), source)["max"])
-        result["armorClass"] = _effective_armor_class(source, effects)
+        base_ac = _armor_class(source, effects)
+        effective_ac = _effective_armor_class(source, effects, base=base_ac)
+        result["armorClass"] = effective_ac
+        # 裸 sheet 输入（没有 ``sheet`` 子字典）时 ``result`` 本身就是那张卡面，
+        # 派生值会落进 ``armorClass``。记一份 ``base_ac`` 基础值，下一次
+        # ``derive(derive(x))`` 才有东西可回写识别——否则第二遍把已含加值的
+        # 派生值当手填值，AC 每次涨一次（与 ``pack`` 同一口径）。
+        #
+        # 完整卡输入不写：``sheet_of`` 优先读子字典，顶层镜像不参与重算，
+        # 没有累加风险，多一个键只会污染卡的顶层镜像。
+        if not isinstance(data.get("sheet"), Mapping):
+            if effective_ac != base_ac:
+                result["base_ac"] = base_ac
+            else:
+                result.pop("base_ac", None)
         result["proficiencyBonus"] = _proficiency(source, effects)
         result["initiative"] = ability_modifier(ability_score(source, "dex")) + effects.initiative_bonus
         result["passivePerception"] = self._passive_perception(source, effects)

@@ -190,3 +190,40 @@ def test_combat_armor_class_matches_the_formula(plugins) -> None:
     broken["acFormula"] = "10 + 1d4"
     broken.pop("armorClass", None)
     assert armor_class_from_equipment(broken) == 13  # 无显式 AC → 10 + 敏捷 3
+
+
+# -- h. 公式 + 末端加值：回写卡面不二次叠加 ---------------------------------
+
+
+def _ac_bonus_effect(value: int = 1) -> dict:
+    return {
+        "id": "eff-ac-bonus",
+        "name": "护甲同调",
+        "transfer": True,
+        "disabled": False,
+        "changes": [{"key": "system.attributes.ac.bonus", "mode": 2, "value": f"+{value}"}],
+    }
+
+
+def test_formula_plus_bonus_survives_writeback(plugins) -> None:
+    """c. ``acFormula + ac.bonus`` 同链条：pack → 回写派生值到卡面 → pack ×3，AC 恒等。
+
+    公式``@abilities.dex.mod + 13``（敏捷 16 → +3，基底 16）之上再加
+    ``ac.bonus +1`` = 17。回写识别（方案 B）用 ``base_ac`` 快照把「派生回写」
+    和「手改」区分开，否则第二遍会把 17 当基底算成 18、再 19……
+    """
+    schema = _plugin().schema
+    sheet = _sheet(acFormula="@abilities.dex.mod + 13")
+    sheet["effect_changes"] = [_ac_bonus_effect(1)]
+
+    card = schema.pack(sheet)
+    assert _sheet_of(card)["armorClass"] == 16  # 基础值（公式结果）
+    assert _sheet_of(card)["base_ac"] == 16
+    assert card["armorClass"] == 17             # 16 + 1
+
+    history = []
+    for _ in range(3):
+        history.append((_sheet_of(card)["armorClass"], card["armorClass"]))
+        card["sheet"]["armorClass"] = card["armorClass"]  # 回写派生值到卡面
+        card = schema.pack(card)
+    assert history == [(16, 17), (16, 17), (16, 17)]
