@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-19T12:06:21Z",
-  "updated_at": "2026-11-27T08:47:52Z",
+  "updated_at": "2026-11-27T16:37:14Z",
   "files": {
     ".commit-build/convert_test.py": {
       "role": "observe",
@@ -971,9 +971,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "4c4dd7f8564247fbe57b4ea7042e794bcafce6284f6d9876591abb493ad9e7ef",
-      "size": 230888,
-      "normalized_sha256": "4c4dd7f8564247fbe57b4ea7042e794bcafce6284f6d9876591abb493ad9e7ef"
+      "sha256": "80dc7360d5b23bc2d434015583af134b3900d794e5c3dcf6d55d9d12f1fa18cb",
+      "size": 230962,
+      "normalized_sha256": "80dc7360d5b23bc2d434015583af134b3900d794e5c3dcf6d55d9d12f1fa18cb"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -5108,9 +5108,9 @@
     },
     "data/plugins/dnd5e/dnd5e_plugin/schema.py": {
       "role": "index",
-      "sha256": "27f41eae56246d1518498ba61c4b24e3c6b1862d6f0106006b78083ac358875e",
-      "size": 27954,
-      "normalized_sha256": "27f41eae56246d1518498ba61c4b24e3c6b1862d6f0106006b78083ac358875e"
+      "sha256": "290b99e82d795937f174285d26f024e5758a5ec39c7cf5e518987cf700c837d9",
+      "size": 33762,
+      "normalized_sha256": "2bb8f06288c1ff9430029c79ac8ebce26150ab49d548642ed3e3e042902fe570"
     },
     "data/plugins/dnd5e/dnd5e_plugin/site_agent.py": {
       "role": "index",
@@ -8095,9 +8095,9 @@
     },
     "tests/test_dnd5e_ac_formula.py": {
       "role": "observe",
-      "sha256": "992ab7bd92ca71c7bad3df2857c03f6a60e81fc381319a06b3fb836827c3a35b",
-      "size": 6781,
-      "normalized_sha256": "4b23481bba3042314bb8043a36667878b6d0b2b838eebe0f5ffb4edfcc1a250a"
+      "sha256": "d38d8691f856bffc96d2e3681cd002958186c4e10fb3590d6a7dee9a9d6cde4d",
+      "size": 8264,
+      "normalized_sha256": "70e65b6d8e5e40bbe74558e08d425d7992749314a29278602da081d3a8d3e6d7"
     },
     "tests/test_dnd5e_bonus_options.py": {
       "role": "observe",
@@ -8125,9 +8125,9 @@
     },
     "tests/test_dnd5e_effect_changes.py": {
       "role": "observe",
-      "sha256": "04631a5d7399326e8fa625226f9fa37fe66aff16e1d8b2705d9f5bc6e773cc3d",
-      "size": 68121,
-      "normalized_sha256": "04631a5d7399326e8fa625226f9fa37fe66aff16e1d8b2705d9f5bc6e773cc3d"
+      "sha256": "1d73c13a12ce0645e2e6de0dd704c5e034068ee042126e6871c25bb1f35f5616",
+      "size": 82372,
+      "normalized_sha256": "fcd250e41c04770e607954a44f5f789675c91c783fc0d51dc78471448f731d84"
     },
     "tests/test_dnd5e_effect_consumers.py": {
       "role": "observe",
