@@ -70,15 +70,57 @@ if ([string]::IsNullOrWhiteSpace($RemoteVersion)) {
 }
 Write-Step "最新版本: $RemoteVersion ($RemoteTag)"
 
+function Get-VersionKey([string]$VersionText) {
+    # 与 backend/trpg_server/update_service.py 的 _parse_version 对齐：
+    # 数字段（不足三位补 0）、稳定标记（预发布 0 / 正式版与 hotfix 1）、hotfix 序号。
+    # 同一数字段内：-beta.1 等预发布 < 正式版 < -hotfix1 < -hotfix2 < ...
+    # 注意：PowerShell 变量名大小写不敏感，参数名不能叫 $Value，否则循环里的
+    # `$value = [int]...` 会被参数类型 [string] 重新转成字符串，数字比较退化为字典序。
+    $text = $VersionText.Trim().TrimStart('v', 'V').ToLowerInvariant()
+    if ($text.Contains('+')) { $text = $text.Split('+')[0] }
+    $numbers = @()
+    $stable = 1
+    $hotfix = 0
+    $dash = $text.IndexOf('-')
+    if ($dash -ge 0) {
+        $suffix = $text.Substring($dash + 1)
+        $text = $text.Substring(0, $dash)
+        $match = [regex]::Match($suffix, '^hotfix[.\-_]?(\d*)$')
+        if ($match.Success) {
+            $hotfix = 1
+            if ($match.Groups[1].Value) { $hotfix = [int]$match.Groups[1].Value }
+        } else {
+            $stable = 0
+        }
+    }
+    foreach ($part in $text.Split('.')) {
+        $number = 0
+        $digits = [regex]::Match($part, '^\d+')
+        if ($digits.Success) { $number = [int]$digits.Value }
+        $numbers += $number
+    }
+    while ($numbers.Count -lt 3) { $numbers += 0 }
+    return [pscustomobject]@{ Numbers = $numbers; Stable = $stable; Hotfix = $hotfix }
+}
+
 function Compare-Version([string]$A, [string]$B) {
-    $pa = @($A.Split('.') | ForEach-Object { [int]($_ -replace '[^0-9].*$', '') })
-    $pb = @($B.Split('.') | ForEach-Object { [int]($_ -replace '[^0-9].*$', '') })
-    $len = [Math]::Max($pa.Count, $pb.Count)
+    # A 比 B 新返回 1，相同 0，更旧 -1：先比数字段，再比稳定标记，最后比 hotfix 序号。
+    $ka = Get-VersionKey $A
+    $kb = Get-VersionKey $B
+    $len = [Math]::Max($ka.Numbers.Count, $kb.Numbers.Count)
     for ($i = 0; $i -lt $len; $i++) {
-        $va = if ($i -lt $pa.Count) { $pa[$i] } else { 0 }
-        $vb = if ($i -lt $pb.Count) { $pb[$i] } else { 0 }
+        $va = if ($i -lt $ka.Numbers.Count) { $ka.Numbers[$i] } else { 0 }
+        $vb = if ($i -lt $kb.Numbers.Count) { $kb.Numbers[$i] } else { 0 }
         if ($va -lt $vb) { return -1 }
         if ($va -gt $vb) { return 1 }
+    }
+    if ($ka.Stable -ne $kb.Stable) {
+        if ($ka.Stable -gt $kb.Stable) { return 1 }
+        return -1
+    }
+    if ($ka.Hotfix -ne $kb.Hotfix) {
+        if ($ka.Hotfix -gt $kb.Hotfix) { return 1 }
+        return -1
     }
     return 0
 }

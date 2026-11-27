@@ -62,34 +62,63 @@ def normalize_repo(value: Any) -> str:
     return f"{owner}/{name}"
 
 
-def _parse_version(value: str) -> tuple[tuple[int, ...], int]:
-    """把 v1.2.3-beta.1 解析成 (数字段, 稳定标记)；预发布标记为 0，正式版为 1。"""
+# ``-hotfixN`` / ``-hotfix.N``（大小写不敏感）；不带编号的 ``-hotfix`` 也认，按 hotfix1 处理。
+_HOTFIX_RE = re.compile(r"hotfix[.\-_]?(\d*)")
+
+
+def _parse_version(value: str) -> tuple[tuple[int, ...], int, int]:
+    """把 v1.2.3-hotfix1 解析成 (数字段, 稳定标记, hotfix 序号)。
+
+    同一数字段（例如 1.2.3）内部的先后顺序是::
+
+        预发布 -beta.1/-rc.2/其他后缀  <  正式版  <  -hotfix1  <  -hotfix2  <  ...
+
+    所以 ``-`` 后面**不能一律当预发布**：
+
+    * 预发布（``-beta.1``、``-rc.2`` 以及不认识的 ``-xxx``）：稳定标记 0，序号 0。
+      这是 semver 的常规语义，比同号正式版**旧**，stable 通道会跳过。
+    * 正式版（没有后缀）：稳定标记 1，序号 0。
+    * 补丁（``-hotfix1`` / ``-hotfix.1``，大小写不敏感）：稳定标记 1，序号 N。
+      补丁与正式版同属「稳定」，只在序号上比较，于是 ``1.2.3-hotfix1`` 比 ``1.2.3`` 新、
+      ``1.2.3-hotfix2`` 比 ``1.2.3-hotfix1`` 新 —— 已经装了 1.2.3 的用户才会收到补丁提示。
+      没写编号的 ``-hotfix`` 按 hotfix1 处理（发版请务必带编号，见 version.py 的发版规则）。
+
+    也就是说：``-beta`` 与 ``-hotfix`` 的唯一区别是后缀类型决定稳定标记的取值
+    （``-beta`` → 0 更旧，``-hotfix`` → 1 且带序号 更新）；数字段永远优先，
+    所以 ``1.2.4-beta.1`` 仍然比 ``1.2.3-hotfix5`` 新。
+    """
     text = str(value or "").strip().lower()
     if text.startswith("v"):
         text = text[1:]
     core = text.split("+", 1)[0]
     stable = 1
+    hotfix = 0
     if "-" in core:
-        core, _suffix = core.split("-", 1)
-        stable = 0
+        core, suffix = core.split("-", 1)
+        match = _HOTFIX_RE.fullmatch(suffix.strip())
+        if match:
+            hotfix = int(match.group(1) or 1)
+        else:
+            stable = 0
     numbers: list[int] = []
     for part in core.split("."):
         match = re.match(r"\d+", part)
         numbers.append(int(match.group(0)) if match else 0)
     while len(numbers) < 3:
         numbers.append(0)
-    return tuple(numbers), stable
+    return tuple(numbers), stable, hotfix
 
 
 def compare_versions(latest: str, current: str) -> int:
-    """latest 比 current 新返回 1，相同返回 0，更旧返回 -1。"""
-    latest_numbers, latest_stable = _parse_version(latest)
-    current_numbers, current_stable = _parse_version(current)
-    if latest_numbers != current_numbers:
-        return 1 if latest_numbers > current_numbers else -1
-    if latest_stable != current_stable:
-        return 1 if latest_stable > current_stable else -1
-    return 0
+    """latest 比 current 新返回 1，相同返回 0，更旧返回 -1。
+
+    顺序：先比数字段，再比稳定标记（预发布 0 < 正式/补丁 1），最后比 hotfix 序号。
+    """
+    latest_key = _parse_version(latest)
+    current_key = _parse_version(current)
+    if latest_key == current_key:
+        return 0
+    return 1 if latest_key > current_key else -1
 
 
 def _update_dir(app: Flask | None) -> Path:
@@ -202,7 +231,9 @@ def _public_state(state: dict[str, Any], enabled: bool) -> dict[str, Any]:
 
 
 def get_state(app: Flask | None = None) -> dict[str, Any]:
-    state = _read_state(app)
+    # 走 _resolve_current：装上新包（含 hotfix）后 APP_VERSION 变了，
+    # 这里必须用当前程序的版本，不能沿用 state.json 里缓存下来的旧 current。
+    state = _resolve_current(app)
     try:
         repo = _update_config(app).get("repo") if app is not None else ""
     except Exception:
@@ -235,14 +266,24 @@ def _fetch_stars(repo: str, timeout: float) -> None:
         logger.debug("failed to fetch repository stars", exc_info=True)
 
 
+def _is_hotfix_tag(value: Any) -> bool:
+    """tag 里带 hotfix 的发布按正式版对待（补丁不是预发布）。"""
+    return "hotfix" in str(value or "").lower()
+
+
 def _select_release(releases: list[dict[str, Any]], channel: str) -> dict[str, Any] | None:
     for release in releases:
         if not isinstance(release, dict):
             continue
         if release.get("draft"):
             continue
+        # GitHub 的 prerelease 是发布者手工勾的标记：hotfix 发布本不该勾，
+        # 但万一勾了，stable 通道仍应能拿到它（判断依据是 tag 里带 hotfix）。
+        # beta/rc 等真正的预发布照旧跳过。
         if channel == "stable" and release.get("prerelease"):
-            continue
+            tag = release.get("tag_name") or release.get("name")
+            if not _is_hotfix_tag(tag):
+                continue
         return release
     return None
 

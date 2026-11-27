@@ -92,6 +92,9 @@ interface AboutAppInfo {
  * unknown → up_to_date | available | error；available → downloading → ready | error；
  * disabled 表示更新检查被站点配置关闭。`progress` 为 0-100 的整数。
  * 注意：后端当前不返回下载产物路径，ready 态由前端展示安装指引。
+ * `current` / `latest` 只是用于展示的版本号字符串，前端**不做**版本大小比较
+ * （新旧一律以后端的 `state` 为准）；字符串可能带 hotfix 编号，如 `1.2.3-hotfix1`，
+ * 它比 `1.2.3` 新，判序规则见 `update_service._parse_version`。
  */
 interface AboutUpdateState {
     state: string;

@@ -141,6 +141,85 @@ def test_compare_versions_edge_cases():
     assert update_service.compare_versions("0.6.0b", "0.6.0") == 0
 
 
+def test_hotfix_versions_sort_after_same_release():
+    # 同一数字段内：正式版 < hotfix1 < hotfix2，且 hotfix 版本低于下个小版本。
+    assert update_service.compare_versions("1.2.3-hotfix1", "1.2.3") == 1
+    assert update_service.compare_versions("1.2.3", "1.2.3-hotfix1") == -1
+    assert update_service.compare_versions("1.2.3-hotfix2", "1.2.3-hotfix1") == 1
+    assert update_service.compare_versions("1.2.3-hotfix1", "1.2.3-hotfix2") == -1
+    assert update_service.compare_versions("1.2.4", "1.2.3-hotfix2") == 1
+    assert update_service.compare_versions("1.2.3-hotfix2", "1.2.4") == -1
+    # 补丁按数字比较，不能按字典序（hotfix10 > hotfix9）。
+    assert update_service.compare_versions("1.2.3-hotfix10", "1.2.3-hotfix9") == 1
+
+
+def test_hotfix_beats_prerelease_of_same_release():
+    # 补丁比同号预发布新：`-` 后面不是一律「更旧」。
+    assert update_service.compare_versions("1.2.3-hotfix1", "1.2.3-beta.3") == 1
+    assert update_service.compare_versions("1.2.3-beta.3", "1.2.3-hotfix1") == -1
+
+
+def test_minor_number_wins_over_hotfix():
+    # 数字段优先：1.2.4 的 beta 也比 1.2.3 的 hotfix5 新。
+    assert update_service.compare_versions("1.2.4-beta.1", "1.2.3-hotfix5") == 1
+    assert update_service.compare_versions("1.2.3-hotfix5", "1.2.4-beta.1") == -1
+
+
+def test_hotfix_notation_is_lenient():
+    # `-hotfix1` 与 `-hotfix.1` 等价；大小写与 v 前缀都不影响结果。
+    assert update_service.compare_versions("1.2.3-hotfix1", "1.2.3-hotfix.1") == 0
+    assert update_service.compare_versions("v1.2.3-HotFix1", "1.2.3-hotfix1") == 0
+    assert update_service.compare_versions("V1.2.3-HOTFIX2", "v1.2.3-hotfix.2") == 0
+    assert update_service.compare_versions("v1.2.3-hotfix1", "v1.2.3") == 1
+    # 没写编号的 -hotfix 按 hotfix1 处理（发版必须带编号，这里只保证不会被当成更旧的预发布）。
+    assert update_service.compare_versions("1.2.3-hotfix", "1.2.3") == 1
+    assert update_service.compare_versions("1.2.3-hotfix", "1.2.3-hotfix1") == 0
+
+
+def test_check_reports_hotfix_as_available(tmp_path, monkeypatch):
+    monkeypatch.setattr(update_service, "APP_VERSION", "1.2.3")
+    app = _app(tmp_path)
+    _fake_github(monkeypatch, [_release("v1.2.3-hotfix1", assets=_assets("v1.2.3-hotfix1"))])
+    state = update_service.check_for_update(force=True, app=app)
+    assert state["state"] == "available"
+    assert state["latest"] == "1.2.3-hotfix1"
+    assert state["current"] == "1.2.3"
+    assert state["message"] == "发现新版本 1.2.3-hotfix1"
+    assert _persisted_state(app)["download"]["file"] == "the-veil-v1.2.3-hotfix1.zip"
+
+
+def test_check_never_downgrades_hotfix_to_base_release(tmp_path, monkeypatch):
+    # 已经是 1.2.3-hotfix1 时，1.2.3 不算更新。
+    monkeypatch.setattr(update_service, "APP_VERSION", "1.2.3-hotfix1")
+    app = _app(tmp_path)
+    _fake_github(monkeypatch, [_release("v1.2.3", assets=_assets("v1.2.3"))])
+    state = update_service.check_for_update(force=True, app=app)
+    assert state["state"] == "up_to_date"
+    assert state["current"] == "1.2.3-hotfix1"
+    assert _persisted_state(app)["download"] == {}
+
+
+def test_get_state_refreshes_current_after_hotfix_install(tmp_path, monkeypatch):
+    # state.json 里缓存了旧 current，装上新包后必须按当前 APP_VERSION 刷新。
+    app = _app(tmp_path)
+    update_service._write_state(app, {**update_service._default_state(), "current": "1.2.3", "state": "available", "latest": "1.2.3"})
+    monkeypatch.setattr(update_service, "APP_VERSION", "1.2.3-hotfix2")
+    state = update_service.get_state(app)
+    assert state["current"] == "1.2.3-hotfix2"
+
+
+def test_select_release_keeps_hotfix_even_if_marked_prerelease():
+    beta = _release("v2.1.0-beta.1", prerelease=True)
+    # 发布者误把 hotfix 勾成 prerelease：stable 通道仍要能拿到它。
+    hotfix = _release("v2.0.0-hotfix1", prerelease=True)
+    assert update_service._select_release([beta, hotfix], "stable") is hotfix
+    assert update_service._select_release([beta], "stable") is None
+    assert update_service._select_release([beta, hotfix], "prerelease") is beta
+    # 正常勾选的 hotfix（不带 prerelease 标记）在 stable 通道照常选中。
+    plain_hotfix = _release("v2.0.0-hotfix2")
+    assert update_service._select_release([beta, plain_hotfix], "stable") is plain_hotfix
+
+
 def test_select_release_filters_draft_and_prerelease():
     stable = _release("v2.0.0")
     beta = _release("v2.1.0-beta.1", prerelease=True)
