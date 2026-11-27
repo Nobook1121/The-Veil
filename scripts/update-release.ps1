@@ -1,4 +1,4 @@
-<#
+﻿<#
   The Veil · 从 GitHub Releases 更新到最新版本（随发布包分发）
 
   用法：

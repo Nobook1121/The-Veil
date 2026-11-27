@@ -1,2 +1,8 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Batch files must keep CRLF in every checkout.
+# cmd.exe reads .cmd byte-by-byte using the active console code page, so a
+# non-ASCII line ending in a bare LF gets its first characters eaten and is
+# executed as a bogus command (the same reason start.cmd keeps its text ASCII).
+*.cmd text eol=crlf
