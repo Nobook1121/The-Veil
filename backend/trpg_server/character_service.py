@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import re
 import shutil
+import threading
 import time
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
-from flask import current_app
+from flask import current_app, has_app_context
 
 from trpg_server import weapon_catalog
 from trpg_server.config import load_settings
@@ -53,7 +56,15 @@ class CharacterServiceError(Exception):
 
 
 def _characters_dir() -> Path:
-    return Path(current_app.config.get("CHARACTERS_DIR", CHARACTERS_DIR))
+    """角色卡根目录：优先当前应用配置（测试 / 多实例可覆盖），否则用进程常量。
+
+    Agent 线程与后台任务不保证持有 Flask 应用上下文（``room_rules`` /
+    ``agents.tools.dice`` 里同类读取都有这个降级），没有上下文时退回
+    ``settings.CHARACTERS_DIR``，而不是抛 ``RuntimeError``。
+    """
+    if has_app_context():
+        return Path(current_app.config.get("CHARACTERS_DIR", CHARACTERS_DIR))
+    return Path(CHARACTERS_DIR)
 
 
 def _get_rooms_dir() -> Path:
@@ -406,6 +417,196 @@ def _sync_weapon_payload(character: dict[str, Any], raw_payload: dict[str, Any])
     return character
 
 
+# --------------------------------------------------- 跨房间持久化 sheet 键（窄写）
+
+# 卡级锁：同一个 ``character_id`` 的「重读 → 只改声明键 → 原子写」在这里串行。
+# 形态与 ``room_clock.room_lock`` 的进程内部分一致（同线程可重入）；服务以单进程
+# 多线程运行（与 ``room_card_occupancy`` 同一前提），跨进程同时改同一张卡的写入方
+# 不存在，因此不叠第二套文件锁。
+# 锁顺序：**先卡锁、后房间锁**（``room_clock.room_lock`` 的既定约定）。窄写全程不取
+# 房间锁；掷骰链路是「先房间快照、后持久卡」的先后关系，不是嵌套，不会死锁。
+_CARD_LOCKS: dict[str, threading.RLock] = {}
+_CARD_LOCKS_GUARD = threading.Lock()
+#: 锁字典上限。房间服务是长期进程，卡的数量会随时间只增不减；不设上限就是一个
+#: 每张卡一个 RLock 的慢泄漏（形态参照 ``props/render.py`` 的 ``_TARGET_LOCKS``）。
+_MAX_CARD_LOCKS = 256
+
+
+@contextlib.contextmanager
+def card_lock(character_id: str) -> Iterator[None]:
+    """卡级锁：拿到该 ``character_id`` 的进程内可重入锁。"""
+    key = _normalize_id(character_id)
+    with _CARD_LOCKS_GUARD:
+        lock = _CARD_LOCKS.get(key)
+        if lock is None:
+            if len(_CARD_LOCKS) >= _MAX_CARD_LOCKS:
+                _evict_idle_card_lock()
+            lock = threading.RLock()
+            _CARD_LOCKS[key] = lock
+    with lock:
+        yield
+
+
+def _evict_idle_card_lock() -> None:
+    """淘汰一把**当前没被持有**的卡锁，给新卡腾位置。
+
+    只淘汰「能立刻拿到且不是本线程持有」的锁。``RLock`` 可重入，同一线程已持有的
+    锁在这里 ``acquire(blocking=False)`` 也会成功——若就此淘汰，同线程后续释放的是
+    一把已不在表里的锁，别的线程会拿到第二把新锁，互斥当场失效。所以先用
+    ``_is_owned()`` 把本线程持有的排掉。
+
+    淘汰在持有 ``_CARD_LOCKS_GUARD`` 时进行，因此从「判定空闲」到「从表里删除」
+    之间不会有别的线程插入使用它。全被占用时这次不淘汰（上限短暂超出可接受）。
+    """
+    for key, candidate in list(_CARD_LOCKS.items()):
+        if candidate._is_owned():  # noqa: SLF001 - RLock 没有公开的持有者查询
+            continue
+        if candidate.acquire(blocking=False):
+            try:
+                if _CARD_LOCKS.get(key) is candidate:
+                    _CARD_LOCKS.pop(key, None)
+                return
+            finally:
+                candidate.release()
+
+
+def _sheet_store(stored: Mapping[str, Any]) -> dict[str, Any] | None:
+    """持久卡里「卡面键」的落点：优先 ``sheet``，没有信封的旧卡退回卡本身。
+
+    与插件读取口径一致（``dnd5e_plugin.checks._usage_store``）：dnd5e 卡一定带
+    ``sheet``（``pack()`` 写的）；退回卡本身只服务没有信封的历史数据，不新建空
+    ``sheet`` 键——那会把 CoC 卡的结构也改掉。
+    """
+    sheet = stored.get("sheet")
+    if isinstance(sheet, dict):
+        return sheet
+    return stored if isinstance(stored, dict) else None
+
+
+def _persistent_card_path(character_id: str) -> Path | None:
+    """持久卡的落盘文件；不存在时返回 ``None``（不凭空建目录/文件）。"""
+    normalized = _normalize_id(character_id)
+    if not normalized:
+        return None
+    for path in (character_json_path(normalized), legacy_character_path(normalized)):
+        if path.exists():
+            return path
+    return None
+
+
+def read_persistent_sheet_values(character_id: str, keys: Iterable[str]) -> dict[str, Any] | None:
+    """读持久卡上这些 sheet 键的磁盘值；返回 ``None`` 表示「磁盘上没有这张卡」。
+
+    ``None`` 与空 dict 的区别是必要的：前者说明没有权威可依（临时卡 / 测试卡），
+    调用方应保持提交内容不动；后者说明卡在、但这些键一个都没有，调用方应当把
+    提交上来的同名字段一起丢掉（以磁盘的「没有」为准）。
+    """
+    wanted = [str(key) for key in keys or () if str(key).strip()]
+    if not wanted:
+        return {}
+    path = _persistent_card_path(character_id)
+    if path is None:
+        return None
+    stored = read_json(path, default=None)
+    if not isinstance(stored, dict):
+        return None
+    store = _sheet_store(stored) or {}
+    return {key: store[key] for key in wanted if key in store}
+
+
+def apply_sheet_key_updates(character_id: str, updates: Mapping[str, Any]) -> dict[str, Any]:
+    """**窄写**持久卡的指定 sheet 键，返回真正改动的 ``{键: 值}``（``{}`` = 没改）。
+
+    ``value is None`` 表示**删键**（长休清空用：持久卡上不留空 dict，否则「没有
+    记录」与「记录是空」两种状态会混在一起）。
+
+    刻意**不**走 :func:`apply_save` / :func:`apply_room_changes`：那两条链路末尾的
+    ``_sync_room_character_snapshots`` 会用持久卡的整份 sheet 覆盖房间快照，把房间内
+    的 HP / 法术位 used / 生命骰 / 同调一起打回原形（这也是本函数存在的唯一理由）。
+    这里只读原文、只 SET 这几个键、原子写回，其余字节不动，也**不**刷新卡面的
+    ``updatedAt``（否则每掷一次骰子都会把卡顶到画廊最前面）。
+
+    卡不存在 / 入参为空时什么都不做（返回 ``{}``），不建目录也不建文件。
+    """
+    normalized = _normalize_id(character_id)
+    if not normalized or not isinstance(updates, Mapping) or not updates:
+        return {}
+    applied: dict[str, Any] = {}
+    with card_lock(normalized):
+        path = _persistent_card_path(normalized)
+        if path is None:
+            return {}
+        stored = read_json(path, default=None)
+        if not isinstance(stored, dict):
+            return {}
+        store = _sheet_store(stored)
+        if store is None:
+            return {}
+        for raw_key, value in updates.items():
+            key = str(raw_key or "").strip()
+            if not key:
+                continue
+            if value is None:
+                if key in store:
+                    store.pop(key, None)
+                    applied[key] = None
+                continue
+            if key in store and store[key] == value:
+                continue
+            store[key] = value
+            applied[key] = value
+        if applied:
+            write_json_atomic(path, stored)
+    return applied
+
+
+def sync_persistent_sheet_keys_from_card(card: Mapping[str, Any]) -> dict[str, Any]:
+    """把房间快照里「跨房间持久化」的 sheet 键原样投影到持久卡（缺键 = 删键）。
+
+    用于「整份清零」类时点（长休）：房间里这一刻的卡面就是真相，持久卡跟着走。
+    不这样做会出现**反向封印**——长休只清了房间快照，持久卡上残留的已用次数在
+    换房间 / 重绑卡时被带回新房间，玩家怎么休息都用不了。
+
+    只碰插件声明的这几个键：房间内的 HP / 法术位 used / 生命骰 / 同调一概不动
+    （这正是不能直接用 :func:`apply_save` 的原因）。卡不在磁盘上时什么都不做。
+    """
+    from trpg_server.ruleset.capabilities import persistent_sheet_keys
+
+    if not isinstance(card, Mapping):
+        return {}
+    character_id = str(card.get("id") or "").strip()
+    if not character_id:
+        return {}
+    keys = persistent_sheet_keys(_plugin_for_card(dict(card)))
+    if not keys:
+        return {}
+    sheet = card.get("sheet")
+    store = sheet if isinstance(sheet, Mapping) else card
+    return apply_sheet_key_updates(
+        character_id, {key: store.get(key) for key in keys}
+    )
+
+
+def _strip_persistent_sheet_keys(payload: dict[str, Any], existing: Mapping[str, Any] | None) -> None:
+    """卡面编辑器保存时剥掉「跨房间持久化」的 sheet 键（原地修改 payload）。
+
+    前端保存是「用 draft 重建整份 sheet 再 PUT」（``character-sheet.ts`` 的
+    ``buildPayload``），draft 里带着**加载那一刻**的已用次数；不剥掉就等于玩家
+    在编辑器里点保存、次数被打回旧值。这里直接从 payload 里去掉这些键：
+    :func:`merge_machine_sheet_fields` 随后会把磁盘上的当前值补回来。
+    """
+    from trpg_server.ruleset.capabilities import persistent_sheet_keys
+
+    sheet = payload.get("sheet")
+    if not isinstance(sheet, dict) or not sheet:
+        return
+    plugin = _plugin_for_card(
+        {"rulesetId": payload.get("rulesetId") or (existing or {}).get("rulesetId")}
+    )
+    for key in persistent_sheet_keys(plugin):
+        sheet.pop(key, None)
+
+
 def apply_save(actor: Any, character_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     from trpg_server.routes.characters import (
         _is_test_character_shape,
@@ -428,6 +629,9 @@ def apply_save(actor: Any, character_id: str, payload: dict[str, Any]) -> dict[s
     if _is_test_character_shape(raw_payload):
         raw_payload = _test_character_to_runtime(raw_payload, character_id)
     raw_payload["id"] = character_id
+    # 服务端权威：跨房间持久化键（如 5e 可选加值已用次数）以磁盘为准，
+    # 前端整份 sheet 回传的旧值不算数（剥掉后由合并步骤补回磁盘当前值）。
+    _strip_persistent_sheet_keys(raw_payload, existing)
     character = _normalize_payload(actor, raw_payload, existing or {})
     character = _sync_weapon_payload(character, raw_payload)
     character = _persist_avatar(character)

@@ -55,6 +55,21 @@
 **能落到我们重置时点的只有两个**（其余按长休，理由写在
 :data:`_RESET_TURN_TOKENS` 旁边）：``each-turn`` / ``turn`` → 回合推进时清；
 ``each-round`` → 轮推进时清。
+
+## 跨房间：已用次数写回持久卡
+
+次数原本只落在房间快照里，换房间 / 重新绑卡就从画廊卡重新开始 = 回满次。现在扣减
+之后核心会把「该跟随持久卡」的那部分窄写到角色画廊的持久卡
+（:func:`persistent_optional_updates` 给出投影，键名由 schema 的
+``persistent_sheet_keys()`` 声明）：
+
+- **只持久化长休口径**：``each-turn`` / ``each-round`` 的加值出了战斗就该归零，
+  写进持久卡反而会封印到下一次长休；
+- 长休清空时两处一起清（房间快照 + 持久卡），否则会出现「长休过但换个房间还是
+  已用」的反向封印；
+- 绑卡与卡面编辑器保存都以**磁盘持久卡**为准，客户端提交的旧值不算数。
+
+长休口径的加值在房间外（不在任何房间里）无法恢复——这个既有缺口本次没有改。
 """
 
 from __future__ import annotations
@@ -498,6 +513,39 @@ def _consume_optional_usage(
     return updates
 
 
+def persistent_optional_updates(updates: Mapping[str, Any]) -> dict[str, Any]:
+    """把一次卡面更新投影成「该跟随跨房间持久卡」的那部分。
+
+    ``updates`` 就是 :func:`_consume_optional_usage` 返回的整份更新（绝对值）。
+    过滤口径是**重置粒度**：只有长休口径的加值跨房间有意义——
+    ``each-turn`` / ``each-round`` 是「这一回合 / 这一轮恢复」，出了这场战斗本来
+    就该归零，把它们写进持久卡反而会在长休之前一直封印。
+
+    返回 ``{卡面键: 值}``，``None`` 表示持久卡上应当**删掉**这个键（长休清空后
+    持久卡不该留一个空 dict）。没有长休口径的记录时返回 ``{键: None}``，让持久卡
+    跟着房间快照一起干净——这次扣减只碰了回合/轮口径的加值时由调用方决定要不要
+    调用本函数（``_consume_optional_usage`` 返回空 dict 时整条链就不存在）。
+    """
+    usage = updates.get(OPTIONAL_BONUS_USAGE_KEY)
+    if not isinstance(usage, Mapping):
+        return {}
+    resets = updates.get(OPTIONAL_BONUS_RESET_KEY)
+    resets = resets if isinstance(resets, Mapping) else {}
+    turnish = (RESET_TURN, RESET_ROUND)
+    kept = {
+        str(option_id): used
+        for option_id, used in usage.items()
+        if resets.get(str(option_id)) not in turnish
+    }
+    persistent: dict[str, Any] = {OPTIONAL_BONUS_USAGE_KEY: dict(kept) if kept else None}
+    kept_resets = {option_id: resets[option_id] for option_id in kept if option_id in resets}
+    if kept_resets:
+        persistent[OPTIONAL_BONUS_RESET_KEY] = kept_resets
+    elif not kept:
+        persistent[OPTIONAL_BONUS_RESET_KEY] = None
+    return persistent
+
+
 def _merge_reset_annotations(
     card: Mapping[str, Any],
     scopes: Mapping[str, str],
@@ -757,6 +805,15 @@ class Dnd5eChecks:
         给出 ``remaining``，用完了的不再列出（次数只在这里读，落盘由核心负责）。
         """
         return bonus_options(card, request)
+
+    def persistent_sheet_updates(self, updates: Mapping[str, Any]) -> dict[str, Any]:
+        """一次卡面更新里「该跟随跨房间持久卡」的部分（能力入口）。
+
+        核心在掷骰扣减落盘之后按它窄写角色画廊里的持久卡：只带走长休口径的
+        加值，``each-turn`` / ``each-round`` 的留在房间里。见
+        :func:`persistent_optional_updates`。
+        """
+        return persistent_optional_updates(updates)
 
     def list_check_names(self, card: Mapping[str, Any]) -> list[str]:
         names = [f"{ABILITY_LABELS[key]}检定" for key in ABILITY_KEYS]

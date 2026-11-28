@@ -127,7 +127,40 @@ def _sanitize_character_card(character_card, *, room_info=None, ruleset_id: str 
     extensions = character_card.get("extensions")
     if isinstance(extensions, dict) and extensions:
         sanitized["extensions"] = extensions
+    _restore_persistent_sheet_keys(sanitized)
     return _derive_character_card(sanitized)
+
+def _restore_persistent_sheet_keys(card):
+    """跨房间持久化的 sheet 键以**磁盘持久卡**为准（原地覆盖 ``card["sheet"]``）。
+
+    绑卡的 ``character_card`` 来自 HTTP 请求体，只可能是两种东西：画廊卡（不带这些
+    键 → 换房间就回满次）或加入那一刻的房间快照（带着旧值）。两种都不能作数，否则
+    「切房间刷次数」的漏洞只是换了个入口。
+
+    这一处覆盖绑卡 / 换卡 / 重进 / AI 玩家四条路径（它们都汇合在
+    :func:`_sanitize_character_card`）。磁盘上没有这张卡（临时卡 / 测试卡）时保持
+    提交内容不动——没有持久落点也就没有权威可依。
+    """
+    from trpg_server import character_service
+    from trpg_server.ruleset.capabilities import persistent_sheet_keys
+
+    keys = persistent_sheet_keys(_ruleset_plugin(card))
+    if not keys:
+        return
+    stored = character_service.read_persistent_sheet_values(str(card.get("id") or ""), keys)
+    if stored is None:
+        return
+    sheet = card.get("sheet")
+    sheet = dict(sheet) if isinstance(sheet, dict) else {}
+    for key in keys:
+        if key in stored:
+            sheet[key] = stored[key]
+        else:
+            sheet.pop(key, None)
+    if sheet:
+        card["sheet"] = sheet
+    else:
+        card.pop("sheet", None)
 
 def _derive_character_card(character_card):
     """调用当前规则集插件重算派生值；插件不可用时原样返回。"""

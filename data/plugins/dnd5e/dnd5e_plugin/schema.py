@@ -14,6 +14,7 @@ from dnd5e_plugin.effect_changes import (
     deterministic_formula_number,
     effective_sheet,
 )
+
 from dnd5e_plugin.formula import roll_data_from_sheet
 from dnd5e_plugin.rules import (
     ABILITY_KEYS,
@@ -89,6 +90,23 @@ SHEET_SNAPSHOT_FIELDS = (
     ("base_speed", "speed"),
     ("base_abilities", "abilities"),
 )
+
+#: 跨房间持久化的 sheet 键：这几个键描述的是**角色本身**的状态，不随房间走。
+#:
+#: 目前只有「可选加值的已用次数」这一对（键名唯一的定义在
+#: :mod:`dnd5e_plugin.checks`，这里只做转述，避免两处各写一遍字面量）：
+#: ``count`` 的口径是「一次休整（长休）内能用几次」，换房间重绑卡不该让它回满。
+#: 房间快照里仍然是唯一真相（房间内的读写只碰快照），持久卡是跨房间基线，只在
+#: 「掷骰扣减 / 长休清空 / 绑卡 / 卡面保存」四个时点单向汇合（窄写，不整份覆盖）。
+#:
+#: **不要**把房间运行时字段加进来（``hp`` 当前值 / 法术位 ``used`` / ``hit_dice`` /
+#: ``attunement``）：它们在房间内有独立真相，持久化只会让两个房间互相打回原形。
+#:
+#: 键名与 ``checks.OPTIONAL_BONUS_USAGE_KEY`` / ``OPTIONAL_BONUS_RESET_KEY``
+#: 相同，但这里**写字面量而不是 import**：``checks`` 依赖 ``trpg_server``，
+#: 而 ``schema`` 只依赖插件自身，导入它会让「只加载插件目录」的测试与
+#: 打包场景凭空多一条核心依赖。两处一致由测试钉住。
+PERSISTENT_SHEET_KEYS = ("optional_bonus_used", "optional_bonus_reset")
 
 DERIVED_KEYS = (
     "maxHp",
@@ -476,6 +494,10 @@ class Dnd5eCharacterSchema:
     def sheet_snapshot_fields(self) -> tuple[tuple[str, str], ...]:
         """``(快照键, 可编辑键)`` 配对；核心按它决定保存合并时快照的去留。"""
         return SHEET_SNAPSHOT_FIELDS
+
+    def persistent_sheet_keys(self) -> tuple[str, ...]:
+        """跨房间持久化的 sheet 键；核心只在这几个键上窄写、并以磁盘为准。"""
+        return PERSISTENT_SHEET_KEYS
 
     def resource_slots(self) -> list[dict[str, Any]]:
         return [dict(slot) for slot in _RESOURCE_SLOTS]

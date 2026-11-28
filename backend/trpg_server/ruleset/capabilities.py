@@ -238,6 +238,58 @@ def sheet_snapshot_fields(plugin: Any) -> tuple[tuple[str, str], ...]:
     return tuple(result)
 
 
+def persistent_sheet_keys(plugin: Any) -> tuple[str, ...]:
+    """插件声明的「跨房间持久化」sheet 键；未声明时为空元组。
+
+    房间快照（``info.json`` 里的 ``members[].character_card``）是角色卡在房间里
+    的工作副本，随房间走；这几个键不同：它们描述的是**角色本身**的状态（例如
+    5e 可选加值的已用次数），跨房间必须一致。声明它们的规则集接受三条约定：
+
+    1. 核心只在这几个键上做**窄写**（``character_service.apply_sheet_key_updates``），
+       不整份覆盖持久卡，也不经 ``apply_save`` 触发房间快照回写；
+    2. **磁盘持久卡是权威**：绑卡（``room_ops.cards._sanitize_character_card``）与
+       卡面编辑器保存（``character_service.apply_save``）都不许改这几个键；
+    3. 由插件决定「一次扣减里哪些值该跟随持久卡」
+       （:func:`persistent_sheet_updates`），核心不解释值的含义。
+
+    **不要把房间运行时字段加进来**（HP 当前值 / 法术位 used / 生命骰 / 同调）：
+    那些值在房间内有独立真相，持久化只会让两个房间互相打回原形。
+    """
+    declared = getattr(schema_of(plugin), "persistent_sheet_keys", None)
+    if not callable(declared):
+        return ()
+    try:
+        keys = declared()
+    except Exception:  # noqa: BLE001 - 插件异常时按「没有持久化键」处理
+        return ()
+    result: list[str] = []
+    for key in keys or ():
+        name = str(key or "").strip()
+        if name:
+            result.append(name)
+    return tuple(result)
+
+
+def persistent_sheet_updates(plugin: Any, updates: Mapping[str, Any]) -> dict[str, Any]:
+    """把一次卡面更新投影成「该跟随跨房间持久卡」的那部分。
+
+    ``updates`` 是规则集在检定结果里声明的卡面字段更新（``sheet_updates``，绝对值）。
+    哪些值该跨房间保留、哪些只是房间内状态（例如 5e 的 ``each-turn`` / ``each-round``
+    加值只在战斗中成立），是规则知识，因此由插件的 ``checks.persistent_sheet_updates``
+    决定；核心只负责落盘。未声明该能力的规则集返回空 dict = 这条链完全不存在。
+    """
+    projector = getattr(checks_of(plugin), "persistent_sheet_updates", None)
+    if not callable(projector) or not isinstance(updates, Mapping):
+        return {}
+    try:
+        scoped = projector(updates)
+    except Exception:  # noqa: BLE001 - 投影失败按「没有可持久化的值」处理
+        return {}
+    if not isinstance(scoped, Mapping):
+        return {}
+    return {str(key): value for key, value in scoped.items()}
+
+
 def catalog_value(plugin: Any, name: str, default: Any = None) -> Any:
     """读取插件目录原始值；缺失时返回 ``default``（目录可能是列表或字典）。"""
     provider = getattr(catalogs_of(plugin), name, None)

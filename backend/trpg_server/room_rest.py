@@ -7,10 +7,13 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Mapping
 
 from trpg_server import room_rules
 from trpg_server.ruleset.rest import RestMemberResult, rest_rules_of
+
+logger = logging.getLogger(__name__)
 
 
 def rest_available(info: Mapping[str, Any]) -> bool:
@@ -117,6 +120,11 @@ def take_rest(
         rows.append(result.to_dict())
 
     room_rules.save_room_info(room_dir, info)
+    if normalized == "long":
+        # 长休清空要同步到角色画廊里的持久卡：只清了房间快照的话，持久卡上残留的
+        # 「已用次数」会在换房间 / 重绑卡时被带回新房间 = 反向封印（长休过却用不了）。
+        # 房间快照已经落盘，这一步失败只记日志，不影响休息结算。
+        _sync_persistent_sheet_keys(room_dir, info)
     try:
         room_rules._log(
             room_dir,
@@ -129,6 +137,27 @@ def take_rest(
     except Exception:  # noqa: BLE001 - 日志失败不影响结算
         pass
     return {"kind": normalized, "profile": dict(rest.profile(settings)), "members": rows}
+
+
+def _sync_persistent_sheet_keys(room_dir: Any, info: Mapping[str, Any]) -> None:
+    """把长休之后的卡面投影到持久卡（只碰规则集声明的跨房间键）。"""
+    from trpg_server import character_service
+
+    for member in info.get("members") or []:
+        if not isinstance(member, dict):
+            continue
+        card = member.get("character_card")
+        if not isinstance(card, Mapping):
+            continue
+        try:
+            character_service.sync_persistent_sheet_keys_from_card(card)
+        except Exception:  # noqa: BLE001 - 持久卡写失败不影响休息结算
+            logger.warning(
+                "长休同步持久卡失败 room=%s character=%s",
+                room_dir,
+                card.get("id"),
+                exc_info=True,
+            )
 
 
 def _equipment_entries(sheet: Mapping[str, Any]) -> list[Any]:
