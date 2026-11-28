@@ -26,6 +26,7 @@ from trpg_server.room_ops.cards import (
     _card_in_use_response,
     _find_card_conflict,
     _pending_room_changes,
+    _sync_bound_card_effect_light,
 )
 from trpg_server.room_ops.constants import (
     ROOM_MEMBER_REMOVED,
@@ -73,6 +74,8 @@ def bind_room_member_character(room_id, user_id):
         if conflict:
             return _card_in_use_response(conflict)
         _write_room(room_dir, info)
+    # 换卡重设了 ``character_state``（效果清空）：棋子上的效果光源跟着熄，锁外调用。
+    _sync_bound_card_effect_light(room_dir, info, target)
     log_room_event(
         room_dir,
         user_action_text(session.get("username"), "绑定了房间角色卡"),

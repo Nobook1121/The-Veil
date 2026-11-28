@@ -221,6 +221,46 @@ def _light_holder(member: Mapping[str, Any], state: Mapping[str, Any]) -> dict[s
     }
 
 
+def effect_light_holders(members: Iterable[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
+    """把房间成员转成「光源同步最小 holder」清单（``user_id`` + 当前效果集合）。
+
+    给**手里没有 holder 对象**的路径用：换卡/绑卡会把 ``character_state`` 重设成
+    初始值（效果随之清空），这时候只剩成员快照可读，却也最需要把棋子上的灯熄掉。
+    """
+    rows: list[dict[str, Any]] = []
+    for member in members or []:
+        if not isinstance(member, Mapping):
+            continue
+        state = member.get("character_state")
+        rows.append(_light_holder(member, state if isinstance(state, Mapping) else {}))
+    return rows
+
+
+def sync_effect_lights(
+    room_dir: Any,
+    info: Mapping[str, Any],
+    holders: Iterable[Mapping[str, Any] | None],
+    *,
+    ruleset: Any = None,
+) -> None:
+    """把一批 holder 的效果光源同步到各自地图棋子（公开入口，失败只记日志）。
+
+    与施法 / 时间推进 / 专注打断内部走的是同一条通路（``_sync_effect_lights``
+    → ``spells.sync_effect_light`` → ``map_link``）：没有地图插件、规则集没声明
+    这条能力（如 CoC7）或角色没有绑定棋子时静默跳过；效果集合没变时地图服务侧
+    按幂等返回 ``unchanged``（不写盘、不广播），所以重复调用不会变成写盘风暴。
+
+    调用方**必须在房间锁之外**调用：地图服务自己会取房间锁，持锁再进来会撞锁。
+    """
+    if ruleset is None:
+        try:
+            ruleset, _settings = ruleset_for(info)
+        except Exception:  # noqa: BLE001 - 规则集都用不上时没有光源可言
+            logger.warning("room_spells_effect_light_ruleset_failed", exc_info=True)
+            return
+    _sync_effect_lights(ruleset, _map_context(room_dir, info), holders)
+
+
 def _holder_map(
     info: Mapping[str, Any], ruleset: Any, settings: Any
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
@@ -583,6 +623,7 @@ __all__ = [
     "advance_minutes",
     "cast",
     "concentration",
+    "effect_light_holders",
     "effects_available",
     "find_member",
     "list_spells",
@@ -590,4 +631,5 @@ __all__ = [
     "resolve_member",
     "ruleset_for",
     "spells_available",
+    "sync_effect_lights",
 ]

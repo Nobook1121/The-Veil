@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from trpg_server import room_spells
+from trpg_server.agents.tools import concentration as concentration_tools
 from trpg_server.agents.tools import effects as effect_tools
 from trpg_server.agents.tools import spells as spell_tools
 from trpg_server.plugins import runtime
@@ -437,3 +438,89 @@ def test_tool_gating_includes_scene_advance_only_for_effects_rulesets(plugins):
 
     assert "scene.advance" in build_kp_tool_names("dnd5e")
     assert "scene.advance" not in build_kp_tool_names("coc7")
+
+
+# ---------------------------------------------------------------------------
+# 刀 3 收尾：效果被摘掉 / 换卡清空之后「当场」熄灯（不等战斗落盘）
+# ---------------------------------------------------------------------------
+def _faerie_fire_effect() -> dict:
+    """目标身上一条带光源的效果实例（Faerie Fire：法术光挂在被照亮的棋子上）。"""
+    return {
+        "id": "fx-faerie-fire",
+        "name": "Faerie Fire",
+        "kind": "fvtt_effect",
+        "scope": "character",
+        "source": "spell",
+        "duration": {"unit": "minute", "remaining": 10, "timing": "time_advance"},
+        "persistence": "removable",
+        "modifiers": [],
+        "detail": {
+            "label": "Faerie Fire",
+            "timing_only": True,
+            "changes": [],
+            "light": dict(_EFFECT_LIGHT),
+        },
+    }
+
+
+def _revision(room_dir: Path) -> int:
+    state, _source = veil_map.scene_store.load(room_dir)
+    return int(state.get("revision") or 0)
+
+
+def test_concentration_break_tool_turns_the_targets_light_off(tmp_path, plugins):
+    """``concentration.break`` 工具（非战斗）摘掉效果 → 同一次调用里熄灯。
+
+    这条工具路径既不走 ``room_spells.concentration``（那条自己会同步光源），也不走
+    战斗落盘钩子：效果被摘掉之后必须在同一次调用里对齐棋子光源。
+    """
+    room_dir, info = _room(tmp_path)
+    _map_with_pc_tokens(room_dir, info)
+    mira = _member(info, "Mira")
+    borin = _member(info, "Borin")
+    borin["character_state"]["effects"] = [_faerie_fire_effect()]
+    mira["character_state"]["concentration"] = {
+        "name": "Faerie Fire",
+        "dc": 13,
+        "effects": [{"target": "Borin", "id": "fx-faerie-fire"}],
+    }
+    lit = veil_map._MAP_SERVICE.set_token_light_for_user(room_dir, info, "2", _EFFECT_LIGHT)
+    assert lit["status"] == "synced"
+    assert _token_light(room_dir, "pc-borin") is not None
+
+    result = concentration_tools.break_concentration({"holder": "Mira"}, _Context(room_dir, info))
+
+    assert result["broken"] is True
+    assert borin["character_state"]["effects"] == []
+    # 效果没了，灯当场就灭（没有战斗落盘参与）。
+    assert _token_light(room_dir, "pc-borin") is None
+
+
+def test_repeated_effect_light_sync_writes_and_broadcasts_once(tmp_path, plugins, monkeypatch):
+    """接线之后重复调用不会变成写盘/广播风暴（地图服务侧按内容幂等）。"""
+    room_dir, info = _room(tmp_path)
+    _map_with_pc_tokens(room_dir, info)
+    borin = _member(info, "Borin")
+    borin["character_state"]["effects"] = [_faerie_fire_effect()]
+    broadcasts: list[int] = []
+    monkeypatch.setattr(
+        veil_map,
+        "_broadcast_combat_sync",
+        lambda info_, state: broadcasts.append(int(state.get("revision") or 0)),
+    )
+
+    def _sync_once() -> None:
+        room_spells.sync_effect_lights(
+            room_dir, info, room_spells.effect_light_holders([borin])
+        )
+
+    _sync_once()  # 第一次：点亮（写一次盘 + 广播一次）
+    assert _token_light(room_dir, "pc-borin")["bright_cells"] == 10
+    revision = _revision(room_dir)
+    assert broadcasts == [revision]
+
+    _sync_once()  # 内容没变 → 地图服务侧 ``unchanged``
+    _sync_once()
+
+    assert _revision(room_dir) == revision  # 一个字节都没多写
+    assert broadcasts == [revision]  # 也没有多播一次

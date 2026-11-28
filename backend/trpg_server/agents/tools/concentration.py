@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Mapping
 
 from trpg_server.agents.tools.base import AgentTool
 from trpg_server.agents.tools.combat import (
@@ -92,11 +92,23 @@ def break_concentration(arguments: dict[str, Any], context: Any) -> dict[str, An
         )
         if holder_obj is None:
             return {"error": f"房间里找不到“{holder}”"}
+        # 摘效果之前先记住专注记录：``end_concentration`` 会把它从 holder 上拿掉，
+        # 而「哪些棋子需要重算光源」得看这份引用（专注者自己 + 被摘掉效果的目标）。
+        record = holder_obj.get("concentration")
+        record = dict(record) if isinstance(record, Mapping) else {}
         notes = spells.end_concentration(holder_obj, combat={"combatants": holders}, reason=reason)
         room_spells._sync_all(members, holders, ruleset)
         from trpg_server.room_rules import save_room_info
 
         save_room_info(context.room_dir, info)
+        # 打断专注会摘掉效果（Faerie Fire 这类带光源的也在其中）：落盘之后按当前
+        # 效果集合重算光照，别让灯留到下一次战斗落盘。这条工具路径不走
+        # ``room_spells.concentration``（那条自己会同步），所以这里补一次同一条通路。
+        affected: list[Mapping[str, Any] | None] = [holder_obj]
+        for ref in record.get("effects") or []:
+            if isinstance(ref, Mapping):
+                affected.append(holders.get(_as_text(ref.get("target"))))
+        room_spells.sync_effect_lights(context.room_dir, info, affected)
         concentration.sync(
             context.room_dir, concentration.holders_from_members(info.get("members"))
         )

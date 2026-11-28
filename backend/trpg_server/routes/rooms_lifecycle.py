@@ -38,6 +38,7 @@ from trpg_server.room_ops.cards import (
     _bind_character,
     _card_in_use_response,
     _find_card_conflict,
+    _sync_bound_card_effect_light,
     pause_incompatible_bindings,
 )
 from trpg_server.room_ops.constants import (
@@ -339,6 +340,7 @@ def join_room_by_code():
             if conflict:
                 return _card_in_use_response(conflict)
         changed = True
+        rebound = False
         if not member:
             info.setdefault("members", []).append(
                 _current_member(character_card, info=info)
@@ -356,14 +358,18 @@ def join_room_by_code():
                 }
             )
             if character_card:
-                _bind_character(member, character_card, info=info)
+                rebound = _bind_character(member, character_card, info=info)
         elif character_card and not member.get("character_card"):
-            _bind_character(member, character_card, info=info)
+            rebound = _bind_character(member, character_card, info=info)
         else:
             # 已在房间里且无需绑卡：重复加入保持幂等，不写盘也不报冲突。
             changed = False
         if changed:
             _write_room(room_dir, info)
+    if rebound:
+        # 重进房间/补绑卡会重设 ``character_state``（效果清空）：棋子光源在锁外
+        # 跟着熄，别把上一条命的光留到下一次战斗落盘。
+        _sync_bound_card_effect_light(room_dir, info, member)
 
     log_room_event(
         room_dir,

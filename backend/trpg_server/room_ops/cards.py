@@ -222,6 +222,25 @@ def _bind_character(member, character_card, *, info=None, ruleset_id: str = ""):
     member.pop("character_card_pause_reason", None)
     return True
 
+def _sync_bound_card_effect_light(room_dir, info, member):
+    """换卡 / 绑卡之后把该成员棋子的效果光源对齐到新状态。
+
+    ``_bind_character`` 会把 ``character_state`` 重设成初始值，效果实例随之清空
+    ——上一条命挂在棋子上的法术光（Faerie Fire 这类）必须同一时刻熄掉，否则要等到
+    下一次战斗落盘才对上。地图插件缺席、规则集没有光源能力、成员没有棋子时由
+    下游静默跳过；内容没变时地图服务侧按幂等不写盘不广播。
+
+    **必须在房间锁（含 ``card_binding_lock``）之外调用**：地图服务自己会取房间锁。
+    """
+    try:
+        from trpg_server import room_spells
+
+        room_spells.sync_effect_lights(
+            room_dir, info, room_spells.effect_light_holders([member])
+        )
+    except Exception:  # noqa: BLE001 - 光源同步失败不能影响绑卡
+        logger.warning("绑定角色卡后同步棋子光源失败", exc_info=True)
+
 def pause_incompatible_bindings(info, ruleset_id):
     """规则集切换后暂停不兼容的角色卡绑定，切回时自动恢复。
 
