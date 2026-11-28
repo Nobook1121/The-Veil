@@ -203,6 +203,41 @@ def runtime_card_to_legacy(plugin: Any, card: Mapping[str, Any] | None) -> dict[
     return dict(card or {})
 
 
+# ------------------------------------------------------- 卡面派生快照（保存合并）
+
+# 卡面里有一类键是「派生输入存档」（如 ``base_ac`` ← ``armorClass``）：它们由
+# ``pack`` / 导入器写入、界面不编辑，只对生成它的那组输入成立。整份 sheet 提交
+# 时核心要保住它们（不保就是数据丢失），但可编辑字段被改动过就必须丢掉旧快照
+# （不丢就是用户改不动）。键名与配对是规则集知识，核心只按插件声明处理。
+
+
+def sheet_snapshot_fields(plugin: Any) -> tuple[tuple[str, str], ...]:
+    """插件声明的 ``(快照键, 可编辑键)`` 配对；未声明时为空元组。
+
+    声明它的规则集接受一条约定：保存合并时，若 payload 显式给了快照键就以
+    payload 为准；否则只要可编辑键被改动，核心就删掉旧快照，让插件用新值
+    重算并写一份新快照。
+    """
+    declared = getattr(schema_of(plugin), "sheet_snapshot_fields", None)
+    if not callable(declared):
+        return ()
+    try:
+        pairs = declared()
+    except Exception:  # noqa: BLE001 - 插件异常时按「没有配对」处理
+        return ()
+    result: list[tuple[str, str]] = []
+    for pair in pairs or ():
+        try:
+            snapshot_key, editable_key = pair
+        except (TypeError, ValueError):
+            continue
+        snapshot_key = str(snapshot_key or "").strip()
+        editable_key = str(editable_key or "").strip()
+        if snapshot_key and editable_key:
+            result.append((snapshot_key, editable_key))
+    return tuple(result)
+
+
 def catalog_value(plugin: Any, name: str, default: Any = None) -> Any:
     """读取插件目录原始值；缺失时返回 ``default``（目录可能是列表或字典）。"""
     provider = getattr(catalogs_of(plugin), name, None)

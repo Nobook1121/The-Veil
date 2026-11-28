@@ -269,6 +269,9 @@ def _normalize_character_payload(payload, existing=None):
 
     character = dict(existing or {})
     character.update(payload)
+    # 整份 sheet 提交时保住 payload 没写的机器写入键（效果载体 / 物品文档 /
+    # 派生快照），口径与保存链同源：见 character_service.merge_machine_sheet_fields。
+    character_service.merge_machine_sheet_fields(character, payload, existing or {})
     character_id = str(character.get("id") or "").strip()
     name = str(character.get("name") or "").strip()
     if not character_id or not name:

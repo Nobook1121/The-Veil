@@ -141,6 +141,21 @@ interface Dnd5eSheet {
     speed?: number;
     /** 分速模型（效果引擎 ``attributes.movement.*``）：walk 之外有值时出现。 */
     speeds?: Partial<Record<"walk" | "fly" | "swim" | "climb" | "burrow" | "jump", number>>;
+    /**
+     * 速度 / AC / 属性的**基础值快照**（后端 ``pack()`` 写入，界面不编辑）。
+     *
+     * 派生值里已经含过效果加值，二次打包必须以快照为基准重算，否则加值会被
+     * 当成基础值再叠一遍。``normalizeSheet`` 按「可编辑输入有没有被改动」
+     * 决定是否透传（见那里的注释）。
+     */
+    base_speed?: number;
+    base_speeds?: Partial<Record<"walk" | "fly" | "swim" | "climb" | "burrow" | "jump", number>>;
+    base_abilities?: Partial<Record<Dnd5eAbility, number>>;
+    base_ac?: number;
+    /** 效果改过熟练加值时 ``pack()`` 写的展示镜像（不按等级反推）。 */
+    proficiency_bonus?: number;
+    /** midi 钩子声明（卡级汇总那份；装备行的钩子挂在 ``equipment[].item`` 上）。 */
+    workflow_hooks?: Array<Record<string, unknown>>;
     hitDice?: string;
     hit_dice?: Dnd5eHitDice;
     spellcasting?: Dnd5eSpellcasting;
@@ -466,6 +481,18 @@ interface Dnd5eRoomInfo {
         return result;
     }
 
+    /**
+     * 深拷贝一段 JSON 数据（``JSON.parse(JSON.stringify(x))`` 的显式版本）。
+     *
+     * ``normalizeSheet`` 透传的机器写入字段全是 JSON 文档（导入器 / 效果引擎的
+     * 产物），这里刻意不复用引用：草稿被界面改动时不能连带改到 ``cards`` 里那
+     * 张卡的 ``sheet``。
+     */
+    function cloneJson<T>(value: T): T {
+        if (value === null || typeof value !== "object") return value;
+        return JSON.parse(JSON.stringify(value)) as T;
+    }
+
     function emptySheet(): Dnd5eSheet {
         const abilities: Partial<Record<Dnd5eAbility, number>> = {};
         ABILITIES.forEach((item) => { abilities[item.key] = 10; });
@@ -497,7 +524,23 @@ interface Dnd5eRoomInfo {
         };
     }
 
-    function normalizeSheet(raw: Dnd5eSheet | null | undefined): Dnd5eSheet {
+    /**
+     * 按「界面能编辑的字段」重建卡面，其余键分两类处理：
+     *
+     * 1. **机器写入、界面不编辑**（``effect_changes`` / ``item_documents`` /
+     *    ``workflow_hooks`` / ``speeds`` / ``base_speeds`` /
+     *    ``proficiency_bonus``）：原样深拷贝透传。它们由导入器、效果引擎和
+     *    后端 ``pack()`` 写，卡面没有编辑入口，透传不会盖掉用户的任何输入；
+     *    不带走就等于「保存一次 = 删掉」（导入的 FVTT 效果就是这么丢的）。
+     * 2. **派生快照**（``base_ac`` / ``base_speed`` / ``base_abilities``）：
+     *    只在对应的可编辑字段（``armorClass`` + ``acFormula`` / ``speed`` /
+     *    ``abilities``）与保存前一致时才透传。见下面的快照判定。
+     *
+     * ``previous`` 是保存前那张卡的 ``sheet``（服务端存的那份）：界面路径用
+     * 它判断「用户改过没有」；克隆 / 新建等调用方不传，按「没改过」处理
+     * （此时 ``raw`` 就是唯一可用的真值，透传才是无损的）。
+     */
+    function normalizeSheet(raw: Dnd5eSheet | null | undefined, previous?: Dnd5eSheet | null): Dnd5eSheet {
         const base = emptySheet();
         const source = raw && typeof raw === "object" ? raw : {};
         base.level = clamp(source.level, 1, 20, 1);
@@ -555,13 +598,22 @@ interface Dnd5eRoomInfo {
             slots,
         };
         base.equipment = Array.isArray(source.equipment)
-            ? source.equipment.map((item) => ({
-                name: String(item?.name ?? ""),
-                quantity: Math.max(1, asInt(item?.quantity, 1)),
-                weight: Math.max(0, Number(item?.weight) || 0),
-                notes: String(item?.notes ?? ""),
-                equipped: item?.equipped === true,
-            }))
+            ? source.equipment.map((item) => {
+                // 行内只有 name / quantity / weight / notes / equipped 是界面编辑的，
+                // 其余键（``item`` 完整的物品文档、``effects`` 条目上的 FVTT 效果、
+                // ``base_ac`` / ``armor_category`` 等护甲字段）都由导入器写入、界面
+                // 不编辑：先整行深拷贝再覆盖可编辑字段，否则保存一次就全没了
+                // （``combat._equipment_rows`` 依赖 ``item`` / ``base_ac`` 算 AC）。
+                const row: Dnd5eEquipmentItem = {
+                    ...(item && typeof item === "object" ? cloneJson(item) : {}),
+                    name: String(item?.name ?? ""),
+                    quantity: Math.max(1, asInt(item?.quantity, 1)),
+                    weight: Math.max(0, Number(item?.weight) || 0),
+                    notes: String(item?.notes ?? ""),
+                    equipped: item?.equipped === true,
+                };
+                return row;
+            })
             : [];
         base.features = stringList(source.features);
         base.notes = String(source.notes ?? "");
@@ -575,7 +627,68 @@ interface Dnd5eRoomInfo {
         };
         base.exhaustion = clamp(source.exhaustion, 0, 6, 0);
         base.inspiration = source.inspiration === true;
-        return base;
+        // ---- 机器写入字段：界面不编辑，原样透传（深拷贝）--------------------
+        // ``effect_changes``：FVTT 效果的载体，丢了等于所有数值改写消失。
+        if (Array.isArray(source.effect_changes)) base.effect_changes = cloneJson(source.effect_changes);
+        // ``item_documents``：非装备条目（职业 / 种族 / 子职 / 法术 / 专长）的完整文档。
+        if (source.item_documents && typeof source.item_documents === "object") {
+            base.item_documents = cloneJson(source.item_documents);
+        }
+        // ``workflow_hooks``：midi 钩子声明（卡级汇总那份）。
+        if (Array.isArray(source.workflow_hooks)) base.workflow_hooks = cloneJson(source.workflow_hooks);
+        // ``speeds``：分速模型（fly / swim / …），卡面要展示，派生也要读。
+        if (source.speeds && typeof source.speeds === "object") base.speeds = cloneJson(source.speeds);
+        // ``base_speeds``：效果前的分速快照，二次打包从它重算（丢了效果叠两次）。
+        if (source.base_speeds && typeof source.base_speeds === "object") {
+            base.base_speeds = cloneJson(source.base_speeds);
+        }
+        // ``proficiency_bonus``：效果改过熟练加值时 ``pack()`` 写的镜像。
+        if (typeof source.proficiency_bonus === "number") base.proficiency_bonus = source.proficiency_bonus;
+        // ---- 派生快照字段：先原样透传，再由 dropStaleSnapshots 判断是否过期 --
+        if (typeof source.base_ac === "number" && Number.isFinite(source.base_ac)) base.base_ac = source.base_ac;
+        if (typeof source.base_speed === "number" && Number.isFinite(source.base_speed)) {
+            base.base_speed = source.base_speed;
+        }
+        if (source.base_abilities && typeof source.base_abilities === "object") {
+            base.base_abilities = cloneJson(source.base_abilities);
+        }
+        return dropStaleSnapshots(base, previous);
+    }
+
+    /**
+     * 丢掉与「当前输入」不一致的派生快照键（原地修改并返回同一个对象）。
+     *
+     * ``base_ac`` / ``base_speed`` / ``base_abilities`` 是后端 ``pack()`` 写的
+     * 「派生输入存档」，只对生成它的那组输入成立。判定口径与后端同源：
+     * 快照与可编辑字段（``armorClass`` + ``acFormula`` / ``speed`` /
+     * ``abilities``）在保存前后没变 → 快照仍然成立，留着（不留就会被当成
+     * 新的基础值，效果加值二次叠加）；变了 → 删键，让后端把用户手改的值当
+     * 新的基础值重算并写一份新快照。
+     *
+     * 为什么必须删（后端那两条规则）：
+     *
+     * * ``schema._ac_is_derived_writeback``：「快照过一遍效果引擎恰好等于卡面
+     *   值」判成派生回写 → 手改被忽略。陈旧的 ``base_ac`` 会让手改值在恰好
+     *   等于「旧基值 + 效果加值」时被吞掉；
+     * * ``schema._apply_ability_values``：只要 ``base_abilities`` 在，就一律
+     *   以它为基准重算合并值 → 陈旧快照会直接盖掉用户改过的属性。
+     *
+     * ``previous`` 缺席（克隆 / 新建卡 / 没有保存前状态）时按「没改过」处理：
+     * 那时 ``sheet`` 本身就是唯一真值，透传才是无损的。
+     */
+    function dropStaleSnapshots(sheet: Dnd5eSheet, previous?: Dnd5eSheet | null): Dnd5eSheet {
+        const prior = previous && typeof previous === "object" ? previous : null;
+        if (!prior) return sheet;
+        const acOf = (value: Dnd5eSheet | null | undefined): number => Math.max(0, asInt(value?.armorClass, 10));
+        const speedOf = (value: Dnd5eSheet | null | undefined): number => Math.max(0, asInt(value?.speed, 30));
+        const abilitiesOf = (value: Dnd5eSheet | null | undefined): string =>
+            ABILITIES.map((item) => clamp(value?.abilities?.[item.key], 1, 30, 10)).join(",");
+        if (acOf(prior) !== acOf(sheet) || String(prior.acFormula ?? "") !== String(sheet.acFormula ?? "")) {
+            delete sheet.base_ac;
+        }
+        if (speedOf(prior) !== speedOf(sheet)) delete sheet.base_speed;
+        if (abilitiesOf(prior) !== abilitiesOf(sheet)) delete sheet.base_abilities;
+        return sheet;
     }
 
     function cloneSheet(sheet: Dnd5eSheet): Dnd5eSheet {
@@ -1747,7 +1860,10 @@ function spellcastingOf(sheet: Dnd5eSheet): { ability: Dnd5eAbility | ""; dc: nu
 
     function buildPayload(card: Dnd5eCard): Dnd5eCard | null {
         if (!draft) return null;
-        const sheet = normalizeSheet(draft.sheet);
+        // 把「服务端存的那份 sheet」当 previous 传进去：``normalizeSheet`` 据此
+        // 判断 AC / 速度 / 属性有没有被用户改过，改过就丢掉过期的快照键
+        // （否则后端会把用户的手改当成派生回写而忽略）。
+        const sheet = normalizeSheet(draft.sheet, card.sheet);
         const name = draft.name.trim() || "未命名冒险者";
         const avatar = draft.avatar.trim();
         return {
@@ -2350,7 +2466,9 @@ function spellcastingOf(sheet: Dnd5eSheet): { ability: Dnd5eAbility | ""; dc: nu
         sheet.status = splitList(readField(root, "status"));
         sheet.notes = readField(root, "notes").trim();
         sheet.bio = readField(root, "bio").trim();
-        return sheet;
+        // 表单里属性 / 速度可编辑：改过的那些快照键必须丢，否则后端会拿旧基值
+        // 重算并把用户手改盖掉（判定见 ``dropStaleSnapshots``）。
+        return dropStaleSnapshots(sheet, card.sheet);
     }
 
     function newCard(): Dnd5eCard {

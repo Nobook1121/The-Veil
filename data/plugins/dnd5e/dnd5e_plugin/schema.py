@@ -76,6 +76,20 @@ SHEET_FIELDS = (
     "item_documents",
 )
 
+#: sheet 里「派生快照键 → 它镜像的可编辑键」配对。
+#:
+#: 这些键不在 ``SHEET_FIELDS`` 里（它们是 ``pack`` 的**输出**，不是输入），
+#: 由 ``pack`` 写入、界面不编辑。整份 sheet 提交时核心按这份声明做两件事：
+#: 保住没写的快照键（不保就是数据丢失），以及在可编辑键被改动时丢掉旧快照
+#: （不丢就是「用户改不动」——``_ac_is_derived_writeback`` 会把恰好等于
+#: 旧基值 + 效果加值的手改当成派生回写，``_apply_ability_values`` 则一律
+#: 以 ``base_abilities`` 为基准重算）。
+SHEET_SNAPSHOT_FIELDS = (
+    ("base_ac", "armorClass"),
+    ("base_speed", "speed"),
+    ("base_abilities", "abilities"),
+)
+
 DERIVED_KEYS = (
     "maxHp",
     "armorClass",
@@ -458,6 +472,10 @@ class Dnd5eCharacterSchema:
 
     def derived_card_keys(self) -> tuple[str, ...]:
         return CARD_DERIVED_KEYS
+
+    def sheet_snapshot_fields(self) -> tuple[tuple[str, str], ...]:
+        """``(快照键, 可编辑键)`` 配对；核心按它决定保存合并时快照的去留。"""
+        return SHEET_SNAPSHOT_FIELDS
 
     def resource_slots(self) -> list[dict[str, Any]]:
         return [dict(slot) for slot in _RESOURCE_SLOTS]

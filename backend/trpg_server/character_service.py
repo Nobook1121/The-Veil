@@ -217,9 +217,89 @@ def get_for_actor(actor: Any, character_id: str) -> dict[str, Any]:
     return character
 
 
+def merge_machine_sheet_fields(
+    character: dict[str, Any],
+    payload: dict[str, Any],
+    existing: dict[str, Any],
+) -> None:
+    """整份 sheet 提交时，把 payload 没写的键从 existing 补回来（原地合并）。
+
+    ``sheet`` 是「规则自有的卡面快照」，核心只负责原样携带；但**整体替换**
+    会让任何一处没被客户端重建的键直接消失——导入器写的 ``effect_changes`` /
+    ``item_documents`` / ``workflow_hooks``、``pack()`` 写的 ``base_ac`` /
+    ``base_speed`` / ``base_abilities`` / ``speeds`` 都在这一类。这些键界面
+    没有编辑入口，丢掉只会是意外损失。
+
+    合并口径是「**payload 里没有这个键**」→ 沿用 existing；显式给值（含
+    ``[]`` / ``None``）仍然以 payload 为准，所以清空效果照样生效。
+
+    例外是插件声明的派生快照键（:func:`capabilities.sheet_snapshot_fields`，
+    如 ``base_ac`` ← ``armorClass``）：快照只对生成它的那组输入成立，可编辑
+    键被改动过就必须丢掉旧快照，让 ``pack()`` 用新值重算——否则后端会把用户
+    手改判成「派生回写」（AC）或直接以旧基值为准重算（属性 / 速度）而忽略。
+    """
+    sheet_payload = payload.get("sheet")
+    if not isinstance(sheet_payload, dict):
+        return
+    existing_sheet = existing.get("sheet")
+    existing_sheet = existing_sheet if isinstance(existing_sheet, dict) else {}
+    if not existing_sheet:
+        character["sheet"] = dict(sheet_payload)
+        return
+
+    from trpg_server.ruleset.capabilities import sheet_snapshot_fields
+
+    merged = dict(existing_sheet)
+    merged.update(sheet_payload)
+    for snapshot_key, editable_key in sheet_snapshot_fields(
+        _plugin_for_card({"rulesetId": character.get("rulesetId")})
+    ):
+        if snapshot_key in sheet_payload:
+            # 调用方显式给了快照值：以它为准，核心不猜。
+            continue
+        if editable_key in sheet_payload and sheet_payload.get(editable_key) != existing_sheet.get(editable_key):
+            merged.pop(snapshot_key, None)
+    if isinstance(sheet_payload.get("equipment"), list):
+        merged["equipment"] = _merge_equipment_rows(sheet_payload["equipment"], existing_sheet.get("equipment"))
+    character["sheet"] = merged
+
+
+def _merge_equipment_rows(rows: list[Any], previous: Any) -> list[Any]:
+    """同名装备行补回 payload 没写的行内键（``item`` / ``effects`` / 护甲字段…）。
+
+    与 sheet 级同一条口径：行内只有 ``name`` / ``quantity`` / ``weight`` /
+    ``notes`` / ``equipped`` 是界面编辑的，其余（导入器写的 ``item`` 完整文档、
+    条目级 FVTT 效果、``base_ac`` 等护甲推算字段）只由机器写入。按名字对齐
+    上一版的行，缺什么补什么；payload 行里显式给了的键（含 ``None``）一律不动。
+    """
+    if not isinstance(previous, list):
+        return [dict(row) if isinstance(row, dict) else row for row in rows]
+    indexed: dict[str, dict[str, Any]] = {}
+    for row in previous:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "").strip().casefold()
+        if name:
+            indexed[name] = row
+    result: list[Any] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            result.append(row)
+            continue
+        match = indexed.get(str(row.get("name") or "").strip().casefold())
+        if not match:
+            result.append(dict(row))
+            continue
+        filled = {key: value for key, value in match.items() if key not in row}
+        filled.update(row)
+        result.append(filled)
+    return result
+
+
 def _normalize_payload(actor: Any, payload: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
     character = dict(existing or {})
     character.update(payload or {})
+    merge_machine_sheet_fields(character, payload or {}, existing or {})
     character_id = _normalize_id(character.get("id"))
     name = str(character.get("name") or "").strip()
     if not character_id or not name:
