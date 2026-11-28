@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-19T12:06:21Z",
-  "updated_at": "2026-11-28T14:41:31Z",
+  "updated_at": "2026-11-28T15:57:55Z",
   "files": {
     ".commit-build/convert_test.py": {
       "role": "observe",
@@ -971,9 +971,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "f2ed1128c14958aba85803e5b07c4367a867fed20854e13ecb7e241ab7a4bfdc",
-      "size": 230756,
-      "normalized_sha256": "f2ed1128c14958aba85803e5b07c4367a867fed20854e13ecb7e241ab7a4bfdc"
+      "sha256": "3b7b7ecd33887d05d302cf0871b7b15dd29069d884fec8e41ce39b1e08e7d6eb",
+      "size": 230990,
+      "normalized_sha256": "3b7b7ecd33887d05d302cf0871b7b15dd29069d884fec8e41ce39b1e08e7d6eb"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1427,9 +1427,9 @@
     },
     "backend/trpg_server/agents/tools/concentration.py": {
       "role": "index",
-      "sha256": "fd10463db26e8b1ac5b3f3569ce1b35e40209af4858763831e372aecfe6fe7c4",
-      "size": 5150,
-      "normalized_sha256": "fd10463db26e8b1ac5b3f3569ce1b35e40209af4858763831e372aecfe6fe7c4"
+      "sha256": "69d9fb281c768d778ff344e2e2a67102cd3275ed29d65d7b627bf827ca8b6a06",
+      "size": 6120,
+      "normalized_sha256": "69d9fb281c768d778ff344e2e2a67102cd3275ed29d65d7b627bf827ca8b6a06"
     },
     "backend/trpg_server/agents/tools/content.py": {
       "role": "index",
@@ -2626,9 +2626,9 @@
     },
     "backend/trpg_server/room_ops/cards.py": {
       "role": "index",
-      "sha256": "e48f3f7c3ffcc2bd706e15c24f7db5aebbbaca8fa9c9bfdb927fdae13b1e5892",
-      "size": 11837,
-      "normalized_sha256": "e48f3f7c3ffcc2bd706e15c24f7db5aebbbaca8fa9c9bfdb927fdae13b1e5892"
+      "sha256": "3e5fb61e2d8c162daa64b637ab2c1e80580bcadb01cc0317041f7a700c0290f7",
+      "size": 13128,
+      "normalized_sha256": "3837004544c2ba3a6b410af9179a5988afff53d169ba5ade6a1a5f612a2a11ca"
     },
     "backend/trpg_server/room_ops/constants.py": {
       "role": "index",
@@ -2698,9 +2698,9 @@
     },
     "backend/trpg_server/room_spells.py": {
       "role": "index",
-      "sha256": "2a8d227f66721c85a0363ab1f866979bf0f363bfb72c1c6b1bdd62ff2030388f",
-      "size": 23247,
-      "normalized_sha256": "2a8d227f66721c85a0363ab1f866979bf0f363bfb72c1c6b1bdd62ff2030388f"
+      "sha256": "d3d1ed967b7f1d1595235489b479944dcab9ff021f5754c191864f1b6f092634",
+      "size": 25189,
+      "normalized_sha256": "d3d1ed967b7f1d1595235489b479944dcab9ff021f5754c191864f1b6f092634"
     },
     "backend/trpg_server/room_time_commands.py": {
       "role": "index",
@@ -2890,15 +2890,15 @@
     },
     "backend/trpg_server/routes/rooms_lifecycle.py": {
       "role": "index",
-      "sha256": "46dc525eeee5a2a6292d071e981ebfa9c3a9440ec4ad8c8f1d214f1280d21d0f",
-      "size": 37865,
-      "normalized_sha256": "46dc525eeee5a2a6292d071e981ebfa9c3a9440ec4ad8c8f1d214f1280d21d0f"
+      "sha256": "4e8b417533da03360c46fec0746d1d2edb5aad83d5736ff6f992588a054e940e",
+      "size": 38203,
+      "normalized_sha256": "4e8b417533da03360c46fec0746d1d2edb5aad83d5736ff6f992588a054e940e"
     },
     "backend/trpg_server/routes/rooms_members.py": {
       "role": "index",
-      "sha256": "3bdbf12827a84fa16d198d673b8ed82e69635234533cc57f5418aa2bfc20f6ab",
-      "size": 12513,
-      "normalized_sha256": "3bdbf12827a84fa16d198d673b8ed82e69635234533cc57f5418aa2bfc20f6ab"
+      "sha256": "6c1dbceabb1bf064c6bf7a20716317408f1184f3066c8dfa4593502e44f19af4",
+      "size": 12720,
+      "normalized_sha256": "6c1dbceabb1bf064c6bf7a20716317408f1184f3066c8dfa4593502e44f19af4"
     },
     "backend/trpg_server/routes/rooms_messages.py": {
       "role": "index",
@@ -8197,15 +8197,15 @@
     },
     "tests/test_dnd5e_map_link.py": {
       "role": "observe",
-      "sha256": "f08ec6a39d7256c4dfafa2b4c8bcdc5e24bbd6560e42b1e6be186b1436a0c26c",
-      "size": 5644,
-      "normalized_sha256": "f08ec6a39d7256c4dfafa2b4c8bcdc5e24bbd6560e42b1e6be186b1436a0c26c"
+      "sha256": "ed56bf6bdae686cb599c02e5ef88e93801722d68b55da2821b99240c95ceb202",
+      "size": 13041,
+      "normalized_sha256": "ed56bf6bdae686cb599c02e5ef88e93801722d68b55da2821b99240c95ceb202"
     },
     "tests/test_dnd5e_noncombat_spells.py": {
       "role": "observe",
-      "sha256": "b2632fed87fd80dcf34264d20e45d09d2bb66bfcb50e75d2d355d65a13e43e6b",
-      "size": 14867,
-      "normalized_sha256": "b2632fed87fd80dcf34264d20e45d09d2bb66bfcb50e75d2d355d65a13e43e6b"
+      "sha256": "383144983d431029aa7c498687771cfde2e8b705732ea1138cd43cf7800a8b85",
+      "size": 18397,
+      "normalized_sha256": "383144983d431029aa7c498687771cfde2e8b705732ea1138cd43cf7800a8b85"
     },
     "tests/test_dnd5e_plugin.py": {
       "role": "observe",
