@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-19T12:06:21Z",
-  "updated_at": "2026-11-27T16:37:14Z",
+  "updated_at": "2026-11-28T14:41:31Z",
   "files": {
     ".commit-build/convert_test.py": {
       "role": "observe",
@@ -971,9 +971,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "80dc7360d5b23bc2d434015583af134b3900d794e5c3dcf6d55d9d12f1fa18cb",
-      "size": 230962,
-      "normalized_sha256": "80dc7360d5b23bc2d434015583af134b3900d794e5c3dcf6d55d9d12f1fa18cb"
+      "sha256": "f2ed1128c14958aba85803e5b07c4367a867fed20854e13ecb7e241ab7a4bfdc",
+      "size": 230756,
+      "normalized_sha256": "f2ed1128c14958aba85803e5b07c4367a867fed20854e13ecb7e241ab7a4bfdc"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1631,9 +1631,9 @@
     },
     "backend/trpg_server/character_service.py": {
       "role": "index",
-      "sha256": "d5aa0a606b44caa1023158d08d815e292f084a7af01a6430498caf16e7bc91f2",
-      "size": 28106,
-      "normalized_sha256": "04d018ef4214070a93dce17b2af54bc3a9a80de486a4bd17d5fc24f1c3033be6"
+      "sha256": "ee1dc5e06d5df4fe706978c76c22b73c28901492596c846f5568ad518dfcf50f",
+      "size": 31998,
+      "normalized_sha256": "505e32aa78fb12f6772f8a614aa821e3c2b7ca6b0df140a2e5da47f4089300ee"
     },
     "backend/trpg_server/check_service.py": {
       "role": "index",
@@ -2752,9 +2752,9 @@
     },
     "backend/trpg_server/routes/characters.py": {
       "role": "index",
-      "sha256": "02978f01df3f313b012356413a2eea4f630bd6d2fdd8dcde479ba3b4d9a86787",
-      "size": 37534,
-      "normalized_sha256": "2d261324af8c8383ee0fe76ab93706e5a3533a21df48e95051b8b2f429fcd49d"
+      "sha256": "356d36d8da87f2e1702ff8f250b69d90eaa887ec952470bec6928374cb4032fa",
+      "size": 37825,
+      "normalized_sha256": "b51bfdc46f84d1d7883b8c49e777b1a9db5f6acab92c8f14c2bd4f61f8b885a7"
     },
     "backend/trpg_server/routes/chat.py": {
       "role": "index",
@@ -2998,9 +2998,9 @@
     },
     "backend/trpg_server/ruleset/capabilities.py": {
       "role": "index",
-      "sha256": "c57f82da602b765434825c89437d65f812af4c25625e7db2087a637712789b07",
-      "size": 17812,
-      "normalized_sha256": "8bc4935f9e1e65fd5f265471edd8a0367eeeac804be866431748f88361e4a646"
+      "sha256": "de226b3e1e7b9945feffeb2225b978a79e852d090e133caee4d3e11b22171955",
+      "size": 19472,
+      "normalized_sha256": "fe1cfa65e35bb27d5740201128df7e558a88f6d554362ebeee7b665868d1d761"
     },
     "backend/trpg_server/ruleset/check_outcome.py": {
       "role": "index",
@@ -5108,9 +5108,9 @@
     },
     "data/plugins/dnd5e/dnd5e_plugin/schema.py": {
       "role": "index",
-      "sha256": "290b99e82d795937f174285d26f024e5758a5ec39c7cf5e518987cf700c837d9",
-      "size": 33762,
-      "normalized_sha256": "2bb8f06288c1ff9430029c79ac8ebce26150ab49d548642ed3e3e042902fe570"
+      "sha256": "ef59d1e5960c77527f85b5c166bad6fe888c5bb1a26f167968af7694940e2b4b",
+      "size": 34733,
+      "normalized_sha256": "b46c3c6a54f3021c8cfe267dfc02ca83759744d3ad2fbb49b9ca1761bb6d2af8"
     },
     "data/plugins/dnd5e/dnd5e_plugin/site_agent.py": {
       "role": "index",
@@ -6703,9 +6703,9 @@
     },
     "frontend/src/rulesets/dnd5e/character-sheet.ts": {
       "role": "index",
-      "sha256": "2522ea4ebd711eab765d09db27fca6e315b960e0c8ba3dedb777312d878c90aa",
-      "size": 145305,
-      "normalized_sha256": "2522ea4ebd711eab765d09db27fca6e315b960e0c8ba3dedb777312d878c90aa"
+      "sha256": "4f63370a01a8717da906835e908550fe0e4ccb662643b73303658d471e82781f",
+      "size": 153366,
+      "normalized_sha256": "4f63370a01a8717da906835e908550fe0e4ccb662643b73303658d471e82781f"
     },
     "frontend/src/rulesets/dnd5e/character-wizard.ts": {
       "role": "index",
@@ -7900,6 +7900,12 @@
       "sha256": "c7db2f8f7d3f250d29cc34017967026894a1db6fd1755e682376c379046d5cd7",
       "size": 11337,
       "normalized_sha256": "c7db2f8f7d3f250d29cc34017967026894a1db6fd1755e682376c379046d5cd7"
+    },
+    "tests/test_character_sheet_round_trip.py": {
+      "role": "observe",
+      "sha256": "3f08c94657bcc62f8573220ee49f717c57c159282a6a923bf36de601fa840b84",
+      "size": 27489,
+      "normalized_sha256": "322bcb27bd3a3745c7b7c26e2fbc13beebfd055243755bf82f297fa7585478bf"
     },
     "tests/test_character_skills_catalog.py": {
       "role": "observe",
