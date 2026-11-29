@@ -25,7 +25,7 @@
 - 数字段永远优先，所以 ``1.2.4-beta.1`` 仍然比 ``1.2.3-hotfix5`` 新。
 """
 
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.3.0"
 APP_NAME = "The Veil"
 APP_NAME_ZH = "帷幕"
 APP_DISPLAY_NAME = f"{APP_NAME_ZH} {APP_NAME}"
