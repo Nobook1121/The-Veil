@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-19T12:06:21Z",
-  "updated_at": "2026-11-29T06:43:12Z",
+  "updated_at": "2026-11-29T06:57:18Z",
   "files": {
     ".commit-build/convert_test.py": {
       "role": "observe",
@@ -971,9 +971,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "0cb9ec5471b16fe1ea69f039ead173bdaf66f24ca808bc0154a5ab722b92b322",
-      "size": 230969,
-      "normalized_sha256": "0cb9ec5471b16fe1ea69f039ead173bdaf66f24ca808bc0154a5ab722b92b322"
+      "sha256": "6c9addf2d025238e16c81b098b325ccbdcbcd36748d3e11aea6c022213257df3",
+      "size": 231199,
+      "normalized_sha256": "6c9addf2d025238e16c81b098b325ccbdcbcd36748d3e11aea6c022213257df3"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -3544,9 +3544,9 @@
     },
     "backend/trpg_server/version.py": {
       "role": "index",
-      "sha256": "377beffa4dc3c8dc492c5d88301b54d4631f6bd68d62d97e1086d7b09898f680",
+      "sha256": "25670ba131b51f633c3e1f926fa2bf330d184956dd3820f9296a021fb1ddb580",
       "size": 2214,
-      "normalized_sha256": "377beffa4dc3c8dc492c5d88301b54d4631f6bd68d62d97e1086d7b09898f680"
+      "normalized_sha256": "25670ba131b51f633c3e1f926fa2bf330d184956dd3820f9296a021fb1ddb580"
     },
     "backend/trpg_server/voice/__init__.py": {
       "role": "index",
@@ -7234,6 +7234,12 @@
       "sha256": "b5b37414b92f0934ca8c2912eb84eb507164e8b832ed52baadf963421917b9f5",
       "size": 2014,
       "normalized_sha256": "b5b37414b92f0934ca8c2912eb84eb507164e8b832ed52baadf963421917b9f5"
+    },
+    "release/changelog/v1.3.0.md": {
+      "role": "index",
+      "sha256": "6e7bb273e651142bafa24cb3d43dda11a866fa424f493e9e76398a41f79c760b",
+      "size": 5790,
+      "normalized_sha256": "6e7bb273e651142bafa24cb3d43dda11a866fa424f493e9e76398a41f79c760b"
     },
     "requirements-all.txt": {
       "role": "index",
