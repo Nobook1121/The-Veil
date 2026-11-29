@@ -127,10 +127,10 @@ def _sanitize_character_card(character_card, *, room_info=None, ruleset_id: str 
     extensions = character_card.get("extensions")
     if isinstance(extensions, dict) and extensions:
         sanitized["extensions"] = extensions
-    _restore_persistent_sheet_keys(sanitized)
+    _restore_persistent_sheet_keys(sanitized, room_info=room_info)
     return _derive_character_card(sanitized)
 
-def _restore_persistent_sheet_keys(card):
+def _restore_persistent_sheet_keys(card, *, room_info=None):
     """跨房间持久化的 sheet 键以**磁盘持久卡**为准（原地覆盖 ``card["sheet"]``）。
 
     绑卡的 ``character_card`` 来自 HTTP 请求体，只可能是两种东西：画廊卡（不带这些
@@ -140,14 +140,19 @@ def _restore_persistent_sheet_keys(card):
     这一处覆盖绑卡 / 换卡 / 重进 / AI 玩家四条路径（它们都汇合在
     :func:`_sanitize_character_card`）。磁盘上没有这张卡（临时卡 / 测试卡）时保持
     提交内容不动——没有持久落点也就没有权威可依。
+
+    以磁盘为准之后，再按**真实时间**补一次「离开期间的长休」（
+    :func:`_apply_away_long_rest`）：长休只能在房间里做，玩家离线时次数永远不恢复。
     """
     from trpg_server import character_service
     from trpg_server.ruleset.capabilities import persistent_sheet_keys
 
-    keys = persistent_sheet_keys(_ruleset_plugin(card))
+    plugin = _ruleset_plugin(card)
+    keys = persistent_sheet_keys(plugin)
     if not keys:
         return
-    stored = character_service.read_persistent_sheet_values(str(card.get("id") or ""), keys)
+    character_id = str(card.get("id") or "")
+    stored = character_service.read_persistent_sheet_values(character_id, keys)
     if stored is None:
         return
     sheet = card.get("sheet")
@@ -161,6 +166,76 @@ def _restore_persistent_sheet_keys(card):
         card["sheet"] = sheet
     else:
         card.pop("sheet", None)
+    _apply_away_long_rest(card, character_id, plugin, keys, room_info)
+
+
+def _away_long_rest_seconds(plugin, room_info):
+    """本房间房规的长休时长（真实秒）；拿不到房规/能力时回落到 5e 标准的 8 小时。
+
+    阈值必须跟着房规走（规则书：休息变体会改变短休/长休时长）：standard 8 小时、
+    gritty 7 天、heroic 1 小时。插件没声明 rest 能力或房规读不出来时才用标准档。
+    """
+    standard_seconds = 8 * 60 * 60
+    try:
+        from trpg_server import room_spells
+
+        # ``ruleset_for`` 同时给出插件与已解析的房规 settings，正是这里要的两样东西。
+        # 但 ``room_info`` 缺失 / 没写 ruleset 时它会解析成**默认规则集**（CoC7），
+        # 那既不是这张卡所属的规则集、也没有 rest 能力——所以先看卡片自己的插件
+        # 有没有 rest 能力，没有才退到房间解析出来的那个。
+        active_plugin, settings = room_spells.ruleset_for(room_info or {})
+        for candidate, candidate_settings in (
+            (plugin, settings if active_plugin is plugin else None),
+            (active_plugin, settings),
+        ):
+            rest = getattr(candidate, "rest", None)
+            profile_of = getattr(rest, "rest_profile", None)
+            if profile_of is None:
+                continue
+            profile = profile_of(candidate_settings)
+            minutes = int((profile or {}).get("long_rest_minutes") or 0)
+            if minutes > 0:
+                return minutes * 60
+        return standard_seconds
+    except Exception:  # noqa: BLE001 - 房规读不出来时用标准档，不影响绑卡
+        return standard_seconds
+
+
+def _apply_away_long_rest(card, character_id, plugin, keys, room_info):
+    """绑定后结算「离开期间的长休」：超过房规阈值就清空已用次数（原地改卡 + 落盘）。
+
+    规则集不认识这些键（如 CoC7，:func:`_away_long_rest_seconds` 之外的插件
+    ``away_long_rest_updates`` 能力缺失）时什么都不做，行为与加这个特性之前一致。
+    """
+    from trpg_server.ruleset.capabilities import away_long_rest_updates
+
+    updates_of = away_long_rest_updates(plugin)
+    if updates_of is None:
+        return
+    seconds = _away_long_rest_seconds(plugin, room_info)
+    try:
+        updates = updates_of(card, seconds)
+    except Exception:  # noqa: BLE001 - 判定失败按「不恢复」处理，不影响绑卡
+        return
+    if not updates:
+        return
+    sheet = card.get("sheet")
+    sheet = dict(sheet) if isinstance(sheet, dict) else {}
+    for key, value in updates.items():
+        if value is None:
+            sheet.pop(key, None)
+        else:
+            sheet[key] = value
+    card["sheet"] = sheet
+    # 落盘：不恢复的话下次绑卡还会判成「该恢复了」；写失败只退化回旧行为。
+    try:
+        from trpg_server import character_service
+
+        persisted = {key: value for key, value in updates.items() if key in keys}
+        if persisted:
+            character_service.apply_sheet_key_updates(character_id, persisted)
+    except Exception:  # noqa: BLE001 - 持久卡写失败不影响绑卡
+        pass
 
 def _derive_character_card(character_card):
     """调用当前规则集插件重算派生值；插件不可用时原样返回。"""

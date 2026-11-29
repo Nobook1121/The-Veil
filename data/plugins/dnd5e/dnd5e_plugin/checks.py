@@ -69,13 +69,31 @@
   已用」的反向封印；
 - 绑卡与卡面编辑器保存都以**磁盘持久卡**为准，客户端提交的旧值不算数。
 
-长休口径的加值在房间外（不在任何房间里）无法恢复——这个既有缺口本次没有改。
+## 房间外恢复：按真实时间
+
+长休只能在房间里做（``room_rest.take_rest`` 需要房间目录与成员），玩家离线 /
+不进房间时，长休口径的次数永远不恢复——「次数跨房间保留」之后这个缺口第一次变得
+可感知。现在按**真实时间**兜底：
+
+- 长休时把「最后一次长休的时间戳」写进卡面
+  ``sheet.optional_bonus_rested_at = <epoch 秒>``（:func:`clear_optional_bonus_usage`
+  无条件刷新，哪怕这次一次都没用过）；
+- 绑卡时（``room_ops.cards._restore_persistent_sheet_keys``）比对：距上次长休已超过
+  **本房间房规的长休时长** → 清空已用次数。阈值不写死，走
+  ``rest.REST_PROFILES``（standard 8 小时 / gritty 7 天 / heroic 1 小时），
+  对应规则书「休息变体会改变短休 / 长休时长」；
+- 时间戳缺失（老卡 / 新卡）**不立刻清空**——第一次绑卡就把次数洗掉等于白送，
+  当作「刚刚长休过」，下次长休补上。
+
+用真实时间而不是游戏内时间：游戏时钟只活在房间里（还要房规开关），玩家离线时它
+根本不走；真实时间才是「玩家离开了一晚上」唯一现成的度量。
 """
 
 from __future__ import annotations
 
 import random
 import re
+import time
 from typing import Any, Callable, Mapping
 
 from dnd5e_plugin.effect_changes import (
@@ -118,6 +136,14 @@ OPTIONAL_BONUS_USAGE_KEY = "optional_bonus_used"
 #: 上那一列全是纯数字，混两种形态会让每个读取方都要先判类型；分一张表则两边各自
 #: 干净——老数据完全不受影响，新数据只多一条旁注。没有记录的加值等于「长休口径」。
 OPTIONAL_BONUS_RESET_KEY = "optional_bonus_reset"
+#: 「最后一次长休的时间戳」的卡面落点：``sheet.optional_bonus_rested_at = <epoch 秒>``。
+#:
+#: 为什么需要它：长休只能在房间里做（``room_rest.take_rest`` 要房间目录 + 成员），
+#: 玩家离线 / 不进房间时次数永远不恢复。用**真实时间**而不是游戏内时间——
+#: 游戏时只存在于房间里（``room_clock`` 还需要房规开关），玩家离线时它根本不走；
+#: 真实时间才是「玩家离开了一晚上」这件事唯一现成的度量。阈值取房规的长休时长
+#: （``rest.REST_PROFILES``，standard 8 小时 / gritty 7 天 / heroic 1 小时）。
+OPTIONAL_BONUS_RESTED_AT_KEY = "optional_bonus_rested_at"
 #: 重置粒度：回合推进时清（``each-turn`` / ``turn``）。
 RESET_TURN = "turn"
 #: 重置粒度：轮推进时清（``each-round``）。
@@ -387,6 +413,10 @@ def clear_optional_bonus_usage(card: Any) -> int:
     if store is None:
         return 0
     usage = optional_bonus_usage(card)
+    # 时间戳**无条件**刷新，哪怕这次没有已用次数：长休本身是「恢复点」，
+    # 绑定/保存时按它判断「离开多久了」。这里提前 return 会让「一次没用过就长休」
+    # 的卡永远缺时间戳，绑卡时又得靠兜底规则猜。
+    store[OPTIONAL_BONUS_RESTED_AT_KEY] = int(time.time())
     if not usage:
         return 0
     store.pop(OPTIONAL_BONUS_USAGE_KEY, None)
@@ -544,6 +574,57 @@ def persistent_optional_updates(updates: Mapping[str, Any]) -> dict[str, Any]:
     elif not kept:
         persistent[OPTIONAL_BONUS_RESET_KEY] = None
     return persistent
+
+
+def optional_bonus_rested_at(card: Any) -> int | None:
+    """卡面上「最后一次长休」的时间戳（epoch 秒）；没有记录 / 形态不对 → ``None``。
+
+    ``None`` 的语义是「不知道多久没休过了」，由调用方决定怎么兜底（绑卡时当作
+    刚刚休过，见 :func:`refresh_optional_bonus_after_long_rest_away`）。
+    """
+    sheet = sheet_of(card) if card is not None else {}
+    raw = sheet.get(OPTIONAL_BONUS_RESTED_AT_KEY) if isinstance(sheet, Mapping) else None
+    try:
+        value = int(float(raw))
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def refresh_optional_bonus_after_long_rest_away(
+    card: Any,
+    long_rest_seconds: int,
+    *,
+    now: int | None = None,
+) -> dict[str, Any] | None:
+    """按真实时间判断「离开期间是否有过一次长休」，返回要落盘的更新（原地不改卡）。
+
+    ``long_rest_seconds`` 由调用方按房规给出（``rest.REST_PROFILES`` 的
+    ``long_rest_minutes`` × 60），所以三档休息变体各用各的时长，不是写死 8 小时。
+
+    返回 ``{卡面键: 值}``（``None`` = 删键），三种情况：
+
+    - **时间戳缺失** → 刷新成「现在」，**不清次数**。第一次绑卡就把已用次数洗掉
+      等于白送；当作刚刚休过，下次长休补上真实时间。
+    - **已超过阈值** → 清空已用次数与粒度旁注，并把时间戳推到「现在」（否则每次
+      绑卡都会重复判成「该恢复了」，而且时间戳停在很久以前会一直触发）。
+    - **还没到** → ``None``（什么都不用写）。
+
+    只碰长休口径的记录：粒度旁注里是 ``turn`` / ``round`` 的条目没有持久意义
+    （出了战斗本来就归零），这里顺带清掉是安全的，但它们的次数本来也不该出现在
+    持久卡上（见 :func:`persistent_optional_updates`）。
+    """
+    stamp = int(now if now is not None else time.time())
+    previous = optional_bonus_rested_at(card)
+    if previous is None:
+        return {OPTIONAL_BONUS_RESTED_AT_KEY: stamp}
+    if stamp - previous < max(0, int(long_rest_seconds)):
+        return None
+    updates: dict[str, Any] = {OPTIONAL_BONUS_RESTED_AT_KEY: stamp}
+    if optional_bonus_usage(card):
+        updates[OPTIONAL_BONUS_USAGE_KEY] = None
+        updates[OPTIONAL_BONUS_RESET_KEY] = None
+    return updates
 
 
 def _merge_reset_annotations(
@@ -814,6 +895,23 @@ class Dnd5eChecks:
         :func:`persistent_optional_updates`。
         """
         return persistent_optional_updates(updates)
+
+    def away_long_rest_updates(
+        self,
+        card: Any,
+        long_rest_seconds: int,
+        *,
+        now: int | None = None,
+    ) -> dict[str, Any] | None:
+        """绑卡时按「离开期间的长休」给出的卡面更新（能力入口）。
+
+        长休只能在房间里做，玩家离线时次数永远不恢复；核心在绑卡时调用本方法，
+        由插件决定阈值口径与清哪些键。见
+        :func:`refresh_optional_bonus_after_long_rest_away`。
+        """
+        return refresh_optional_bonus_after_long_rest_away(
+            card, long_rest_seconds, now=now
+        )
 
     def list_check_names(self, card: Mapping[str, Any]) -> list[str]:
         names = [f"{ABILITY_LABELS[key]}检定" for key in ABILITY_KEYS]

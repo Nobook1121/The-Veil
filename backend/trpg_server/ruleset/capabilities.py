@@ -290,6 +290,17 @@ def persistent_sheet_updates(plugin: Any, updates: Mapping[str, Any]) -> dict[st
     return {str(key): value for key, value in scoped.items()}
 
 
+def away_long_rest_updates(plugin: Any) -> Any:
+    """取插件的「离开期间是否发生过长休」判定；未声明返回 ``None``。
+
+    长休只能在房间里做，玩家离线时不恢复——这条兜底怎么判、清哪些键，是规则知识
+    （不同规则集的恢复口径不同），因此由插件决定；核心只负责在绑卡时调用并把结果
+    落盘。返回 ``None`` = 该规则集没有这个概念，调用方整条链跳过。
+    """
+    resolver = getattr(checks_of(plugin), "away_long_rest_updates", None)
+    return resolver if callable(resolver) else None
+
+
 def catalog_value(plugin: Any, name: str, default: Any = None) -> Any:
     """读取插件目录原始值；缺失时返回 ``default``（目录可能是列表或字典）。"""
     provider = getattr(catalogs_of(plugin), name, None)

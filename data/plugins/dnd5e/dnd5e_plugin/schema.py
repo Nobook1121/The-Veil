@@ -106,7 +106,11 @@ SHEET_SNAPSHOT_FIELDS = (
 #: 相同，但这里**写字面量而不是 import**：``checks`` 依赖 ``trpg_server``，
 #: 而 ``schema`` 只依赖插件自身，导入它会让「只加载插件目录」的测试与
 #: 打包场景凭空多一条核心依赖。两处一致由测试钉住。
-PERSISTENT_SHEET_KEYS = ("optional_bonus_used", "optional_bonus_reset")
+PERSISTENT_SHEET_KEYS = (
+    "optional_bonus_used",
+    "optional_bonus_reset",
+    "optional_bonus_rested_at",
+)
 
 DERIVED_KEYS = (
     "maxHp",

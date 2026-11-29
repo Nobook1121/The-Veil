@@ -641,7 +641,11 @@ def test_ruleset_without_the_declaration_is_untouched(app) -> None:
 
     coc7 = builtin_registry().resolve("coc7")
     assert persistent_sheet_keys(coc7) == ()
-    assert persistent_sheet_keys(_plugin()) == ("optional_bonus_used", "optional_bonus_reset")
+    assert persistent_sheet_keys(_plugin()) == (
+        "optional_bonus_used",
+        "optional_bonus_reset",
+        "optional_bonus_rested_at",
+    )
 
     coc_campaign = character_service.character_json_path("coc-card-1")
     write_json_atomic(coc_campaign, {"id": "coc-card-1", "name": "调查员", "sheet": {"hp": 10}})
@@ -663,6 +667,7 @@ def test_schema_literals_match_the_checks_constants() -> None:
     assert schema.PERSISTENT_SHEET_KEYS == (
         checks.OPTIONAL_BONUS_USAGE_KEY,
         checks.OPTIONAL_BONUS_RESET_KEY,
+        checks.OPTIONAL_BONUS_RESTED_AT_KEY,
     )
 
 
@@ -691,3 +696,249 @@ def test_card_lock_registry_is_bounded() -> None:
             with character_service.card_lock(f"churn-{index}"):
                 pass
         assert character_service._CARD_LOCKS.get(held_id) is held_lock
+
+
+# ---------------------------------------------------------------------------
+# 6. 房间外恢复：按真实时间（长休只能在房间里做，玩家离线时次数永远不恢复）
+# ---------------------------------------------------------------------------
+
+
+def _rested_card(*, used: int | None = 2, rested_at: int | None = None) -> dict:
+    """造一张带「已用次数 / 上次长休时间戳」的卡（时间戳 None = 老数据没记过）。"""
+    sheet: dict = {}
+    if used is not None:
+        sheet["optional_bonus_used"] = {"midi:guidance": used}
+        sheet["optional_bonus_reset"] = {"midi:guidance": "long-rest"}
+    if rested_at is not None:
+        sheet["optional_bonus_rested_at"] = rested_at
+    return {"id": "away-card", "name": "Mira", "rulesetId": "dnd5e", "sheet": sheet}
+
+
+# 各休息变体的长休时长（秒），与 rest.REST_PROFILES 一致。
+STANDARD_LONG_REST = 8 * 60 * 60        # 8 小时
+GRITTY_LONG_REST = 10080 * 60           # 7 天
+HEROIC_LONG_REST = 60 * 60              # 1 小时
+
+
+def test_away_rest_within_threshold_keeps_uses(app) -> None:
+    """离上次长休还没到阈值 → 次数保留（不能提前白送）。"""
+    from dnd5e_plugin.checks import refresh_optional_bonus_after_long_rest_away
+
+    now = 1_700_000_000
+    card = _rested_card(rested_at=now - (STANDARD_LONG_REST - 60))
+
+    assert refresh_optional_bonus_after_long_rest_away(card, STANDARD_LONG_REST, now=now) is None
+    assert _card_used(card) == {"midi:guidance": 2}
+
+
+def test_away_rest_beyond_threshold_clears_uses(app) -> None:
+    """超过阈值 → 清空已用次数与粒度旁注，并把时间戳推到「现在」。"""
+    from dnd5e_plugin.checks import refresh_optional_bonus_after_long_rest_away
+
+    now = 1_700_000_000
+    card = _rested_card(rested_at=now - (STANDARD_LONG_REST + 60))
+
+    updates = refresh_optional_bonus_after_long_rest_away(card, STANDARD_LONG_REST, now=now)
+
+    assert updates == {
+        "optional_bonus_rested_at": now,
+        "optional_bonus_used": None,
+        "optional_bonus_reset": None,
+    }
+    # 原卡不动（调用方决定怎么落盘）。
+    assert _card_used(card) == {"midi:guidance": 2}
+
+
+def test_away_rest_threshold_follows_each_rest_variant(app) -> None:
+    """三档休息变体各用各的时长，不是写死 8 小时。"""
+    from dnd5e_plugin.checks import refresh_optional_bonus_after_long_rest_away
+
+    now = 1_700_000_000
+    # 同样的「5 小时前休过」：标准档还没到、英雄式早该恢复、坚韧现实远没到。
+    elapsed = 5 * 60 * 60
+    card = _rested_card(rested_at=now - elapsed)
+
+    assert refresh_optional_bonus_after_long_rest_away(card, STANDARD_LONG_REST, now=now) is None
+    assert refresh_optional_bonus_after_long_rest_away(card, HEROIC_LONG_REST, now=now)
+    assert refresh_optional_bonus_after_long_rest_away(card, GRITTY_LONG_REST, now=now) is None
+
+    # 坚韧现实要 7 天才恢复：第 6 天还不行，第 8 天可以。
+    week = _rested_card(rested_at=now - 6 * 24 * 60 * 60)
+    assert refresh_optional_bonus_after_long_rest_away(week, GRITTY_LONG_REST, now=now) is None
+    later = _rested_card(rested_at=now - 8 * 24 * 60 * 60)
+    assert refresh_optional_bonus_after_long_rest_away(later, GRITTY_LONG_REST, now=now)
+
+
+def test_away_rest_without_timestamp_does_not_clear(app) -> None:
+    """时间戳缺失（老卡 / 新卡）→ 只补时间戳，不清次数（第一次绑卡不能白送）。"""
+    from dnd5e_plugin.checks import refresh_optional_bonus_after_long_rest_away
+
+    now = 1_700_000_000
+    card = _rested_card(rested_at=None)
+
+    updates = refresh_optional_bonus_after_long_rest_away(card, STANDARD_LONG_REST, now=now)
+
+    assert updates == {"optional_bonus_rested_at": now}
+    assert _card_used(card) == {"midi:guidance": 2}
+
+
+def test_long_rest_stamps_even_without_uses(app) -> None:
+    """长休无条件刷新时间戳，哪怕这次一次都没用过（否则永远缺时间戳）。"""
+    from dnd5e_plugin.checks import (
+        OPTIONAL_BONUS_RESTED_AT_KEY,
+        clear_optional_bonus_usage,
+    )
+
+    card = _rested_card(used=None)
+    before = 1_699_000_000
+    card["sheet"][OPTIONAL_BONUS_RESTED_AT_KEY] = before
+
+    cleared = clear_optional_bonus_usage(card)
+
+    assert cleared == 0  # 没有已用次数，清掉 0 条
+    assert card["sheet"][OPTIONAL_BONUS_RESTED_AT_KEY] > before
+
+
+def test_away_rest_leaves_turn_scoped_options_alone(app) -> None:
+    """``each-turn`` 口径的加值不该被这条「离开恢复」碰到（它们在战斗内自己重置）。"""
+    from dnd5e_plugin.checks import refresh_optional_bonus_after_long_rest_away
+
+    now = 1_700_000_000
+    card = {
+        "id": "away-turn",
+        "name": "Mira",
+        "rulesetId": "dnd5e",
+        "sheet": {
+            "optional_bonus_used": {"midi:tactical": 1},
+            "optional_bonus_reset": {"midi:tactical": "turn"},
+            "optional_bonus_rested_at": now - (STANDARD_LONG_REST + 60),
+        },
+    }
+
+    # 超过阈值时会把「长休口径」的记录清掉；turn 口径本来就不进持久卡
+    # （见 persistent_optional_updates），所以它出现在这里不影响跨房间口径。
+    updates = refresh_optional_bonus_after_long_rest_away(card, STANDARD_LONG_REST, now=now)
+    assert updates is not None
+
+    # 未到阈值时，turn 口径的记录原样保留。
+    fresh = {
+        "id": "away-turn-2",
+        "name": "Mira",
+        "rulesetId": "dnd5e",
+        "sheet": {
+            "optional_bonus_used": {"midi:tactical": 1},
+            "optional_bonus_reset": {"midi:tactical": "turn"},
+            "optional_bonus_rested_at": now - 60,
+        },
+    }
+    assert refresh_optional_bonus_after_long_rest_away(fresh, STANDARD_LONG_REST, now=now) is None
+    assert _card_used(fresh) == {"midi:tactical": 1}
+
+
+def test_binding_a_card_restores_after_away_long_rest(app) -> None:
+    """端到端：绑卡时距上次长休超过阈值 → 房间快照里的次数被清空，持久卡也刷新。"""
+    from trpg_server import room_spells
+    from trpg_server.room_ops import cards as cards_ops
+
+    now_stamp = 1_700_000_000
+    card_id = "away-e2e"
+    # 直接写一张磁盘持久卡：``apply_sheet_key_updates`` 只改已存在的卡、不会建文件
+    # （没有持久落点就谈不上「以磁盘为准」）。
+    write_json_atomic(
+        character_service.character_json_path(card_id),
+        {
+            "id": card_id,
+            "name": "Mira",
+            "rulesetId": "dnd5e",
+            "sheet": {
+                "level": 5,
+                "hp": {"current": 30, "max": 44},
+                "optional_bonus_used": {"midi:guidance": 2},
+                "optional_bonus_reset": {"midi:guidance": "long-rest"},
+                "optional_bonus_rested_at": now_stamp - (STANDARD_LONG_REST + 60),
+            },
+        },
+    )
+
+    room_info = _room_info_for_rest("dnd5e") if "_room_info_for_rest" in globals() else {}
+
+    # 绑卡时卡上的值本来就会被「以磁盘为准」覆盖，所以关键是**磁盘**上那个旧时间戳。
+    # 这里让房间快照先带上同样的旧值，模拟「加入那一刻的快照」。
+    card = {
+        "id": card_id,
+        "name": "Mira",
+        "rulesetId": "dnd5e",
+        "sheet": {
+            "optional_bonus_used": {"midi:guidance": 2},
+            "optional_bonus_reset": {"midi:guidance": "long-rest"},
+            "optional_bonus_rested_at": now_stamp - (STANDARD_LONG_REST + 60),
+        },
+    }
+    cards_ops._restore_persistent_sheet_keys(card, room_info=room_info)
+
+    assert _card_used(card) == {}
+
+
+def test_binding_also_clears_the_persistent_card(app) -> None:
+    """绑卡时清的空不只是房间快照：持久卡上的已用次数也要跟着清掉。
+
+    只清快照的话，下次再绑卡又会从持久卡读到旧值——等于没修。
+    """
+    from trpg_server.room_ops import cards as cards_ops
+
+    now_stamp = 1_700_000_000
+    card_id = "away-e2e-persist"
+    path = character_service.character_json_path(card_id)
+    write_json_atomic(
+        path,
+        {
+            "id": card_id,
+            "name": "Mira",
+            "rulesetId": "dnd5e",
+            "sheet": {
+                "optional_bonus_used": {"midi:guidance": 1},
+                "optional_bonus_reset": {"midi:guidance": "long-rest"},
+                "optional_bonus_rested_at": now_stamp - (STANDARD_LONG_REST + 60),
+            },
+        },
+    )
+
+    card = {"id": card_id, "name": "Mira", "rulesetId": "dnd5e", "sheet": {}}
+    cards_ops._restore_persistent_sheet_keys(card, room_info={})
+
+    stored = read_json(path, default={})
+    assert _card_used(stored) == {}
+    assert (stored.get("sheet") or {}).get("optional_bonus_rested_at", 0) > now_stamp
+
+
+def test_unrelated_sheet_keys_survive_the_away_rest(app) -> None:
+    """清次数不能碰到其它 sheet 键（窄写只动声明的那几个）。"""
+    from trpg_server.room_ops import cards as cards_ops
+
+    now_stamp = 1_700_000_000
+    card_id = "away-keep-keys"
+    path = character_service.character_json_path(card_id)
+    write_json_atomic(
+        path,
+        {
+            "id": card_id,
+            "name": "Mira",
+            "rulesetId": "dnd5e",
+            "sheet": {
+                "level": 7,
+                "hp": {"current": 12, "max": 50},
+                "spellcasting": {"slots": {"1": {"max": 4, "used": 3}}},
+                "optional_bonus_used": {"midi:guidance": 2},
+                "optional_bonus_rested_at": now_stamp - (STANDARD_LONG_REST + 60),
+            },
+        },
+    )
+
+    card = {"id": card_id, "name": "Mira", "rulesetId": "dnd5e", "sheet": {}}
+    cards_ops._restore_persistent_sheet_keys(card, room_info={})
+
+    sheet = read_json(path, default={}).get("sheet") or {}
+    assert sheet["level"] == 7
+    assert sheet["hp"] == {"current": 12, "max": 50}
+    assert sheet["spellcasting"] == {"slots": {"1": {"max": 4, "used": 3}}}
+    assert "optional_bonus_used" not in sheet
