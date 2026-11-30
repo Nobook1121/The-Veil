@@ -190,6 +190,28 @@ def _chunk_title(text: str, index: int) -> str:
     return f"Imported section {index}"
 
 
+def _split_strategy(sections: list[Any]) -> str:
+    """本次直接导入用的切块策略（所有块共享同一个策略）。"""
+    return str(getattr(sections[0], "split_strategy", "") or "fallback") if sections else "fallback"
+
+
+def _split_section_count(sections: list[Any]) -> int:
+    """命中的章节数（同一章节被拆成多个子块时只算一次；兜底切块没有章节）。"""
+    chapters = {tuple(getattr(section, "chapter_path", None) or []) for section in sections}
+    return len({chapter for chapter in chapters if chapter})
+
+
+def _chunk_stage_message(strategy: str, sections: int, total: int) -> str:
+    """切块阶段的提示语：让用户一眼看出这次是按目录还是按标题切的。"""
+    if not total:
+        return "没有从文档中切出知识块"
+    if strategy == "toc":
+        return f"已按目录切分为 {sections} 个章节、{total} 个知识块"
+    if strategy == "heading":
+        return f"已按标题切分为 {sections} 个章节、{total} 个知识块"
+    return f"未识别到标题或目录，已按文档长度切分为 {total} 个知识块"
+
+
 def _local_metadata(chunk: Any, index: int) -> dict[str, Any]:
     title = _chunk_title(getattr(chunk, "text", ""), index)
     chapter_path = getattr(chunk, "chapter_path", None)
@@ -663,17 +685,26 @@ class ScenarioImportPipeline:
             if mode == "ai":
                 return self._run_ai(job_id, job, parsed, supplements)
 
-            # 直接导入：按标题（Word/PDF 标题、Markdown #、第X章）切分为语义块，
-            # 每个标题对应原文中的一个场景/章节，不再生成场景卡。
+            # 直接导入：优先按目录页切分（真实模组 PDF 多数没有标题，只有一页「目录」），
+            # 目录不可用时回退到标题（Word/PDF 标题、Markdown #、第X章）切块。
+            # 每个章节对应原文中的一个场景/章节，不再生成场景卡。
             sections = chunk_parsed_document(parsed, target_max=_chunk_child_max(self.config))
             total = len(sections)
+            split_strategy = _split_strategy(sections)
+            split_sections = _split_section_count(sections)
             self.store.update(
                 job_id,
                 status="chunking",
                 current_stage="chunking",
                 progress=15,
                 stage_progress=100,
-                stage_meta={"totalChunks": total, "processedChunks": total, "message": f"已按标题切分为 {total} 个知识块"},
+                stage_meta={
+                    "totalChunks": total,
+                    "processedChunks": total,
+                    "splitStrategy": split_strategy,
+                    "splitSections": split_sections,
+                    "message": _chunk_stage_message(split_strategy, split_sections, total),
+                },
             )
             self.store.save_intermediate(job_id, "chunks", [c.__dict__ for c in sections])
 
@@ -769,7 +800,16 @@ class ScenarioImportPipeline:
                 # 补充材料是例外：它们是已经定型的模块（kp_only / handout）。
                 "modules": [dict(item) for item in supplement_mods],
                 "import_mode": "direct",
-                "conversion": {"version": 4, "source_preserved": True, "document_import": True, "chunk_count": len(knowledge_chunks), "stages": ["parse", "chunk", "embed"]},
+                "conversion": {
+                    "version": 4,
+                    "source_preserved": True,
+                    "document_import": True,
+                    "chunk_count": len(knowledge_chunks),
+                    "stages": ["parse", "chunk", "embed"],
+                    # 切块来源：toc（目录）/ heading（标题）/ fallback（按长度兜底）。
+                    "split_strategy": split_strategy,
+                    "split_sections": split_sections,
+                },
             }
             if preset_cards:
                 # 预设角色卡只进剧本记录：不进 modules、不进 knowledge_chunks、
@@ -854,11 +894,22 @@ class ScenarioImportPipeline:
                 scenario,
                 narrative=scenario.get("narrative_summary"),
                 warnings=[*_supplement_warnings(supplements), *_supplement_vision_warnings(supplements)],
+                # 切块策略与命中章节数写进报告：切出「只有一个块」时能直接看出
+                # 是目录没识别出来，还是文档本来就没有章节边界。
+                split_strategy=split_strategy,
+                split_sections=split_sections,
             )
             direct_report.update(build_supplement_report_fields(supplements))
             scenario["import_report"] = direct_report
             self.store.save_intermediate(job_id, "preview", scenario)
-            logger.info("scenario_import.direct_complete job=%s chunks=%d vectors=%d", job_id, total, len(knowledge_chunks))
+            logger.info(
+                "scenario_import.direct_complete job=%s chunks=%d vectors=%d strategy=%s sections=%d",
+                job_id,
+                total,
+                len(knowledge_chunks),
+                split_strategy,
+                split_sections,
+            )
             return self.store.update(
                 job_id,
                 status="done",

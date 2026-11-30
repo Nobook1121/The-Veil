@@ -6,6 +6,7 @@ import secrets
 import string
 import time
 from pathlib import Path
+from typing import Any
 
 from flask import Blueprint, current_app, request, session
 
@@ -21,6 +22,7 @@ from trpg_server.ruleset.capabilities import (
     catalog_items,
     catalog_value,
     character_import_formats,
+    character_import_of,
     character_import_parser,
     character_import_preserved_fields,
     clamp_resource_state,
@@ -930,8 +932,25 @@ class _ImportRequest:
         return ""
 
 
+def _import_availability(plugin: Any) -> tuple[bool, str]:
+    """插件声明的导入可用性 ``(是否可用, 不可用原因)``。
+
+    声明里没有 ``available`` 时视为可用（老插件行为不变）；只有明确写 ``False``
+    才标成「暂不支持」，此时 ``unavailable_reason`` 原样透传给界面展示。
+    """
+    declared = character_import_of(plugin) or {}
+    available = declared.get("available") is not False
+    reason = "" if available else str(declared.get("unavailable_reason") or "").strip()
+    return available, reason
+
+
 def _import_entries() -> list[dict]:
-    """所有已加载插件声明的导入格式（按注册表顺序，结果稳定）。"""
+    """所有已加载插件声明的导入格式（按注册表顺序，结果稳定）。
+
+    每条包含 ``available`` / ``unavailable_reason``：规则集能声明「格式登记了、
+    但这一版还解析不了」，界面据此置灰而不是假装可用（也**不**把规则集藏起来，
+    用户要能看到为什么不能用）。
+    """
     registry = builtin_registry()
     entries: list[dict] = []
     for ruleset_id in registry.ids():
@@ -941,11 +960,14 @@ def _import_entries() -> list[dict]:
         formats = character_import_formats(plugin)
         if not formats:
             continue
+        available, unavailable_reason = _import_availability(plugin)
         entries.append(
             {
                 "ruleset_id": str(getattr(plugin, "id", ruleset_id) or ruleset_id),
                 "ruleset_label": str(getattr(plugin, "display_name", "") or ruleset_id),
                 "formats": formats,
+                "available": available,
+                "unavailable_reason": unavailable_reason,
             }
         )
     return entries
@@ -1150,7 +1172,12 @@ def _run_plugin_import_parser(parser, raw: bytes, filename: str) -> dict:
 
 @bp.route("/api/character-import/formats", methods=["GET"])
 def list_character_import_formats():
-    """各规则集声明的角色卡导入格式（供导入界面渲染格式选择）。"""
+    """各规则集声明的角色卡导入格式（供导入界面渲染格式选择）。
+
+    每条另带 ``available`` / ``unavailable_reason``：``available=False`` 表示该
+    规则集的导入还没做（例如 D&D 5e 目前只登记了站内 JSON、真实卡解析待后续版本），
+    界面应当列出但置灰，并展示 ``unavailable_reason``。
+    """
     login_error = _require_login()
     if login_error:
         return login_error

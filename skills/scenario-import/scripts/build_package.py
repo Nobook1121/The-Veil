@@ -9,7 +9,7 @@
 产出结构（与站内「导出剧本包」完全一致）::
 
     manifest.json   {"format": "veil-scenario-package", "version": 1, ...}
-    scenario.json   剧本本体（模块 / 场景 / 结局 / 时间线）
+    scenario.json   剧本本体（模块 / 场景 / 结局 / 时间线），顶层 preset_characters[] 也写在这里
     narrative.json  世界树 + 图谱（节点与边；缺失时自动生成骨架）
     assets/...      封面与插图（来自 --assets 目录或 --cover）
     README.md       人类可读说明
@@ -154,7 +154,14 @@ def collect_assets(assets_dir: Path | None, cover: Path | None) -> dict[str, byt
     return files
 
 
-def build_scenario(bundle: dict[str, Any], modules: list[dict[str, Any]], *, scenario_id: str, cover_rel: str) -> dict[str, Any]:
+def build_scenario(
+    bundle: dict[str, Any],
+    modules: list[dict[str, Any]],
+    *,
+    scenario_id: str,
+    cover_rel: str,
+    preset_characters: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     raw = dict(bundle.get("scenario")) if isinstance(bundle.get("scenario"), dict) else {}
     scenario = dict(raw)
     scenario.update(
@@ -174,6 +181,10 @@ def build_scenario(bundle: dict[str, Any], modules: list[dict[str, Any]], *, sce
     notes = _text(raw.get("notes") or raw.get("description") or bundle.get("description"))
     if notes:
         scenario["notes"] = notes
+    # 预设角色卡（Excel 人物卡解析出来的站内角色卡）写在 scenario.json 里，站内包导入
+    # 直接读这个字段；它们不是模块，所以不进 modules / 触发器 / 知识块。
+    if preset_characters:
+        scenario["preset_characters"] = [dict(card) for card in preset_characters]
     return scenario
 
 
@@ -185,24 +196,30 @@ def vb_int(value: Any, default: int) -> int:
 
 
 def readme_text(scenario: dict[str, Any], manifest: dict[str, Any], asset_count: int, narrative: dict[str, Any]) -> str:
-    return "\n".join(
-        [
-            f"# {scenario.get('title') or '未命名剧本'}",
-            "",
-            "这是《帷幕》剧本包，可在站内「剧本 → 导入 → 导入剧本包」直接导回。",
-            "",
-            "| 文件 | 说明 |",
-            "| --- | --- |",
-            f"| `{MANIFEST_NAME}` | 包格式（format={manifest['format']}，version={manifest['version']}） |",
-            f"| `{SCENARIO_NAME}` | 剧本本体：{len(scenario.get('modules') or [])} 个模块、"
-            f"{manifest.get('trigger_count') or 0} 条触发器（挂在场景模块的 `triggers[]` 上） |",
-            f"| `{NARRATIVE_NAME}` | 图谱：{len(narrative.get('nodes') or [])} 个节点、{len(narrative.get('edges') or [])} 条边 |",
-            f"| `{ASSET_ROOT}/` | {asset_count} 个资源文件 |",
-            "",
-            "包内资源引用使用相对路径；导入时会重新映射到新剧本目录。",
-            "",
-        ]
-    )
+    lines = [
+        f"# {scenario.get('title') or '未命名剧本'}",
+        "",
+        "这是《帷幕》剧本包，可在站内「剧本 → 导入 → 导入剧本包」直接导回。",
+        "",
+        "| 文件 | 说明 |",
+        "| --- | --- |",
+        f"| `{MANIFEST_NAME}` | 包格式（format={manifest['format']}，version={manifest['version']}） |",
+        f"| `{SCENARIO_NAME}` | 剧本本体：{len(scenario.get('modules') or [])} 个模块、"
+        f"{manifest.get('trigger_count') or 0} 条触发器（挂在场景模块的 `triggers[]` 上） |",
+        f"| `{NARRATIVE_NAME}` | 图谱：{len(narrative.get('nodes') or [])} 个节点、{len(narrative.get('edges') or [])} 条边 |",
+        f"| `{ASSET_ROOT}/` | {asset_count} 个资源文件 |",
+    ]
+    if scenario.get("preset_characters"):
+        lines.append(
+            f"| `{SCENARIO_NAME}` 的 `preset_characters` | "
+            f"{len(scenario['preset_characters'])} 张预设角色卡（房间开局可选，AI 不可见） |"
+        )
+    lines += [
+        "",
+        "包内资源引用使用相对路径；导入时会重新映射到新剧本目录。",
+        "",
+    ]
+    return "\n".join(lines)
 
 
 def main() -> int:
@@ -234,6 +251,9 @@ def main() -> int:
     # 顶层 triggers[] 必须投影进场景模块再写包：包里的 scenario.json 只带模块，
     # 站内 zip 导入不读顶层 triggers，漏了这一步整份触发器的线索全部丢失。
     triggers = vb.apply_triggers(bundle, modules, narrative)
+    # 预设角色卡（Excel 人物卡 → 站内角色卡）：归一化（补稳定 id、丢无名坏卡）后
+    # 原样写进 scenario.json，站内包导入即恢复成剧本的 preset_characters。
+    preset_characters = vb.normalize_preset_characters(bundle)
     prefix_trigger_assets(modules)
     vb.quality_checks({"modules": modules, "narrative": narrative})
 
@@ -243,7 +263,13 @@ def main() -> int:
     assets = collect_assets(Path(args.assets) if args.assets else None, Path(args.cover) if args.cover else None)
     cover_rel = f"{ASSET_ROOT}/{Path(args.cover).name}" if args.cover else ""
     scenario_id = _text(args.scenario_id) or f"skill-{int(time.time() * 1000)}"
-    scenario = build_scenario(bundle, modules, scenario_id=scenario_id, cover_rel=cover_rel)
+    scenario = build_scenario(
+        bundle,
+        modules,
+        scenario_id=scenario_id,
+        cover_rel=cover_rel,
+        preset_characters=preset_characters,
+    )
 
     narrative["scenario_id"] = scenario_id
     narrative["scenario_version"] = scenario["scenario_version"]
@@ -267,6 +293,7 @@ def main() -> int:
         "edge_count": len(narrative["edges"]),
         "asset_count": len(assets),
         "trigger_count": vb.trigger_stats(modules)["triggers"],
+        "preset_character_count": len(preset_characters),
     }
 
     output = Path(args.output) if args.output else source.with_name(f"{source.stem}.veil-scenario.zip")
@@ -286,6 +313,7 @@ def main() -> int:
         "edges": len(narrative["edges"]),
         "assets": len(assets),
         "triggers": len(triggers),
+        "preset_characters": len(preset_characters),
         "errors": errors,
         "warnings": warns,
     }
@@ -295,7 +323,8 @@ def main() -> int:
         print(f"已写出：{output}")
         print(
             f"模块 {len(modules)}，节点 {len(narrative['nodes'])}，"
-            f"边 {len(narrative['edges'])}，触发器 {len(triggers)}，资源 {len(assets)}"
+            f"边 {len(narrative['edges'])}，触发器 {len(triggers)}，"
+            f"预设角色卡 {len(preset_characters)}，资源 {len(assets)}"
         )
         for item in errors + warns:
             print(f"[{item['level'].upper():5}] {item['where']}: {item['message']}")

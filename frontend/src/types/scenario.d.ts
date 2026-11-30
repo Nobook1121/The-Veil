@@ -273,10 +273,10 @@ interface ScenarioModel {
     convertScriptFile(file: File, title?: string): Promise<ScenarioInput>;
     getKnowledgeStats(id: number): Promise<{ scenario_id: number; version: string; vector_count: number; path: string; backend: string }>;
     createImportJob(formData: FormData, onProgress?: (value: number) => void, supplements?: File[], supplementRoles?: ScenarioSupplementRole[], vision?: boolean): Promise<ScenarioImportStart>;
-    /** 素材包第一步：只解压并拿候选（不开始导入），大包因此只上传一次。 */
-    selectArchivePackage(formData: FormData, onProgress?: (value: number) => void): Promise<ScenarioArchiveSelection>;
+    /** 素材包第一步：只解压并拿候选（不开始导入），大包因此只上传一次；`ruleset` 随包上传。 */
+    selectArchivePackage(formData: FormData, onProgress?: (value: number) => void, ruleset?: string): Promise<ScenarioArchiveSelection>;
     /** 素材包第二步：带 job + main + 补充材料清单正式提交，返回已创建的导入任务。 */
-    startArchiveImport(formData: FormData, onProgress?: (value: number) => void): Promise<ScenarioArchiveSelection>;
+    startArchiveImport(formData: FormData, onProgress?: (value: number) => void, ruleset?: string): Promise<ScenarioArchiveSelection>;
     importBundle(file: File, ruleset?: string): Promise<ScenarioImportStart & { preview: ScenarioInput }>;
     /** 剧本包导入可选的规则集（GET /api/scenario-import/rulesets）。 */
     listScenarioImportRulesets(): Promise<ScenarioImportRuleset[]>;
@@ -362,8 +362,11 @@ interface ScenarioView {
     showArchiveMainPicker(candidates: Array<{ path: string; name: string; size: number }>): Promise<string | null>;
     /** 素材包补充材料清单：默认全选，逐份可改「给 KP / 给玩家」，并沿用识图开关。 */
     showArchiveSupplementPicker(files: ScenarioArchiveFile[]): Promise<ScenarioArchiveSupplementSelection>;
-    /** 导入剧本包前先选规则集；null 表示取消（不再弹文件选择框）。 */
-    showBundleImportRulesetChoice(loadRulesets: () => Promise<ScenarioImportRuleset[]>): Promise<ScenarioBundleImportSelection | null>;
+    /**
+     * 导入剧本包 / 素材包前先选规则集；null 表示取消（不再弹文件选择框）。
+     * `options` 只换文案（剧本包、素材包各一套），交互与校验共用。
+     */
+    showBundleImportRulesetChoice(loadRulesets: () => Promise<ScenarioImportRuleset[]>, options?: ScenarioRulesetChoiceOptions): Promise<ScenarioBundleImportSelection | null>;
     showImportChoice(): Promise<"edit" | "direct" | "ai" | "cancel">;
     /** 补充材料弹窗：主剧本 + 若干补充文件，逐份选择「给 KP / 给玩家」。 */
     showSupplementPicker(mainFile: File): Promise<ScenarioSupplementSelection>;
@@ -409,9 +412,23 @@ interface ScenarioImportRuleset {
     available: boolean;
 }
 
-/** 导入剧本包前选定的规则集；null 表示用户取消（不选文件）。 */
+/** 导入剧本包 / 素材包前选定的规则集；null 表示用户取消（不选文件）。 */
 interface ScenarioBundleImportSelection {
     ruleset: string;
+}
+
+/**
+ * 规则集选择弹窗的文案覆盖项（缺省按「导入剧本包」口径）。
+ * `intro` 允许带简单标记（如 `<b>`），与其它视图内文案一致。
+ */
+interface ScenarioRulesetChoiceOptions {
+    title?: string;
+    intro?: string;
+    pickLabel?: string;
+    /** 规则集读取成功后的提示，例如「与包内声明不一致会被拒绝」。 */
+    hint?: string;
+    /** 一个可用规则集都没有时的错误文案。 */
+    emptyError?: string;
 }
 
 // 剧本各章节的世界书字段（触发词/常驻/分层等），由 /api/scripts/<id>/knowledge 返回。

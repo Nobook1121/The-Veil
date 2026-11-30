@@ -21,6 +21,10 @@
   指向别人目录里的图，这也是 round-trip 最容易断的一环。
 - **导入要真正做校验**：缺 manifest、格式/版本不符、缺 scenario.json、条目路径
   越界、解压体积或压缩比异常（zip 炸弹）都必须给出可读错误，而不是 500。
+- **预设角色卡随 ``scenario.json`` 走**：``scenario.preset_characters[]`` 是剧本
+  记录里的一个独立字段（形状见 :mod:`trpg_server.preset_characters`），包导入时
+  原样读出、按剧本落盘同一套规则归一化（补稳定 id、丢无名坏卡、去重）。它们**不进**
+  ``modules`` / 知识块 / 触发器，因此 AI KP 在任何检索路径上都看不到待选的预设卡。
 """
 from __future__ import annotations
 
@@ -37,6 +41,7 @@ from trpg_server.agents.narrative.model import SCHEMA_VERSION as NARRATIVE_MODEL
 from trpg_server.agents.narrative.model import NarrativeBundle
 from trpg_server.agents.narrative.repair import repair_bundle
 from trpg_server.json_store import read_json
+from trpg_server.preset_characters import PRESET_CHARACTERS_KEY, normalize_preset_characters
 from trpg_server.security import safe_join
 from trpg_server.version import APP_VERSION
 
@@ -354,6 +359,8 @@ def build_scenario_package(
         "node_count": len((narrative or {}).get("nodes") or []),
         "edge_count": len((narrative or {}).get("edges") or []),
         "asset_count": len(asset_files),
+        # 预设角色卡在 scenario.json 里；manifest 记一份计数，方便解包前核对。
+        "preset_character_count": len(scenario.get(PRESET_CHARACTERS_KEY) or []),
     }
 
     buffer = io.BytesIO()
@@ -517,6 +524,12 @@ def prepare_package_scenario(
 
     ``ruleset_id`` 是本次导入最终采用的规则集（见 :func:`resolve_import_ruleset`），
     传了就写进剧本记录——房间靠它选插件，缺了就只能在默认规则集下开房。
+
+    预设角色卡按剧本落盘的同一套规则归一化（:func:`normalize_preset_characters`）：
+    补 ``preset_01`` 这类稳定 id、丢掉没有 ``name`` 的坏卡、重复 id 让位。这样
+    「预览里看到几张卡」就等于「发布后存几张卡」，也保证与 ``save_scenario_record``
+    里的二次归一化幂等（同一张卡两次出口 id 一致）。包里没有该字段时不动它，
+    旧包行为保持不变。
     """
     storage_name = f"scenario-{script_id}"
     path_list = package.asset_paths
@@ -536,6 +549,12 @@ def prepare_package_scenario(
         scenario["owner_id"] = owner_id
     # 公开编号在发布时按站内现有编号重新分配，避免两个包撞号。
     scenario.pop("public_id", None)
+    if PRESET_CHARACTERS_KEY in scenario:
+        presets = normalize_preset_characters(scenario.get(PRESET_CHARACTERS_KEY))
+        if presets:
+            scenario[PRESET_CHARACTERS_KEY] = presets
+        else:
+            scenario.pop(PRESET_CHARACTERS_KEY, None)
 
     narrative: dict[str, Any] | None = None
     if isinstance(package.narrative, dict) and package.narrative.get("nodes"):

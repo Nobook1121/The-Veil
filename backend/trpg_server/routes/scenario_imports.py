@@ -7,6 +7,7 @@ from flask import Blueprint, Response, current_app, request, session
 from trpg_server.logging_config import log_access_denied, log_user_action, user_action_text
 from trpg_server.responses import error_response, success_response
 from trpg_server.ruleset import RulesetSelectionError, builtin_registry
+from trpg_server.preset_characters import PRESET_CHARACTERS_KEY
 from trpg_server.scenario_import_jobs import public_job_payload, submit_import_job
 from trpg_server.scenario_documents import validate_scenario_upload, ScenarioDocumentError
 from trpg_server.scenario_bundle import BundleError, build_narrative, normalize_bundle, scenario_from_result
@@ -225,6 +226,9 @@ def _import_scenario_package(raw: bytes, filename: str, selected_ruleset: str = 
 
     ``selected_ruleset`` 是前端先选好的规则集：包内声明的规则集与它冲突时直接
     400（不静默覆盖），包内没声明时用它写入，两边都没有才落到站点默认规则集。
+
+    包内 ``scenario.preset_characters[]``（预设角色卡）原样还原：它们进剧本记录的
+    独立字段，由房间开房时深拷贝成本房间副本，**不进**模块 / 知识块 / 触发器。
     """
     try:
         package = parse_scenario_package(raw)
@@ -253,6 +257,30 @@ def _import_scenario_package(raw: bytes, filename: str, selected_ruleset: str = 
     if decision.note:
         import_report["notes"] = [*import_report["notes"], decision.note]
     import_report["ruleset"] = decision.to_dict()
+    # 包内自带的预设角色卡单独计数：它们只进 ``scenario.preset_characters``（房间开局
+    # 的取值来源），不进模块 / 知识块 / 触发器，所以报告的其它计数不会包含它们。
+    preset_cards = [card for card in scenario.get(PRESET_CHARACTERS_KEY) or [] if isinstance(card, dict)]
+    import_report["preset_characters"] = len(preset_cards)
+    raw_presets = package.scenario.get(PRESET_CHARACTERS_KEY)
+    dropped_presets = (len(raw_presets) if isinstance(raw_presets, list) else 0) - len(preset_cards)
+    if dropped_presets > 0:
+        # 归一化会丢掉没有 name 的卡（选卡列表按 name 显示，无名卡永远选不到）。丢掉可以，
+        # 静默不行：报告里点名，用户才知道包里那几张人物卡没进来。
+        import_report["warnings"] = [
+            *import_report["warnings"],
+            f"有 {dropped_presets} 张预设角色卡缺少 name，已丢弃；"
+            "请回到素材里补上卡名（或重新解析人物卡）后再打包",
+        ]
+    unparsed_presets = [card for card in preset_cards if card.get("unparsed")]
+    if unparsed_presets:
+        # 只有名字、没有卡面的卡（打包环境没有 xlsx 解析器时 Skill 会这样交付）能用但
+        # 不好用：明确列出来，让用户去站内补，而不是把这批卡当成「已导入」。
+        names = "、".join(str(card.get("name") or "") for card in unparsed_presets[:5])
+        import_report["warnings"] = [
+            *import_report["warnings"],
+            f"有 {len(unparsed_presets)} 张预设角色卡只有文件名（{names}），没有卡面数据；"
+            "请在站内「角色卡 → 导入」里补上这些卡",
+        ]
     scenario["import_report"] = import_report
     store = _store()
     metadata = {
@@ -277,10 +305,14 @@ def _import_scenario_package(raw: bytes, filename: str, selected_ruleset: str = 
             "mode": "package",
             "package_version": package.manifest.get("version"),
             "asset_count": len(package.assets),
+            "preset_characters": len(preset_cards),
             "ruleset_id": decision.ruleset_id,
             "ruleset_source": decision.source,
         },
     )
+    # 预览就是发布时的输入；预设角色卡在 prepare_package_scenario 里已经过了与
+    # ``save_scenario_record → normalize_scenario_payload`` 同一套归一化，所以发布时
+    # 再归一化一次不会改 id，也不会掉卡。
     store.save_intermediate(job["id"], "preview", scenario)
     if narrative is not None:
         store.save_intermediate(job["id"], "narrative", narrative)
@@ -291,6 +323,7 @@ def _import_scenario_package(raw: bytes, filename: str, selected_ruleset: str = 
         用户ID=session.get("user_id"),
         剧本ID=script_id,
         资产数=len(package.assets),
+        预设角色卡=len(preset_cards),
         规则集=decision.ruleset_id,
     )
     return success_response(

@@ -902,6 +902,8 @@ def build_import_report(
     narrative: Mapping[str, Any] | None = None,
     triggers_failed: bool = False,
     warnings: Iterable[Any] | None = None,
+    split_strategy: str | None = None,
+    split_sections: int | None = None,
 ) -> dict[str, Any]:
     """汇总「这次导入产出了什么」，给用户一份可核对清单。
 
@@ -917,11 +919,15 @@ def build_import_report(
         narrative: narrative 数据（``nodes`` / ``triggers``），用于统计资产与触发器。
         triggers_failed: 触发器阶段是否失败（外部包可能自带该标记）。
         warnings: 额外 warning，元素可以是字符串或 ``{"message": ...}`` 形式的 issue。
+        split_strategy: 文档切块策略（``toc`` / ``heading`` / ``fallback``）。
+            非文档导入（剧本包）留空。
+        split_sections: 切块命中的章节数，用来排查「为什么只切出一个块」。
 
     Returns:
         ``{"scenes", "endings", "modules_total", "triggers", "asset_materials",
         "asset_materials_missing", "scenes_without_triggers", "kp_only_modules",
-        "handout_modules", "assets", "triggers_failed", "warnings", "notes"}``。
+        "handout_modules", "assets", "triggers_failed", "split_strategy",
+        "split_sections", "warnings", "notes"}``。
     """
     modules = [
         module
@@ -995,6 +1001,10 @@ def build_import_report(
         "handout_modules": sum(1 for module in modules if _module_type(module) in {"handout", "clue"}),
         "assets": assets,
         "triggers_failed": bool(triggers_failed),
+        # 文档切块策略与命中章节数：切出「只有一个块」时，从这里能看出是
+        # 目录没识别出来（fallback），还是本来就只有一个章节（heading）。
+        "split_strategy": _text(split_strategy) or None,
+        "split_sections": max(0, int(split_sections or 0)),
         "warnings": messages,
         "notes": notes,
     }

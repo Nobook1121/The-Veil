@@ -206,7 +206,14 @@ class ScenarioModel {
      * 之所以要两步而不是先传文件再选：主文档候选只有解压后才知道，而模式/标题等
      * 参数又必须在提交流水线前定下来；`job` 让几百 MB 的压缩包只上传一次。
      */
-    private postArchiveForm(formData: FormData, onProgress?: (value: number) => void): Promise<ScenarioArchiveSelection> {
+    private postArchiveForm(
+        formData: FormData,
+        onProgress?: (value: number) => void,
+        ruleset = "",
+    ): Promise<ScenarioArchiveSelection> {
+        // 导入前选定的规则集：后端写进任务 metadata，流水线建房时按它挑插件。
+        // 空串表示「不指定」，此时请求体与旧版逐字节一致。
+        if (ruleset) formData.append("ruleset", ruleset);
         const xhr = new XMLHttpRequest();
         xhr.onreadystatechange = () => {
             if (xhr.readyState === XMLHttpRequest.OPENED) {
@@ -233,12 +240,21 @@ class ScenarioModel {
         });
     }
 
-    async selectArchivePackage(formData: FormData, onProgress?: (value: number) => void): Promise<ScenarioArchiveSelection> {
-        return this.postArchiveForm(formData, onProgress);
+    /** `ruleset` 为空表示不指定（后端落到默认规则集），非空则作为 `ruleset` 表单字段上传。 */
+    async selectArchivePackage(
+        formData: FormData,
+        onProgress?: (value: number) => void,
+        ruleset = "",
+    ): Promise<ScenarioArchiveSelection> {
+        return this.postArchiveForm(formData, onProgress, ruleset);
     }
 
-    async startArchiveImport(formData: FormData, onProgress?: (value: number) => void): Promise<ScenarioArchiveSelection> {
-        return this.postArchiveForm(formData, onProgress);
+    async startArchiveImport(
+        formData: FormData,
+        onProgress?: (value: number) => void,
+        ruleset = "",
+    ): Promise<ScenarioArchiveSelection> {
+        return this.postArchiveForm(formData, onProgress, ruleset);
     }
     /**
      * 剧本包导入可选的规则集：只需要「规则集」，不像角色卡导入还要选格式。

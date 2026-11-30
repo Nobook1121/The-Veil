@@ -17,6 +17,7 @@
   "modules": [],
   "narrative": {},
   "triggers": [],
+  "preset_characters": [],
   "exclusions": [],
   "worldbook": []
 }
@@ -32,6 +33,44 @@
 | `playerCount` | number | 否 | 推荐人数，默认 1 |
 | `notes` | string | 否 | 导入页说明 |
 | `global_summary` | string | 否 | 全局概要（≤ 1000 字） |
+
+> **归属必须先确认**：每份素材（含地图）都要问用户「只给 KP」还是「可以给玩家」，
+> 只有文件名自带 `kponly` / `仅KP` / `带标注` / `答案` 这类明确字样时才可直接判定。
+
+## preset_characters[]
+
+剧本的**预设角色卡**：开房时玩家可以挑一张开跑的完整角色卡。来源通常是素材包里的
+`.xlsx` / `.xlsm` 人物卡；它们在 `build_package.py` 里被写进包内 `scenario.json` 的
+**顶层** `preset_characters[]`（与 `modules` 同级），站内导入后落到剧本记录的同一个字段。
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `name` | string | 是 | 卡名（≤ 80 字）。**没有 name 的卡会被丢弃**：选卡列表按它显示 |
+| `id` | string | 建议 | 稳定唯一 id，建议 `preset_01`、`preset_02`…。缺省时脚本与站内都按位置补 `preset_XX`；**重复 id 报 ERROR 并丢弃后出现的卡**（房间按 id 绑定，两张同号卡会混成一张） |
+| `rulesetId` | string | 否 | 规则集 id，CoC7 卡为 `coc7` |
+| `playerName` / `era` / `gender` / `age` / `occupationName` / `residence` / `birthplace` | 各种 | 否 | 信封字段，照 xlsx 原样填 |
+| `attributes` | object | 否 | 大写属性键：`STR` `DEX` `POW` `CON` `APP` `EDU` `SIZ` `INT` `LUC` `AGE`（1/5 值、半值由站内派生，不必写） |
+| `maxHp` / `currentHp` / `maxSan` / `initialSan` / `currentSan` / `maxMp` / `currentMp` / `magicPoints` | number | 否 | 生命 / 理智 / 魔法值，照 xlsx |
+| `mov` / `build` / `damageBonus` / `armor` | number \| string | 否 | 派生战斗值 |
+| `creditRating` | number | 否 | 信用评级（其余资产在 `assets` 里） |
+| `skills` | object[] | 否 | `[{"name": "侦查", "value": 50}]` |
+| `weapons` / `equipment` | object[] | 否 | 武器（含命中/伤害）/ 随身物品 `{"name", "quantity", "weight", "notes"}`，照 xlsx |
+| `assets` | object | 否 | 财产：`{"cash": 0, "spendingLevel": 10, "assetsText": "其他资产/生活水平的一句话"}` |
+| `background` | object | 否 | 长文本字段：`story`（背景故事）/ `appearance` / `ideology` / `significantPeople` / `meaningfulLocations` / `treasuredPossessions` / `traits` / `injuriesScars` / `phobiasManias`（另有 `arcaneTomes` / `spells` / `encounters`，留空即可） |
+| `unparsed` | boolean | 否 | 打包环境没有 xlsx 解析器时用：整张卡只有 `{"name": "<文件名>", "unparsed": true}`，导入后需人工补卡面，**不要因此丢掉这份材料** |
+
+字段口径以站内 CoC7 解析器为准：
+`backend/trpg_server/ruleset/coc7/xlsx_import.py::parse_coc7_xlsx`（它直接返回站内角色卡
+的运行时形状，上表就是它的字段）。有解析环境就照它读数；没有就写
+`{"name": "<文件名>", "unparsed": true}`——只写文件名是**可接受的降级**，静默丢弃不是。
+
+硬规则：
+
+- **不进 `modules`**：预设卡不是剧本正文，不产模块、不进知识块、不生成触发器。一旦混进
+  正文，AI KP 在任何检索路径上都能看到玩家的角色卡（剧透 + 数值污染）。
+- **只能靠 zip 交付**：`.veil-scenario.json` 直接导入时站内会重建 scenario 字段，这条
+  字段会被丢掉；`build_package.py` 打 zip 时才会把它写进包内 `scenario.json`。
+- 模板留空的格子保持空 / 0，不要为了「卡看起来完整」按 POW 或随机数补幸运。
 
 ## modules[]
 
@@ -281,6 +320,7 @@
 ```
 manifest.json   # {"format":"veil-scenario-package","version":1,"exported_at":...,"app_version":...}
 scenario.json   # 剧本本体：标题/作者/人数/模块（含正文、可见性、关键词、模块上的 triggers[]）
+                # 以及顶层 preset_characters[]（预设角色卡；没有就是没有，不要写空壳卡）
 narrative.json  # 世界树 + 图谱：nodes[] + edges[]（schema_version 1–2），以及自动揭示用 triggers[]
 assets/...      # 封面、插图、地图与触发器附件，路径相对剧本目录
 README.md       # 可选的人类可读说明
@@ -293,6 +333,9 @@ README.md       # 可选的人类可读说明
 - `narrative.json` 建议存在，且至少有地点节点与 1 条边（空图导入后建不出地图）；
 - 触发器必须在**模块**的 `triggers[]` 上（顶层 `triggers` 不进包）；图片/文件型触发器的
   `asset` 指向的文件必须在包内；
+- 预设角色卡必须在 `scenario.json` 的**顶层** `preset_characters[]`（不是模块、不是顶层
+  `triggers`）；每张卡有 `name`、`id` 唯一，Excel 人物卡解析不了就用
+  `{"name": "<文件名>", "unparsed": true}` 占位；
 - 资源引用一律写包内相对路径（如 `assets/cover.png`），**不要**写 `/assets/scenarios/...`
   站内地址；站内导出时会把站内地址改写成相对路径，导入时再映射回新剧本目录；
 - 不要把 `versions/`、`knowledge-index/` 或运行时房间数据打进包。

@@ -10,6 +10,7 @@
     narrative.json 存在时 schema_version 在 1–2 之间、至少有节点；
     图谱至少有地点节点与一条边（否则导入后建不出地图）；
     触发器统计（模块 ``triggers[]``），图片/文件型触发器的附件在包内；
+    预设角色卡统计（``scenario.preset_characters[]``）：无名卡 / 重复 id / 未解析卡；
     条目路径安全（无绝对路径 / ``..``），解压体积与压缩比正常。
 
 退出码：0 无 ERROR；1 存在 ERROR；2 文件读取失败。
@@ -124,6 +125,31 @@ def main() -> int:
             print(f"节点 {len(nodes)}，边 {len(edges)}")
         else:
             issue("warn", NARRATIVE_NAME, "没有图谱文件；导入后只有剧本模块，没有世界树")
+
+        # 预设角色卡：无名卡在站内选卡列表里无法显示（会被静默丢弃），重复 id 会让两张
+        # 卡混成一张，只有文件名的「未解析」卡能用但没有数值——三种都要在交付前看见。
+        presets = scenario.get("preset_characters") if isinstance(scenario.get("preset_characters"), list) else []
+        valid_presets = [card for card in presets if isinstance(card, dict) and str(card.get("name") or "").strip()]
+        print(f"预设角色卡 {len(valid_presets)}")
+        seen_ids: set[str] = set()
+        unparsed = 0
+        for index, card in enumerate(presets, 1):
+            where = f"{SCENARIO_NAME} preset_characters[{index}]"
+            if not isinstance(card, dict):
+                issue("error", where, "不是对象，站内导入会丢弃这张卡")
+                continue
+            name = str(card.get("name") or "").strip()
+            if not name:
+                issue("error", where, "缺少 name，站内导入会静默丢弃这张卡")
+            card_id = str(card.get("id") or "").strip()
+            if card_id and card_id in seen_ids:
+                issue("error", where, f"id={card_id} 与前面的卡重复；房间按 id 绑定预设卡，会混成一张")
+            if card_id:
+                seen_ids.add(card_id)
+            if card.get("unparsed"):
+                unparsed += 1
+        if unparsed:
+            issue("warn", SCENARIO_NAME, f"{unparsed} 张预设角色卡只有文件名（unparsed），导入后需要补卡面数据")
 
         assets = [name for name in names if name not in {MANIFEST_NAME, SCENARIO_NAME, NARRATIVE_NAME, README_NAME} and not name.endswith("/")]
         print(f"资源 {len(assets)}")

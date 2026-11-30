@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import re
 import zipfile
 from dataclasses import dataclass
@@ -21,6 +22,23 @@ except ImportError:  # pragma: no cover
 
 
 SUPPORTED_SCENARIO_EXTENSIONS = {".doc", ".docx", ".pdf", ".txt", ".md", ".markdown", ".text"}
+
+logger = logging.getLogger(__name__)
+
+# 「目录」段落识别：整行只有目录标题（PDF 抽取常带全角空格与【】包裹）。
+_TOC_HEADING_RE = re.compile(
+    r"^[【\[（(]?\s*(?:目\s*录(?:页)?|contents?(?:\s*table)?|table\s+of\s+contents)\s*[】\]）)]?[:：]?$",
+    re.IGNORECASE,
+)
+# 点线：连续 3 个以上 `.`/`．`/`·`，或任意长度的 `…`（一个 `…` 本身就是省略号）。
+_TOC_LEADER_RE = re.compile(r"(?:\.{3,}|．{3,}|·{3,}|…+)")
+# 「目录」里允许出现的页码行（`3`、`- 3 -`、`第 3 页`）。
+_TOC_PAGE_NUMBER_RE = re.compile(r"^[-—\s]*(?:第\s*)?\d{1,4}\s*(?:页)?[-—\s]*$")
+_TOC_PLAIN_MAX_CHARS = 30
+_TOC_PLAIN_MIN_ENTRIES = 3
+# 短语行里出现这些标点就不再像章节名（`。，；！？`），`：` 例外——
+# 「起点：波浪起伏的水面」这类目录条目本身带冒号。
+_TOC_PLAIN_FORBIDDEN = "。，；！？,;!?\"“”"
 
 
 class ScenarioDocumentError(ValueError):
@@ -50,6 +68,9 @@ class DocumentChunk:
     page: int | None = None
     page_end: int | None = None
     chapter_path: list[str] | None = None
+    # 「这一块是怎么切出来的」：toc（目录）/ heading（标题）/ fallback（整篇兜底）。
+    # 直接导入把它写进导入报告，好排查「为什么只切出一个块」。
+    split_strategy: str | None = None
 
 
 def validate_scenario_upload(filename: str, size: int, max_bytes: int) -> str:
@@ -178,6 +199,241 @@ def parse_scenario_document(raw: bytes, filename: str, ocr_provider=None) -> Par
     return _text_document(raw, filename)
 
 
+# ---------------------------------------------------------------------------
+# 目录（TOC）切分
+#
+# 真实 CoC 模组 PDF 多数没有 Markdown 标题，只有一页「目录」。按标题切块会把整本
+# 书切成一个巨型块，模型与检索都吃不下；而这些书的目录页恰好给出了章节边界。
+# 这一层只做「确定性」切分：先从目录页收集条目名，再在正文里找这些名字单独成行
+# 的位置，按出现顺序切片。任何一步对不上就返回空，由调用方回退到原有逻辑。
+# ---------------------------------------------------------------------------
+
+
+def _strip_leading_numbering(text: str) -> str:
+    """去掉行首的 Markdown ``#`` 与编号（``1.`` / ``（二）`` / ``第一章``）。"""
+    value = text.lstrip("#").strip()
+    value = re.sub(r"^第\s*[0-9一二三四五六七八九十百千零两]+\s*[章节幕场回部篇卷、,，:：.．]\s*", "", value)
+    # 括号编号（`（三）结局`、`【2】背景`）与裸编号（`1. 简介`、`二、导入`）。
+    value = re.sub(r"^[（(【\[]\s*[0-9一二三四五六七八九十百]+\s*[）)】\]]\s*[\.．、,，:：]?\s*", "", value)
+    value = re.sub(r"^[0-9一二三四五六七八九十百]+\s*[\.．、,，:：)）]\s*", "", value)
+    return value.strip()
+
+
+def _normalize_title(text: str) -> str:
+    """把目录条目 / 正文标题行归一成可比对的键（去编号、去点线、去标点）。"""
+    value = _TOC_LEADER_RE.split(_strip_leading_numbering(str(text or "")), maxsplit=1)[0]
+    value = re.sub(r"[\s\u3000]+", "", value)
+    return value.strip(" .．。·、,，:：;；-—_").casefold()
+
+
+def _toc_entry_from_dots(raw: str) -> str | None:
+    """点线条目：``简介 ....... 3`` -> ``简介``；没有点线返回 None。"""
+    if not _TOC_LEADER_RE.search(raw):
+        return None
+    name = _TOC_LEADER_RE.split(raw, maxsplit=1)[0]
+    name = name.strip(" .．·　")
+    if not _normalize_title(name):
+        return None
+    return name
+
+
+def _toc_entry_plain(raw: str) -> str | None:
+    """无点线目录条目：短、不像句子、不是页码，也没有点线。"""
+    value = raw.strip()
+    if not value or _TOC_LEADER_RE.search(value):
+        return None
+    if _TOC_PAGE_NUMBER_RE.match(value) or _heading(value):
+        return None
+    if len(value) > _TOC_PLAIN_MAX_CHARS:
+        return None
+    if any(mark in value for mark in _TOC_PLAIN_FORBIDDEN):
+        return None
+    return value if _normalize_title(value) else None
+
+
+def _scan_toc_region(lines: list[str], start: int) -> tuple[list[str], int]:
+    """从目录标题的下一行开始扫描，返回 (条目名, 目录段落结束行号)。"""
+    dotted: list[str] = []
+    end = start
+    misses = 0
+    index = start
+    while index < len(lines):
+        raw = lines[index].strip()
+        if not raw:
+            # PDF 分栏/分页会在目录中间留空行，不因此判定目录结束。
+            index += 1
+            continue
+        if _heading(raw):
+            break
+        name = _toc_entry_from_dots(raw)
+        if name is None:
+            # 目录里夹的页码（`5`）容忍一次，连续两行对不上就认为目录段落结束。
+            misses += 1
+            if misses >= 2:
+                break
+            index += 1
+            continue
+        misses = 0
+        dotted.append(name)
+        end = index + 1
+        index += 1
+    if len(dotted) >= 2:
+        return dotted, end
+
+    # 没有点线时：整段连续 3 行以上都是短语，也当作目录。没有点线可依，空行就是
+    # 段落边界——否则紧接着目录的第一个正文章节标题会被一起吞进目录。
+    plain: list[str] = []
+    plain_end = start
+    index = start
+    while index < len(lines):
+        raw = lines[index].strip()
+        if not raw:
+            if plain:
+                break
+            index += 1
+            continue
+        name = _toc_entry_plain(raw)
+        if name is None:
+            break
+        plain.append(name)
+        plain_end = index + 1
+        index += 1
+    if len(plain) >= _TOC_PLAIN_MIN_ENTRIES:
+        return plain, plain_end
+    return [], start
+
+
+def _find_toc(lines: list[str]) -> tuple[list[str], int] | None:
+    """定位目录段落，返回 (条目名, 正文起始行号)；没有目录返回 None。"""
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped or not _TOC_HEADING_RE.match(stripped):
+            continue
+        entries, end = _scan_toc_region(lines, index + 1)
+        if len(entries) >= 2:
+            return entries, end
+    return None
+
+
+def detect_toc(lines: list[str]) -> list[str]:
+    """识别文档目录页，返回其中的章节条目名（按出现顺序）。
+
+    支持两种版式：
+
+    - 点线目录：``简介 ......................... 3``（连续 3 个以上 ``.``/``．``/``·``
+      或任意长度 ``…`` 前面的部分即章节名）；
+    - 无点线目录：``目录`` 之后连续 3 行以上都是短语（≤30 字、不像句子、不是页码）。
+
+    找不到「目录 / 目录页 / Contents」标记时返回空列表。
+    """
+    found = _find_toc(list(lines))
+    return list(found[0]) if found else []
+
+
+def _split_by_toc(lines: list[str], toc: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
+    """按目录条目切段，返回 (``[(标题, 正文)]``, 未命中的目录项)。"""
+    if not toc:
+        return [], []
+    found = _find_toc(lines)
+    # 目录段落自身也含条目名，切分必须从目录之后开始。
+    start = found[1] if found else 0
+    matches: list[tuple[int, str]] = []
+    missing: list[str] = []
+    cursor = start
+    for entry in toc:
+        key = _normalize_title(entry)
+        if not key:
+            continue
+        hit = None
+        for index in range(cursor, len(lines)):
+            if _normalize_title(lines[index]) == key:
+                hit = index
+                break
+        if hit is None:
+            missing.append(entry)
+            continue
+        matches.append((hit, entry))
+        cursor = hit + 1
+    if len(matches) < 2:
+        return [], missing
+
+    sections: list[tuple[str, str]] = []
+    for position, (hit, title) in enumerate(matches):
+        end = matches[position + 1][0] if position + 1 < len(matches) else len(lines)
+        body = "\n".join(lines[hit + 1 : end]).strip()
+        sections.append((title, body))
+
+    total = sum(len(line.strip()) for line in lines[start:])
+    covered = sum(len(body) for _, body in sections)
+    # 命中的章节必须覆盖目录之后的大半正文，否则说明命中的是零星同名行，
+    # 切出来会丢掉整本书，宁可回退到原有逻辑。
+    if total <= 0 or covered * 2 <= total:
+        return [], missing
+    return sections, missing
+
+
+def split_by_toc(lines: list[str], toc: list[str]) -> list[tuple[str, str]]:
+    """按目录条目把正文切成 ``[(标题, 正文)]``；切不动时返回空列表。
+
+    规则：目录名必须在「目录段落之后」作为独立行出现（允许行首编号，如 ``1.``、
+    ``第一章``），按出现顺序切片；对不上的目录项跳过并记一条 warning。至少命中
+    2 项且覆盖目录之后正文的 50% 以上才算成功。
+    """
+    sections, missing = _split_by_toc(list(lines), list(toc))
+    for entry in missing:
+        logger.warning("scenario_document.toc_entry_missing entry=%s", entry)
+    return sections
+
+
+def _split_oversized(text: str, limit: int) -> list[str]:
+    """把超长正文按自然段边界（空行）切成不超过 ``limit`` 的片段。"""
+    if limit <= 0:
+        return [text] if text.strip() else []
+    pieces: list[str] = []
+    current: list[str] = []
+    for line in text.splitlines():
+        current.append(line)
+        if len("\n".join(current)) < limit:
+            continue
+        split_at = None
+        for index in range(len(current) - 1, 0, -1):
+            if not current[index].strip():
+                split_at = index
+                break
+        if split_at is not None and split_at >= len(current) // 3:
+            tail = current[split_at + 1 :]
+            del current[split_at:]
+            pieces.append("\n".join(current).strip())
+            current = tail
+        else:
+            pieces.append("\n".join(current).strip())
+            current = []
+    if current:
+        pieces.append("\n".join(current).strip())
+    return [piece for piece in pieces if piece]
+
+
+def _chunk_by_toc(lines: list[str], target_max: int) -> list[DocumentChunk]:
+    """目录切分为语义块；目录缺失/对不上时返回空列表（交给调用方回退）。"""
+    toc = detect_toc(lines)
+    if len(toc) < 2:
+        return []
+    sections, missing = _split_by_toc(lines, toc)
+    for entry in missing:
+        logger.warning("scenario_document.toc_entry_missing entry=%s", entry)
+    if not sections:
+        return []
+    chunks: list[DocumentChunk] = []
+    for title, body in sections:
+        for piece in _split_oversized(body, target_max) or [""]:
+            # 每块自带章节标记：续块被检索命中时也说得清自己属于哪一章。
+            text = f"【{title}】\n{piece}" if piece else f"【{title}】"
+            chunks.append(
+                DocumentChunk(f"chunk-{len(chunks) + 1:04d}", text, None, None, [title], "toc")
+            )
+    return chunks
+
+
 def chunk_parsed_document(document: ParsedDocument, target_min: int = 800, target_max: int = 800, overlap: int = 150) -> list[DocumentChunk]:
     """按标题把文档切分为语义块（一个场景/章节一个块）。
 
@@ -188,9 +444,22 @@ def chunk_parsed_document(document: ParsedDocument, target_min: int = 800, targe
 
     ``target_max`` 是「子块」上限：同一章节被拆出的多个子块共享同一
     ``chapter_path``，检索命中后可据此回填整章上下文。
+
+    切块策略按顺序尝试，结果记录在每个块的 ``split_strategy`` 上：
+
+    - ``toc``：没有标题（或只有 1 个标题）时，先用目录页做确定性切分；
+    - ``heading``：标题数量足够，按标题切；
+    - ``fallback``：既没有可用的标题也没有可用的目录，整篇兜底切（按长度断句）。
     """
     if not document.markdown.strip():
         return []
+    lines = document.markdown.splitlines()
+    heading_lines = sum(1 for line in lines if _heading(line))
+    if heading_lines <= 1:
+        toc_chunks = _chunk_by_toc(lines, target_max)
+        if toc_chunks:
+            return toc_chunks
+    strategy = "heading" if heading_lines > 1 else "fallback"
     chunks: list[DocumentChunk] = []
     current: list[str] = []
     section_title: str | None = None
@@ -206,10 +475,12 @@ def chunk_parsed_document(document: ParsedDocument, target_min: int = 800, targe
             # 被继续切分的续块不含标题行，补上所属章节，保证每块自带语境。
             if marker and not first_line.startswith(marker[:12]):
                 text = f"【{marker}】\n{text}"
-            chunks.append(DocumentChunk(f"chunk-{len(chunks)+1:04d}", text, None, None, chapter_path))
+            chunks.append(
+                DocumentChunk(f"chunk-{len(chunks)+1:04d}", text, None, None, chapter_path, strategy)
+            )
         current.clear()
 
-    for line in document.markdown.splitlines():
+    for line in lines:
         # 标题行作为新的场景/章节起点；首个标题之前的内容自成一块。
         if _heading(line):
             flush()

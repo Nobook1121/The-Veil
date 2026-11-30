@@ -9,6 +9,8 @@ class ScenarioController {
     private readonly reviewingJobs = new Set<string>();
     /** 导入剧本包前选定的规则集；null 表示还没选过（下次上传前要补弹选择框）。 */
     private pendingBundleRuleset: string | null = null;
+    /** 素材包导入前选定的规则集，只对紧接着的那一次上传生效。 */
+    private pendingArchiveRuleset: string | null = null;
 
     constructor() {
         this.model = new ScenarioModel();
@@ -158,9 +160,27 @@ class ScenarioController {
         inputElement("importScenarioDocumentFile")?.click();
     }
 
-    /** 素材包（zip/7z）与单文档导入共用同一套前置检查：没有冲突草稿才可以往下走。 */
+    /**
+     * 导入素材包（zip/7z）的入口：先选规则集，再弹文件选择框。
+     *
+     * 素材包里没有剧本包的 `scenario.ruleset_id` 声明，但导入后会产出剧本、世界书与
+     * 预设人物卡，房间仍然按规则集挑插件——所以和剧本包一样，选文件之前先把规则集
+     * 问清楚。取消规则集选择即中止整条流程，不再弹文件框。
+     */
     private async onImportScenarioArchiveClick(): Promise<void> {
         if (!(await this.prepareDocumentImport("请先完成或舍弃当前草稿，再导入新的素材包"))) return;
+        const selection = await this.view.showBundleImportRulesetChoice(
+            () => this.model.listScenarioImportRulesets(),
+            {
+                title: "导入素材包",
+                intro: "先选这个素材包使用的<b>规则集</b>，再选素材包文件（.zip / .7z）。导入后开房时，房间按它挑规则书插件，角色卡、检定与战斗都跟着它走。",
+                pickLabel: "选择素材包文件",
+                hint: "素材包里没有规则集声明，这里选的就是最终结果；选错了可以在导入前取消。",
+                emptyError: "服务端没有可用的规则集，无法导入素材包。",
+            }
+        );
+        if (!selection) return;
+        this.pendingArchiveRuleset = selection.ruleset;
         inputElement("importScenarioArchiveFile")?.click();
     }
 
@@ -198,6 +218,10 @@ class ScenarioController {
      * 几百 MB 的原始模组包因此不会被「先选后传」传两遍，解压结果也留在任务目录里。
      */
     private async onImportScenarioArchive(file: File): Promise<void> {
+        // 规则集只对紧接着的这一次上传生效（与剧本包口径一致）：入口弹窗选过就用它，
+        // 用完即清，避免下一次导入悄悄沿用上一次的选择。
+        const ruleset = this.pendingArchiveRuleset || "";
+        this.pendingArchiveRuleset = null;
         const lower = file.name.toLowerCase();
         if (!lower.endsWith(".zip") && !lower.endsWith(".7z")) {
             this.view.showMessage("素材包仅支持 .zip 与 .7z；单份文档请用「导入剧本文档」", true);
@@ -213,9 +237,11 @@ class ScenarioController {
             const selecting = new FormData();
             selecting.append("file", file, file.name);
             selecting.append("select", "1");
-            selection = await this.model.selectArchivePackage(selecting, (value) => {
-                this.view.updateConversionProgress(0, "active", `已上传 ${Math.round(value)}%`);
-            });
+            selection = await this.model.selectArchivePackage(
+                selecting,
+                (value) => this.view.updateConversionProgress(0, "active", `已上传 ${Math.round(value)}%`),
+                ruleset
+            );
         } catch (error) {
             this.view.updateConversionProgress(1, "error", scenarioErrorMessage(error));
             await new Promise((resolve) => window.setTimeout(resolve, 500));
@@ -308,7 +334,7 @@ class ScenarioController {
             submitting.append("playerCount", String(metadata.playerCount));
             submitting.append("description", metadata.description);
             submitting.append("autoPublish", metadata.autoPublish ? "1" : "");
-            const started = await this.model.startArchiveImport(submitting);
+            const started = await this.model.startArchiveImport(submitting, undefined, ruleset);
             jobId = started.jobId;
             const finished = await this.model.waitForImportJob(started.jobId, (progress) => {
                 this.importJobStates.set(progress.id, progress.status);

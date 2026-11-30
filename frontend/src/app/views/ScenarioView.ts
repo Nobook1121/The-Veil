@@ -583,35 +583,46 @@ class ScenarioView {
     }
 
     /**
-     * 导入剧本包前先选规则集（与角色卡导入弹窗同一套样式：先选规则集，再选文件）。
+     * 导入剧本包 / 素材包前先选规则集（与角色卡导入弹窗同一套样式：先选规则集，再选文件）。
      *
      * 剧本包本身带着剧本、图谱与角色卡，房间完全靠 `scenario.ruleset_id` 挑规则书
-     * 插件；导入时不确认规则集，导完才会发现房间跑不起来。这里不改包内容，只是
-     * 把「这个包属于哪套规则书」在导入前问清楚，包内声明与之不一致时后端会拒绝。
+     * 插件；导入时不确认规则集，导完才会发现房间跑不起来。素材包虽然不含剧本包
+     * 声明，但同样会产出剧本、世界书与预设卡，规则集一样得先定下来。这里不改包
+     * 内容，只是把「这个包属于哪套规则书」在导入前问清楚，包内声明与之不一致时
+     * 后端会拒绝。
      *
      * 规则集清单由调用方注入（`loadRulesets`），弹窗只负责渲染与选择——接口访问留在
-     * model 里，视图不直接认识这个端点。
+     * model 里，视图不直接认识这个端点。`options` 只换文案（剧本包 / 素材包各一套），
+     * 交互与校验完全共用。
      *
      * 返回 `null` 表示用户取消（调用方不要再弹文件选择框）。
      */
     showBundleImportRulesetChoice(
-        loadRulesets: () => Promise<ScenarioImportRuleset[]>
+        loadRulesets: () => Promise<ScenarioImportRuleset[]>,
+        options: ScenarioRulesetChoiceOptions = {}
     ): Promise<ScenarioBundleImportSelection | null> {
+        const title = options.title || "导入剧本包";
+        const intro = options.intro
+            || "先选这个剧本包使用的<b>规则集</b>，再选剧本包文件。导入后开房时，房间按它挑规则书插件，角色卡、检定与战斗都跟着它走。";
+        const pickLabel = options.pickLabel || "选择剧本包文件";
+        const readyHint = options.hint
+            || "剧本包里已经声明了规则集：与这里选择不一致时会被拒绝导入，并告诉你包里是什么。";
+        const emptyError = options.emptyError || "服务端没有可用的规则集，无法导入剧本包。";
         return new Promise((resolve) => {
             const modal = document.createElement("div");
             modal.className = "modal fade";
             modal.innerHTML = `<div class="modal-dialog modal-dialog-centered"><div class="modal-content"><div class="modal-header">
-                <h5 class="modal-title">导入剧本包</h5>
+                <h5 class="modal-title">${scenarioEscapeHtml(title)}</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div><div class="modal-body">
-                <p class="mb-2">先选这个剧本包使用的<b>规则集</b>，再选剧本包文件。导入后开房时，房间按它挑规则书插件，角色卡、检定与战斗都跟着它走。</p>
+                <p class="mb-2">${intro}</p>
                 <div class="alert alert-warning" data-bundle-ruleset-error hidden></div>
                 <label class="form-label" for="scenarioBundleImportRuleset">规则集</label>
                 <select class="form-select" id="scenarioBundleImportRuleset" data-bundle-ruleset disabled></select>
                 <p class="scenario-import-meta-hint mt-2 mb-0" data-bundle-ruleset-hint>正在读取可用的规则集…</p>
             </div><div class="modal-footer">
                 <button class="btn btn-secondary" data-bundle-action="cancel">取消</button>
-                <button class="btn btn-primary" data-bundle-action="pick" disabled>选择剧本包文件</button>
+                <button class="btn btn-primary" data-bundle-action="pick" disabled>${scenarioEscapeHtml(pickLabel)}</button>
             </div></div></div>`;
             document.body.appendChild(modal);
             const instance = new bootstrap.Modal(modal, { backdrop: "static" });
@@ -639,7 +650,7 @@ class ScenarioView {
                 .then((loaded) => {
                     const items = loaded.filter((entry) => entry && entry.id && entry.available !== false);
                     if (!items.length) {
-                        showError("服务端没有可用的规则集，无法导入剧本包。");
+                        showError(emptyError);
                         if (hint) hint.textContent = "请先在管理端的规则书设置里启用一套规则集。";
                         return;
                     }
@@ -651,9 +662,7 @@ class ScenarioView {
                         select.disabled = false;
                     }
                     if (pickButton) pickButton.disabled = false;
-                    if (hint) {
-                        hint.textContent = "剧本包里已经声明了规则集：与这里选择不一致时会被拒绝导入，并告诉你包里是什么。";
-                    }
+                    if (hint) hint.textContent = readyHint;
                 })
                 .catch((error: unknown) => {
                     showError(`无法读取可用的规则集：${scenarioViewErrorMessage(error)}`);

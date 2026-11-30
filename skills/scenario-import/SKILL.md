@@ -52,6 +52,7 @@ python scripts/build_package.py 剧本名.veil-scenario.json \
 | `manifest.json` | 存在；`format == "veil-scenario-package"`；`version <= 1` |
 | `scenario.json` | 存在；有 `title`；`modules` 至少 1 个 |
 | 触发器 | 写在场景模块的 `triggers[]` 上（顶层 `triggers` 不进包，必须投影）；每条有 `id`、`keyword`、`content_mode` |
+| `preset_characters`（可选） | 写在 `scenario.json` 顶层；每张卡有 `name`、`id` 唯一。Excel 人物卡只能落在这里：解析不了就写 `{"name": "<文件名>", "unparsed": true}`，不许丢 |
 | `narrative.json` | 建议存在；`schema_version` 在 1–2；至少有地点节点，且至少 1 条边 |
 | 资源 | 若 `scenario.json` 写了 `cover`，该文件必须在包内；触发器 `asset` 指向的文件必须在包内；引用一律用包内相对路径（如 `assets/cover.png`），不要写 `/assets/scenarios/...` 站内地址 |
 | 条目路径 | 不能有绝对路径或 `..`；整包解压体积不宜超过 256 MiB |
@@ -71,26 +72,33 @@ python scripts/build_package.py 剧本名.veil-scenario.json \
    解压到临时目录，不要就地解压，也不要改动用户的原文件。
 2. **列出完整文件清单**：文件名、类型、大小，一张表。逐份都要出现，一个都不能少。
 3. **给每份文件归类**：剧本正文 / 触发器清单 / 带标注地图 / KP 笔记 / 玩家 handout /
-   插图 / 视频 / 其它。归不了类也要写「待确认」，不许默默跳过——一张手写便条可能正是
-   玩家 handout，一张截图可能正是触发器，一段「看着像废话」的 txt 可能是 KP 时间线。
+   人物卡（Excel 角色卡）/ 插图 / 视频 / 其它。归不了类也要写「待确认」，不许默默跳过——
+   一张手写便条可能正是玩家 handout，一张截图可能正是触发器，一段「看着像废话」的 txt
+   可能是 KP 时间线，一个 `.xlsx` 可能是四个玩家的人物卡。
 4. 记下每份文件的路径：后面 `--assets` 要原样复制原图、原文件。
 
 ### 阶段 1：逐份确认归属（KP 资料 vs 玩家 handout）
 
-对每一份补充材料都问用户一句：**「这份是给 KP 的参考资料，还是给玩家看的线索？」**
+**每一份素材都要确认归属，地图也不例外。** 只有文件名本身就写着归属（`kponly`、`KP-only`、
+`仅KP`、`GM`、`主持人`、`带标注`、`答案`、`真相`、`剧透` 等明确字样）时，才可以不提问直接判定。
 
-- **有交互式提问工具**（harness 的提问/确认工具，或任何 ask 类工具）就用它：**一次问一批**，
-  把本轮所有待定的文件列成一份清单一起问，不要一条一条打断用户。
-- **没有提问工具**时，按文件名与内容猜，并且**在最终报告里列出你的猜测**让用户核对：
+- **有提问工具就用**（harness 自带的提问/确认工具、`AskUserQuestion`、或任何 ask 类工具）。
+  一次问一批：把本轮所有待定文件列成清单，请用户逐份回答「只给 KP」还是「可以给玩家」。
+  **不要**因为「看起来像玩家 handout」就跳过提问——一张没有标记的地图既可能是玩家版，
+  也可能是 KP 标注版，猜错就是剧透整个剧本。
+- **文件名已明确**的，在报告里写清「判定依据：文件名含 xxx」，让用户能复核。
+- **真的没有提问工具**（纯命令行、无人值守）才退回猜测，并且必须在最终报告里
+  逐份列出「文件名 → 我猜的归属 → 猜测依据」，标明这些都需要人工复核。
 
-| 线索 | 倾向 |
+| 文件名线索 | 可否直接判定 |
 | --- | --- |
-| 文件名含 `KP` / `DM` / `GM` / `主持人` / `带标注` / `答案` / `真相` / `剧透` / `时间线` / `NPC关系` | KP 侧 |
-| 文件名含 `handout` / `玩家` / `线索` / `信件` / `剪报` / `告示` / `通缉令` / `菜单` / `邀请函` | 玩家 handout |
-| 地名 + `地图` / `map` / `平面图`（无「带标注/答案」） | 玩家可见地图 |
-| 拿不准 | 先归 KP 侧（少泄露比多泄露安全），并标「待确认」 |
+| 含 `kponly` / `KP-only` / `仅KP` / `KP专用` / `DM` / `GM` / `主持人` / `带标注` / `答案` / `真相` / `剧透` / `时间线` / `NPC关系` | 可直接判为 KP 侧 |
+| 含 `handout` / `玩家版` / `玩家` / `线索` / `信件` / `剪报` / `告示` / `通缉令` / `菜单` / `邀请函` | 可直接判为玩家可见 |
+| 只有地名 + `地图` / `map` / `平面图`（没有 `带标注` / `答案`） | **不能直接判定，必须问** |
+| 无归属字样的图片、截图、便条、xlsx、视频 | **必须问** |
 
 判错的代价是不对称的：把 KP 资料当 handout 会**剧透整个剧本**，反过来只是 KP 少一份参考。
+所以「问一句」永远比「猜一个」便宜。
 
 ### 阶段 2：按素材类型处理
 
@@ -100,6 +108,7 @@ python scripts/build_package.py 剧本名.veil-scenario.json \
 | 触发器是**图片**（截图、手写卡片、表格照片） | 识图，写一句简短描述作为该触发器的 `content`（图片型触发器也可用 `note` 说明）；原图放进 `assets/` 并在触发器里用 `asset` 引用 |
 | 触发器是 **PDF / docx** | 通读后**按条目拆分**：一条触发器只讲一件事（一封信 / 一条口供 / 一张告示）；不要整份塞进一条触发器 |
 | 触发器是**视频** | 先按阶段 2.1 处理；解析不了就用文件名占位（见下） |
+| 人物卡（`.xlsx` / `.xlsm` 角色卡） | 解析成顶层 `preset_characters[]`（见阶段 2.2）；**不是**普通补充材料，**不进**模块 |
 | 带标注的地图 | 见阶段 4「KP 侧资料」 |
 | KP 笔记 / 时间线 / NPC 关系 | 见阶段 4「KP 侧资料」 |
 | 玩家 handout 文件 | 见阶段 5「玩家 handout」 |
@@ -120,6 +129,54 @@ python scripts/build_package.py 剧本名.veil-scenario.json \
    用户同意后再解析：把画面/字幕里的线索写成触发器（条件判不出就 `manual` + `note`）。
 2. 没有解析能力，就直接按上面的占位写法落盘，并在**报告里写明「未解析」**，
    不要假装已经看过视频内容。
+
+#### 阶段 2.2 人物卡（`.xlsx` / `.xlsm`）：写进 `preset_characters[]`
+
+玩家/作者整理剧本时经常连**填好的 Excel 人物卡**一起给过来。它的归宿是剧本包顶层
+`preset_characters[]`——站内导入后变成剧本的预设角色卡，开房时玩家可以挑一张开跑。
+
+三条硬规则：
+
+1. **不是普通补充材料**：不要塞进 `modules`，不要写成 KP 笔记，也不要登记触发器；
+2. **不进知识块**：预设卡是房间开局的取值来源，与模块/世界书/触发器无关。一旦混进
+   正文，AI KP 在任何检索路径上都能看到玩家的角色卡（剧透 + 数值污染）；
+3. **解析不了也必须留痕**：把原文件放进 `--assets` 目录，并在 `preset_characters[]` 里
+   留一条 `{"name": "<文件名>", "unparsed": true}`，让站内导入后再解析。**不要静默丢掉
+   这份材料**——用户以为卡带上了，实际一张都没有，是最难发现的交付事故。
+
+一张卡就是一个站内角色卡对象，`name` 必填、`id` 建议写死（`preset_01`、`preset_02`…；
+缺 `id` 时脚本按位置补，站内导入也按同一规则补）：
+
+```json
+"preset_characters": [
+  {
+    "id": "preset_01",
+    "name": "古董商",
+    "rulesetId": "coc7",
+    "occupationName": "古董商",
+    "age": 39,
+    "attributes": {"STR": 65, "DEX": 75, "POW": 55, "CON": 55, "APP": 60, "EDU": 75,
+                   "SIZ": 55, "INT": 55, "LUC": 0, "AGE": 39},
+    "maxHp": 11, "currentHp": 11, "initialSan": 55, "currentSan": 55,
+    "skills": [{"name": "会计", "value": 25}, {"name": "侦查", "value": 50}],
+    "weapons": [], "equipment": [], "assets": {"cash": 0, "spendingLevel": 10},
+    "background": {"story": "…", "ideology": "…", "significantPeople": "…"}
+  }
+]
+```
+
+字段口径以站内 CoC7 解析器为准（`backend/trpg_server/ruleset/coc7/xlsx_import.py` 的
+`parse_coc7_xlsx`）：`name` / `playerName` / `era` / `gender` / `age` /
+`occupationName` / `residence` / `birthplace` / `attributes`（STR/DEX/POW/CON/APP/EDU/
+SIZ/INT/LUC/AGE）/ `maxHp` `currentHp` / `maxSan` `initialSan` `currentSan` /
+`maxMp` `currentMp` `magicPoints` / `mov` `build` `damageBonus` `armor` /
+`creditRating` / `skills[]` / `weapons[]` / `equipment[]` / `assets[]` / `background`。
+有 xlsx 解析环境时就按这套字段读数（模板没填的格子留空，不要自己按 POW 给幸运补值）；
+没有解析环境时只写 `name`（文件名）+ `unparsed: true`，其余留给站内。
+
+> 交付物是 zip 时预设卡一定带得上（`build_package.py` 把它写进包内 `scenario.json`）。
+> 只交单个 `.veil-scenario.json` 时这条字段会被站内 JSON 导入路径丢掉——有预设卡就必须
+> 交付 zip。
 
 ### 阶段 3：通读剧本正文，剔除无关内容
 
@@ -333,6 +390,8 @@ python scripts/validate_package.py 剧本名.veil-scenario.zip
   改挂场景、`audience`/`once`/条件降级是 **WARN**，要逐条解释。
 - 它同时检查「资产无主」：物品/NPC 没有 `contains` / `inhabits` 归属边时按 WARN 报告，
   应补边而不是删节点。
+- 预设角色卡（`preset_characters`）也在同一份检查里：缺 `name`、`id` 重复是 **ERROR**
+  （那张卡会被丢弃），缺 `id` 自动补 `preset_XX`、只有文件名的 `unparsed` 卡是 **WARN**。
 - 两条命令的退出码非 0 就代表还有 ERROR，不要交付。
 
 ### 阶段 8：导入报告（必须给用户）
@@ -347,10 +406,15 @@ python scripts/validate_package.py 剧本名.veil-scenario.zip
                                              （KP 侧材料**不**生成触发器）
   - 邀请函.png            玩家 handout    → handout 模块 1 + 触发器 1（content_mode=image, template=invitation）
   - 玩家来信.txt          玩家 handout    → handout 模块 1，纯文本 → **不**生成触发器
+  - 古董商.xlsx           人物卡          → preset_characters 1 张（preset_01 古董商，含属性/技能）
+                                              **不**进模块、**不**进知识块、**不**生成触发器
+  - 海洋生物学家.xlsx     人物卡（未解析）→ preset_characters 1 张（name=海洋生物学家.xlsx, unparsed）
+                                              站内导入后需人工补卡面
 
-统计：场景 5 / 触发器 10（素材 1 + 外部清单 9）/ KP 资料 3 / 玩家 handout 2 / 视频 1（未解析）
+统计：场景 5 / 触发器 10（素材 1 + 外部清单 9）/ KP 资料 3 / 玩家 handout 2 / 预设角色卡 2 / 视频 1（未解析）
 自检：validate_bundle ERROR 0、WARN 2（逐条解释：…）；validate_package ERROR 0
-猜测归属（请核对）：xxx.txt 我按 KP 侧处理；yyy.png 我按玩家 handout 处理
+归属判定（逐份写依据）：xxx.txt 文件名含「仅KP」→ KP 侧；yyy.png 我问过用户 → 玩家可见；
+                    zzz.png 用户未答且无标记 → 暂按 KP 侧，待确认
 未覆盖：<视频未解析 / 缺失的原文页 / 需要用户补的信息>
 ```
 

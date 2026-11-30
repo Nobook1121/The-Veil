@@ -5,10 +5,15 @@
     python validate_bundle.py bundle.json
     python validate_bundle.py bundle.json --fix -o fixed.json
 
-除了模块/图谱校验，这里还负责把顶层 ``triggers[]`` 投影到
-``modules[<scene>].triggers[]`` 与 ``narrative.triggers[]``（规则与站内
-``backend/trpg_server/scenario_triggers.py`` 一致，但本脚本不 import 后端，
-要能脱离站点独立运行）。少了这步投影，打成 zip 后触发器会整份丢失。
+除了模块/图谱校验，这里还负责：
+
+- 把顶层 ``triggers[]`` 投影到 ``modules[<scene>].triggers[]`` 与
+  ``narrative.triggers[]``（规则与站内 ``backend/trpg_server/scenario_triggers.py``
+  一致，但本脚本不 import 后端，要能脱离站点独立运行）。少了这步投影，打成 zip 后
+  触发器会整份丢失。
+- 归一化顶层 ``preset_characters[]``（预设角色卡）：补 ``preset_01`` 这类稳定 id、
+  ``name`` 缺失或 ``id`` 重复的坏卡记 ERROR 并丢弃。预设卡不是普通补充材料，不进
+  模块/知识块/触发器，规则见 :func:`normalize_preset_characters`。
 
 退出码：0 无 ERROR；1 存在 ERROR；2 文件/JSON 读取失败。
 """
@@ -38,6 +43,10 @@ TRIGGER_CONDITION_KINDS = ("enter", "item", "check", "manual")
 TRIGGER_CONTENT_MODES = ("text", "image", "file")
 TRIGGER_AUDIENCE_VISIBILITY = {"player": "player_visible", "kp_only": "kp_only"}
 TRIGGER_MAX = 200
+# 预设角色卡 id 前缀：站内 ``preset_characters.normalize_preset_character`` 按位置补
+# ``preset_01``，这里保持一致，脚本补的 id 与站内导入后看到的 id 才会是同一个。
+PRESET_ID_PREFIX = "preset_"
+PRESET_NAME_MAX = 80
 TRIGGER_CHECK_RESULT_LABELS = {
     "success": "成功",
     "fail": "失败",
@@ -762,6 +771,97 @@ def apply_triggers(
     return triggers
 
 
+# ---------------------------------------------------------------------------
+# 预设角色卡（preset_characters[]）
+#
+# Excel 人物卡（.xlsx/.xlsm）不是普通补充材料：它们解析出来是**站内角色卡**，随
+# ``scenario.json`` 的 ``preset_characters[]`` 进包，成为房间开局的待选卡。既不进
+# 模块、不进知识块、也不生成触发器——一旦混进正文，AI KP 就能在任何检索路径上看到
+# 玩家的角色卡，剧透与数值污染都从这里开始。
+#
+# 字段口径与站内 ``backend/trpg_server/ruleset/coc7/xlsx_import.py::parse_coc7_xlsx``
+# 一致（见 references/bundle-schema.md 的「preset_characters」表）；打包环境没有
+# xlsx 解析能力时，用 ``{"name": "<文件名>", "unparsed": true}`` 占位，由站内再解析，
+# **不要静默丢掉这份材料**。
+# ---------------------------------------------------------------------------
+
+
+def normalize_preset_characters(bundle: dict[str, Any]) -> list[dict[str, Any]]:
+    """归一化顶层 ``preset_characters[]``，返回可直接写进 ``scenario.json`` 的卡列表。
+
+    规则（与站内 ``normalize_preset_characters`` 同口径，但这里**会记 issue**）：
+
+    - 卡必须是对象且有非空 ``name``：没有名字的卡在选卡列表里无法显示，记 **ERROR**
+      并丢弃——不能让一张人物卡悄无声息地消失；
+    - 缺 ``id`` 时按位置补 ``preset_01`` 这样的稳定 id（记 WARN）：同一份包每次读出的
+      id 必须一样，房间侧的绑定就靠它；
+    - ``id`` 重复记 **ERROR** 并丢弃后出现的那张：房间按 id 绑定，两张同号卡会混成
+      一张，与其让它们互相覆盖，不如交回作者改个 id 再交付。
+
+    ``scenario.preset_characters`` 也认（有人把卡写进 scenario 子对象里），顶层优先；
+    两者都没有时返回空列表，旧包行为不变。
+    """
+    raw = bundle.get("preset_characters")
+    if raw is None:
+        scenario = bundle.get("scenario") if isinstance(bundle.get("scenario"), dict) else {}
+        raw = scenario.get("preset_characters")
+    if raw is None:
+        return []
+    if not isinstance(raw, (list, tuple)):
+        issue(
+            "error",
+            "preset_characters",
+            f"必须是数组（每个元素是一张角色卡对象），收到 {type(raw).__name__}，已忽略整块",
+        )
+        return []
+
+    cards: list[dict[str, Any]] = []
+    used: set[str] = set()
+    for index, item in enumerate(raw, 1):
+        where = f"preset_characters[{index}]"
+        if not isinstance(item, dict):
+            issue("error", where, "不是对象，已丢弃（每张卡是一个角色卡 JSON 对象）")
+            continue
+        name = text(item.get("name"))[:PRESET_NAME_MAX]
+        if not name:
+            issue(
+                "error",
+                where,
+                "缺少 name，已丢弃：站内选卡列表按 name 显示，无名卡导入后也无法使用",
+            )
+            continue
+        card = dict(item)
+        card["name"] = name
+        card_id = text(item.get("id"))
+        if not card_id:
+            card_id = f"{PRESET_ID_PREFIX}{index:02d}"
+            issue(
+                "warn",
+                where,
+                f"缺少 id，已按位置补成 {card_id}（房间按这个 id 绑定预设卡；"
+                "想固定下来就把 id 写进卡里）",
+            )
+        if card_id in used:
+            issue(
+                "error",
+                where,
+                f"id 与前面的卡重复（{card_id}），已丢弃这张：房间按 id 绑定，"
+                "两张同号卡会混成一张",
+            )
+            continue
+        used.add(card_id)
+        card["id"] = card_id
+        if card.get("unparsed"):
+            issue(
+                "warn",
+                where,
+                f"「{name}」只有文件名、没有卡面数据（unparsed）：站内导入后需要人工补，"
+                "有 xlsx 解析环境时应解析成完整角色卡",
+            )
+        cards.append(card)
+    return cards
+
+
 def trigger_stats(modules: list[dict[str, Any]]) -> dict[str, int]:
     """交付报告用的计数：场景 / 触发器 / KP 资料 / 玩家 handout。"""
     triggers = sum(
@@ -871,12 +971,20 @@ def main() -> int:
     modules = normalize_modules(bundle)
     narrative = normalize_narrative(bundle.get("narrative"), modules)
     triggers = apply_triggers(bundle, modules, narrative)
+    preset_characters = normalize_preset_characters(bundle)
     result = {
         "format": FORMAT,
         "format_version": VERSION,
-        "scenario": {**scenario, "modules": modules},
+        "scenario": {
+            **scenario,
+            "modules": modules,
+            # 预设角色卡随 scenario 一起写成 zip 包里的 scenario.json（顶层字段留作
+            # 中间产物，方便阅读与二次打包）。
+            **({"preset_characters": preset_characters} if preset_characters else {}),
+        },
         "modules": modules,
         "narrative": narrative,
+        "preset_characters": preset_characters,
         # 顶层 triggers 保留在修复结果里：站内 .veil-scenario.json 直接导入路径也读它，
         # 模块上的投影由 apply_module_triggers 按 id 去重，不会变成两份。
         "triggers": triggers,
@@ -891,13 +999,15 @@ def main() -> int:
         **trigger_stats(modules),
         "nodes": len(narrative["nodes"]),
         "edges": len(narrative["edges"]),
+        "preset_characters": len(preset_characters),
     }
     if args.json:
         print(json.dumps({"errors": errors, "warnings": warns, "stats": stats}, ensure_ascii=False, indent=2))
     else:
         print(
             f"模块 {stats['modules']}（场景 {stats['scenes']}），节点 {stats['nodes']}，"
-            f"边 {stats['edges']}，触发器 {stats['triggers']}"
+            f"边 {stats['edges']}，触发器 {stats['triggers']}，"
+            f"预设角色卡 {stats['preset_characters']}"
         )
         for item in errors + warns:
             print(f"[{item['level'].upper():5}] {item['where']}: {item['message']}")

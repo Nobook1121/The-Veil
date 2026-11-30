@@ -372,6 +372,12 @@ def test_formats_endpoint_lists_coc7_and_dnd5e(tmp_path: Path):
     xlsx_format = next(item for item in by_id["coc7"]["formats"] if item["id"] == "coc7-xlsx")
     assert ".xlsx" in xlsx_format["suffixes"]
     assert xlsx_format["label"]
+    # 可用性标记：coc7 真的能导 → available=True 且无原因；dnd5e 只有 JSON 占位、
+    # 真卡解析还没做 → 明确标 False 并给出原因（界面据此置灰而不是假装能用）。
+    assert by_id["coc7"]["available"] is True
+    assert by_id["coc7"]["unavailable_reason"] == ""
+    assert by_id["dnd5e"]["available"] is False
+    assert "5e" in by_id["dnd5e"]["unavailable_reason"]
 
 
 def test_formats_endpoint_requires_login(tmp_path: Path):

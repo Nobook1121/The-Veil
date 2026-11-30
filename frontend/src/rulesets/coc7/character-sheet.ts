@@ -4862,6 +4862,10 @@ interface Window {
         ruleset_id: string;
         ruleset_label: string;
         formats: CharacterImportFormat[];
+        /** false = 该规则集的导入还没做（格式仍然列出，但界面要置灰并说明原因）。 */
+        available: boolean;
+        /** 不可用时的原因文案；可用时为空串。 */
+        unavailable_reason: string;
     }
 
     /** 导入弹窗里选定的规则集 / 格式 / 发布勾选；文件真正上传时才用到。 */
@@ -4901,7 +4905,10 @@ interface Window {
                         id: String(format.id || ""),
                         label: String(format.label || format.id || ""),
                         suffixes: Array.isArray(format.suffixes) ? format.suffixes.map((item) => String(item || "")) : []
-                    }))
+                    })),
+                    // 缺失时按「可用」处理：老后端没有这两个字段，行为保持原样。
+                    available: entry.available !== false,
+                    unavailable_reason: String(entry.unavailable_reason || "")
                 }));
             characterImportFormats = entries;
             return entries;
@@ -5100,6 +5107,7 @@ interface Window {
                 <div class="modal-body">
                     <p class="text-muted small">${escapeHtml(characterImportText("character.import.hint", "导入会创建一张新的角色卡，归当前账号所有，不会覆盖或修改已有角色卡；重名时会自动追加序号。"))}</p>
                     <div class="alert alert-warning" data-import-formats-error hidden></div>
+                    <div class="alert alert-secondary" data-import-unavailable hidden></div>
                     <div class="row g-3 mb-3">
                         <div class="col-md-5">
                             <label class="form-label" for="characterImportRulesetSelect">${escapeHtml(characterImportText("character.import.ruleset", "规则集"))}</label>
@@ -5142,6 +5150,7 @@ interface Window {
         const textBlock = modalElement.querySelector<HTMLElement>("[data-import-text-block]");
         const publishInput = modalElement.querySelector<HTMLInputElement>("[data-import-publish]");
         const errorBox = modalElement.querySelector<HTMLElement>("[data-import-formats-error]");
+        const unavailableBox = modalElement.querySelector<HTMLElement>("[data-import-unavailable]");
         const textButton = modalElement.querySelector<HTMLButtonElement>('[data-import-action="text"]');
         const textArea = modalElement.querySelector<HTMLTextAreaElement>("[data-import-text]");
         if (publishInput) publishInput.checked = options.publish === true;
@@ -5154,15 +5163,25 @@ interface Window {
             publish: publishInput?.checked === true
         });
 
+        /** 当前选中的规则集声明（可能不可用）；找不到时为 undefined。 */
+        const selectedRuleset = (): CharacterImportRuleset | undefined =>
+            entries.find((entry) => entry.ruleset_id === (rulesetSelect?.value || ""));
+
+        /**
+         * 规则集是否被插件标成「暂不支持」。
+         *
+         * 这条链路的意义是「不要给用户能用的错觉」：D&D 5e 目前只登记了站内 JSON，
+         * 真实卡解析还没做，所以整组控件置灰 + 显示原因，而不是让用户选完文件才失败。
+         */
+        const selectionUnavailable = (): boolean => selectedRuleset()?.available === false;
+
         /** 格式联动：规则集变化时重填格式下拉，并同步文件选择框的 accept 与文本区可用性。 */
         const syncFormatOptions = (): void => {
             if (!formatSelect) return;
-            const ruleset = entries.find((entry) => entry.ruleset_id === (rulesetSelect?.value || ""));
-            const formats = ruleset?.formats || [];
+            const formats = selectedRuleset()?.formats || [];
             formatSelect.innerHTML = formats
                 .map((format) => `<option value="${escapeHtml(format.id)}">${escapeHtml(format.label)}</option>`)
                 .join("");
-            formatSelect.disabled = formats.length === 0;
             syncSelectionUi();
         };
 
@@ -5172,13 +5191,27 @@ interface Window {
             const suffixes = format?.suffixes || [];
             const accept = suffixes.filter(Boolean).join(",");
             const coreFormat = (format?.id || CORE_IMPORT_FORMAT_ID) === CORE_IMPORT_FORMAT_ID;
-            if (fileButton) fileButton.disabled = !format;
+            const unavailable = selectionUnavailable();
+            if (formatSelect) formatSelect.disabled = unavailable || !format;
+            if (fileButton) fileButton.disabled = unavailable || !format;
+            // 不可用时也禁用文本通道：这里不允许任何形式的「提交」，但文案照常显示。
+            if (textButton) textButton.disabled = unavailable;
+            if (textArea) textArea.disabled = unavailable;
+            if (unavailableBox) {
+                unavailableBox.hidden = !unavailable;
+                unavailableBox.textContent = unavailable
+                    ? (selectedRuleset()?.unavailable_reason
+                        || characterImportText("character.import.unavailable", "该规则集的角色卡导入暂不支持。"))
+                    : "";
+            }
             if (acceptHint) {
-                acceptHint.textContent = format
-                    ? (suffixes.length
-                        ? characterImportText("character.import.accept_hint", "可选文件类型：{types}", { types: suffixes.join(" / ") })
-                        : characterImportText("character.import.accept_any", "该格式不限制文件后缀。"))
-                    : characterImportText("character.import.no_formats", "当前没有可用的导入格式。");
+                acceptHint.textContent = unavailable
+                    ? characterImportText("character.import.unavailable_hint", "该规则集暂不支持导入，换一个规则集再试。")
+                    : format
+                        ? (suffixes.length
+                            ? characterImportText("character.import.accept_hint", "可选文件类型：{types}", { types: suffixes.join(" / ") })
+                            : characterImportText("character.import.accept_any", "该格式不限制文件后缀。"))
+                        : characterImportText("character.import.no_formats", "当前没有可用的导入格式。");
             }
             // 分享文本串 / JSON 只属于站内 JSON 通道，选插件格式（如 Excel）时藏起来避免误用。
             if (textBlock) textBlock.hidden = !coreFormat;
@@ -5188,6 +5221,14 @@ interface Window {
         const openFilePicker = (): void => {
             const selection = currentSelection();
             const format = resolveCharacterImportFormat(entries, selection);
+            if (selectionUnavailable()) {
+                notify(
+                    selectedRuleset()?.unavailable_reason
+                        || characterImportText("character.import.unavailable", "该规则集的角色卡导入暂不支持。"),
+                    "warning"
+                );
+                return;
+            }
             if (!format) {
                 notify(characterImportText("character.import.no_formats", "当前没有可用的导入格式。"), "error");
                 return;
@@ -5238,8 +5279,14 @@ interface Window {
                 }
                 if (rulesetSelect) {
                     rulesetSelect.disabled = false;
+                    // 不可用的规则集**仍然列出**（用户要能看到「为什么不能用」），只在标签上标注。
+                    const unavailableTag = characterImportText("character.import.unavailable_tag", "暂不支持");
                     rulesetSelect.innerHTML = entries
-                        .map((entry) => `<option value="${escapeHtml(entry.ruleset_id)}">${escapeHtml(entry.ruleset_label || entry.ruleset_id)}</option>`)
+                        .map((entry) => {
+                            const label = entry.ruleset_label || entry.ruleset_id;
+                            const text = entry.available ? label : `${label}（${unavailableTag}）`;
+                            return `<option value="${escapeHtml(entry.ruleset_id)}">${escapeHtml(text)}</option>`;
+                        })
                         .join("");
                     // 当前角色卡模块负责的规则集优先选中，减少一次手选。
                     const preferred = entries.find((entry) => entry.ruleset_id === RULESET_ID) || entries[0];
