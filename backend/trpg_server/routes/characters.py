@@ -1,3 +1,5 @@
+import base64
+import binascii
 import logging
 import re
 import secrets
@@ -14,8 +16,12 @@ from trpg_server.permission_config import is_role_allowed, permission_config_pat
 from trpg_server.responses import error_response, success_response
 from trpg_server.ruleset import builtin_registry, default_ruleset_id, get_plugin
 from trpg_server.ruleset.capabilities import (
+    CORE_IMPORT_FORMAT_ID,
     catalog_items,
     catalog_value,
+    character_import_formats,
+    character_import_parser,
+    character_import_preserved_fields,
     clamp_resource_state,
     derive_card,
     is_legacy_card_shape,
@@ -852,29 +858,346 @@ def _load_room_member_card(member, current):
         return None
 
 
+# ------------------------------------------------------- 角色卡导入（插件化）
+
+
+class _ImportRequestError(Exception):
+    """导入请求本身不合法（格式 / 内容 / 编码）；路由层转成 400 之类。"""
+
+    def __init__(self, message: str, status: int = 400, code: str = "invalid_import_payload") -> None:
+        super().__init__(message)
+        self.message = message
+        self.status = status
+        self.code = code
+
+
+class _ImportRequest:
+    """归一后的导入请求：原始字节 + 可选的文本视图 + 显式声明的格式。"""
+
+    __slots__ = ("raw", "text", "filename", "mode", "format_id", "ruleset_id")
+
+    def __init__(
+        self,
+        *,
+        raw: bytes,
+        text: str | None,
+        filename: str,
+        mode: str,
+        format_id: str,
+        ruleset_id: str,
+    ) -> None:
+        self.raw = raw
+        self.text = text
+        self.filename = filename
+        self.mode = mode
+        self.format_id = format_id
+        self.ruleset_id = ruleset_id
+
+    def suffix(self) -> str:
+        """文件后缀；没给文件名时按内容嗅探（ZIP → .xlsx、JSON 文本 → .json）。"""
+        name = str(self.filename or "").strip()
+        if name:
+            return Path(name).suffix.lower()
+        if self.raw[:2] == b"PK":
+            return ".xlsx"
+        if self.raw[:1] in (b"{", b"["):
+            return ".json"
+        return ""
+
+
+def _import_entries() -> list[dict]:
+    """所有已加载插件声明的导入格式（按注册表顺序，结果稳定）。"""
+    registry = builtin_registry()
+    entries: list[dict] = []
+    for ruleset_id in registry.ids():
+        plugin = registry.get(ruleset_id)
+        if plugin is None:
+            continue
+        formats = character_import_formats(plugin)
+        if not formats:
+            continue
+        entries.append(
+            {
+                "ruleset_id": str(getattr(plugin, "id", ruleset_id) or ruleset_id),
+                "ruleset_label": str(getattr(plugin, "display_name", "") or ruleset_id),
+                "formats": formats,
+            }
+        )
+    return entries
+
+
+def _safe_default_ruleset_id() -> str:
+    try:
+        return default_ruleset_id()
+    except RuntimeError:  # 没有任何插件时不该让导入接口 500
+        return ""
+
+
+def _core_import_target(entries: list[dict], wanted_ruleset: str):
+    """回落到核心 JSON 导入格式（行为与拆分前一致）。"""
+    for entry in entries:
+        if wanted_ruleset and entry["ruleset_id"] != wanted_ruleset:
+            continue
+        for item in entry["formats"]:
+            if item["id"] == CORE_IMPORT_FORMAT_ID:
+                return entry, item
+    return None
+
+
+def _resolve_import_target(format_id: str, ruleset_id: str, suffix: str):
+    """解析 (插件条目, 格式声明)；解析不出来返回 ``None``。
+
+    - 显式 ``format``：在该格式 id 上找（同时给了 ``ruleset`` 就再按规则集过滤）；
+    - 只给 ``ruleset``：按后缀在该规则集里找；
+    - 都不给：按后缀猜，优先默认规则集。
+    """
+    entries = _import_entries()
+    wanted_format = str(format_id or "").strip().lower()
+    wanted_ruleset = str(ruleset_id or "").strip().lower()
+    if wanted_format:
+        for entry in entries:
+            if wanted_ruleset and entry["ruleset_id"] != wanted_ruleset:
+                continue
+            for item in entry["formats"]:
+                if item["id"] == wanted_format:
+                    return entry, item
+        return None
+    normalized_suffix = str(suffix or "").strip().lower()
+    if not normalized_suffix:
+        # 没有后缀、也没显式指定格式：这是拆分前的站内分享串/JSON 路径，
+        # 不能因为「猜不出格式」就把老调用方拒掉。
+        return _core_import_target(entries, wanted_ruleset)
+    matches: list[tuple[dict, dict]] = []
+    for entry in entries:
+        for item in entry["formats"]:
+            if normalized_suffix in item.get("suffixes", []):
+                matches.append((entry, item))
+    if not matches:
+        # 后缀不在任何插件声明里：老客户端传的是分享串（后缀可能是 .txt 或没有），
+        # 仍然回落到核心 JSON 解析，由它给出 invalid_share_text 之类的真实原因。
+        return _core_import_target(entries, wanted_ruleset)
+    if wanted_ruleset:
+        scoped = [pair for pair in matches if pair[0]["ruleset_id"] == wanted_ruleset]
+        return scoped[0] if scoped else None
+    default_id = _safe_default_ruleset_id()
+    preferred = [pair for pair in matches if pair[0]["ruleset_id"] == default_id]
+    return (preferred or matches)[0]
+
+
+def _unsupported_import_message(format_id: str, ruleset_id: str, filename: str) -> str:
+    """猜不到格式时的可读提示：把可选规则集 / 格式 / 后缀全列出来。"""
+    requested = "、".join(item for item in (ruleset_id, format_id) if item)
+    suffix = Path(str(filename or "")).suffix.lower()
+    options: list[str] = []
+    for entry in _import_entries():
+        for item in entry["formats"]:
+            suffixes = "/".join(item.get("suffixes") or [])
+            options.append(f"{entry['ruleset_id']} / {item['label']}（{item['id']}{'，' + suffixes if suffixes else ''}）")
+    detail = f"当前可选的导入格式：{'；'.join(options) or '无'}。"
+    if requested:
+        return f"不支持导入格式「{requested}」。{detail}"
+    if suffix:
+        return f"无法按后缀「{suffix}」判断导入格式，请显式指定 ruleset / format。{detail}"
+    return f"无法判断导入格式，请显式指定 ruleset / format。{detail}"
+
+
+def _try_base64(text: str) -> bytes | None:
+    """尽力把字符串当 base64 解一份字节；不是 base64 / 解不了时返回 ``None``。"""
+    compact = "".join(str(text or "").split())
+    if not compact:
+        return None
+    try:
+        return base64.b64decode(compact, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+
+
+def _decode_import_text(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise _ImportRequestError("导入内容不是 UTF-8 文本。", 400, "invalid_import_text") from exc
+
+
+def _read_import_request() -> _ImportRequest:
+    """把请求体归一成 :class:`_ImportRequest`。
+
+    两条入口：
+
+    - ``multipart/form-data`` 上传 ``file``：二进制格式（.xlsx 等）的推荐通道，
+      文件名即后缀来源；``ruleset`` / ``format`` / ``mode`` 走同名表单字段。
+    - JSON 对象：``payload`` 必填。文本格式（站内 JSON / 分享串）直接给原文；
+      二进制格式给该文件的 base64（``format`` 显式声明时按 base64 解）。
+      可选 ``filename`` / ``ruleset`` / ``format`` / ``mode``。
+    """
+    upload = request.files.get("file") if request.files else None
+    if upload is not None:
+        raw = upload.read()
+        if not raw:
+            raise _ImportRequestError("导入内容为空。", 400, "empty_import_payload")
+        form = request.form
+        return _ImportRequest(
+            raw=raw,
+            text=None,
+            filename=str(upload.filename or form.get("filename") or ""),
+            mode=str(form.get("mode") or "auto"),
+            format_id=str(form.get("format") or ""),
+            ruleset_id=str(form.get("ruleset") or ""),
+        )
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        raise _ImportRequestError("请求体必须是 JSON 对象。", 400, "invalid_import_payload")
+    text_value = payload.get("payload")
+    if not isinstance(text_value, str) or not text_value.strip():
+        raise _ImportRequestError("导入内容为空。", 400, "empty_import_payload")
+    format_id = str(payload.get("format") or "").strip().lower()
+    ruleset_id = str(payload.get("ruleset") or "").strip().lower()
+    filename = str(payload.get("filename") or "")
+    mode = str(payload.get("mode") or "auto")
+    stripped = text_value.lstrip("\ufeff").strip()
+
+    # 文本通道：站内角色卡 JSON / zlib+base64 分享串（历史行为完全不变）。
+    if format_id in {"", CORE_IMPORT_FORMAT_ID} and stripped[:1] in {"{", "["}:
+        return _ImportRequest(
+            raw=stripped.encode("utf-8"),
+            text=text_value,
+            filename=filename,
+            mode=mode,
+            format_id=format_id,
+            ruleset_id=ruleset_id,
+        )
+    # 二进制通道：显式声明了非 json 格式，或 base64 解出来是个 ZIP / 非文本。
+    decoded = _try_base64(stripped)
+    if decoded is not None:
+        looks_binary = decoded[:2] == b"PK"
+        if not looks_binary:
+            try:
+                candidate = decoded.decode("utf-8")
+            except UnicodeDecodeError:
+                candidate = None
+            if candidate is not None and candidate.lstrip("\ufeff").lstrip()[:1] in {"{", "["}:
+                return _ImportRequest(
+                    raw=decoded,
+                    text=candidate,
+                    filename=filename,
+                    mode=mode,
+                    format_id=format_id,
+                    ruleset_id=ruleset_id,
+                )
+        if looks_binary or format_id not in {"", CORE_IMPORT_FORMAT_ID}:
+            return _ImportRequest(
+                raw=decoded,
+                text=None,
+                filename=filename,
+                mode=mode,
+                format_id=format_id,
+                ruleset_id=ruleset_id,
+            )
+    # 其余按文本处理（例如非法分享串）：交给 JSON 通道给出可读错误。
+    return _ImportRequest(
+        raw=stripped.encode("utf-8"),
+        text=text_value,
+        filename=filename,
+        mode=mode,
+        format_id=format_id,
+        ruleset_id=ruleset_id,
+    )
+
+
+def _run_plugin_import_parser(parser, raw: bytes, filename: str) -> dict:
+    """调用插件解析器；插件抛错转成 400（不把插件异常漏成 500）。"""
+    try:
+        parsed = parser(bytes(raw or b""), filename)
+    except Exception as exc:  # noqa: BLE001 - 插件边界：任何异常都要变成可展示错误
+        message = str(getattr(exc, "message", "") or exc).strip() or "解析失败。"
+        code = str(getattr(exc, "code", "") or "import_parse_failed")
+        # 用户选错文件是常态，不打整段栈；解析器自身的 bug 有下面的 error 文案可查。
+        logger.warning("character_import_parse_failed filename=%s code=%s error=%s", filename, code, exc)
+        raise _ImportRequestError(message, 400, code) from exc
+    if not isinstance(parsed, dict):
+        raise _ImportRequestError("解析器没有返回角色卡对象。", 400, "import_parse_failed")
+    return parsed
+
+
+@bp.route("/api/character-import/formats", methods=["GET"])
+def list_character_import_formats():
+    """各规则集声明的角色卡导入格式（供导入界面渲染格式选择）。"""
+    login_error = _require_login()
+    if login_error:
+        return login_error
+    return success_response(_import_entries(), "Character import formats loaded")
+
+
 @bp.route("/api/characters/import", methods=["POST"])
 def import_character():
-    """从 JSON 文本或 zlib + base64 分享串导入一张新角色卡，不覆盖已有卡。"""
+    """导入一张新角色卡，不覆盖已有卡。
+
+    导入格式由规则集插件声明（``ruleset.capabilities.character_import_*``）：
+
+    - 站内角色卡 JSON（格式 id ``json``，核心保留）：``payload`` 为 JSON 文本或
+      zlib + base64 分享串，行为与拆分前完全一致；
+    - 插件自己的格式（如 CoC7 的 ``coc7-xlsx``）：``payload`` 为该文件的 base64，
+      或直接用 ``multipart/form-data`` 上传 ``file``。
+
+    可选字段 ``ruleset``（规则集 id）与 ``format``（格式 id）：缺省时按 ``filename``
+    后缀猜（``.xlsx`` → coc7-xlsx、``.json`` → json），猜不到返回 400 并列出可选项。
+    """
     login_error = _require_login()
     if login_error:
         return login_error
     request_length = request.content_length or 0
     if request_length > character_card_io.MAX_IMPORT_REQUEST_BYTES:
         return error_response("导入内容过大，超过请求体上限。", 413, "import_too_large")
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict):
-        return error_response("请求体必须是 JSON 对象。", 400, "invalid_import_payload")
-    text = payload.get("payload")
-    if not isinstance(text, str) or not text.strip():
-        return error_response("导入内容为空。", 400, "empty_import_payload")
+    try:
+        upload = _read_import_request()
+    except _ImportRequestError as exc:
+        return error_response(exc.message, exc.status, exc.code)
 
     actor = character_service_actor()
     try:
-        parsed = character_card_io.parse_import_text(text, str(payload.get("mode") or "auto"))
+        target = _resolve_import_target(upload.format_id, upload.ruleset_id, upload.suffix())
+        if target is None:
+            return error_response(
+                _unsupported_import_message(upload.format_id, upload.ruleset_id, upload.filename),
+                400,
+                "unsupported_import_format",
+            )
+        entry, import_format = target
+        format_id = str(import_format.get("id") or "")
+        plugin = builtin_registry().get(str(entry.get("ruleset_id") or ""))
+        forced_ruleset = upload.ruleset_id or ("" if format_id == CORE_IMPORT_FORMAT_ID else str(entry.get("ruleset_id") or ""))
+        preserved: tuple[str, ...] = ()
+
+        if format_id == CORE_IMPORT_FORMAT_ID:
+            text = upload.text
+            if text is None:
+                text = _decode_import_text(upload.raw)
+            parsed = character_card_io.parse_import_text(text, upload.mode)
+        else:
+            parser = character_import_parser(plugin, format_id)
+            if parser is None:
+                return error_response(
+                    f"规则集「{entry.get('ruleset_label') or entry.get('ruleset_id')}」"
+                    f"的导入格式「{import_format.get('label') or format_id}」没有可用的解析器。",
+                    400,
+                    "import_parser_unavailable",
+                )
+            preserved = character_import_preserved_fields(plugin)
+            parsed = _run_plugin_import_parser(parser, upload.raw, upload.filename)
+
         merged = character_card_io.merge_sheet_fields(parsed)
         if _is_test_character_shape(merged):
             merged = _test_character_to_runtime(merged)
+        if forced_ruleset and isinstance(merged, dict):
+            merged["rulesetId"] = forced_ruleset
         card = character_card_io.validate_import_payload(merged)
+        # 插件解析器产出的「核心白名单之外」的规则自有顶层字段（如 CoC7 的
+        # ``creditRating``）：只对插件解析器生效，手写 JSON 不受影响。
+        if preserved and isinstance(parsed, dict):
+            for key in preserved:
+                if key in parsed:
+                    card[key] = parsed[key]
 
         own_names = {
             str(item.get("name") or "")
@@ -904,6 +1227,14 @@ def import_character():
             失败原因=exc.code,
         )
         return error_response(exc.message, exc.status, exc.code)
+    except _ImportRequestError as exc:
+        log_user_action(
+            logger,
+            user_action_text(session.get("username"), "导入角色卡失败"),
+            用户ID=session.get("user_id"),
+            失败原因=exc.code,
+        )
+        return error_response(exc.message, exc.status, exc.code)
     except character_service.CharacterServiceError as exc:
         return error_response(exc.message, exc.status, exc.message)
 
@@ -914,6 +1245,7 @@ def import_character():
         用户ID=session.get("user_id"),
         角色卡ID=saved.get("id"),
         角色名=saved.get("name"),
+        导入格式=format_id,
         是否重命名=renamed,
     )
     return success_response(

@@ -49,7 +49,9 @@ from trpg_server.room_ops.constants import (
     ROOM_VISIBILITY_PUBLIC,
     USER_ROOM_LIMIT,
 )
+from trpg_server.preset_characters import PRESET_CHARACTERS_KEY, room_preset_entries
 from trpg_server.room_ops.log import logger
+from trpg_server.room_ops.preset_cards import ensure_room_presets
 from trpg_server.room_ops.storage import (
     _created_room_count,
     _ensure_invite_token,
@@ -208,6 +210,12 @@ def create_room():
         # manual 下剧本只作玩家自查资料，不驱动任何 AI 能力。
         info["scenario_id"] = scenario_id
         info["scenario_title"] = scenario_title
+    if bound_scenario:
+        # 剧本预设角色卡在建房时**深拷贝**一份进房间：房间内的数值变化只写这份
+        # 副本，绝不回写剧本（同一剧本可以被多个房间同时使用）。
+        presets = room_preset_entries(bound_scenario)
+        if presets:
+            info[PRESET_CHARACTERS_KEY] = presets
     # Pin a deterministic starting scene in room state. The KP receives this
     # pointer and can only move it via room.activate_scenario_scene.
     # 只有 scripted 房间需要场景指针；freeform 无剧本，manual 不跑 AI 流程。
@@ -333,6 +341,8 @@ def join_room_by_code():
     # 同时也避免两个请求基于同一份旧快照互相覆盖。已在房间里的重复加入不算冲突。
     with card_binding_lock():
         info = _read_room(room_dir)
+        # 老房间（本功能上线前建的）在首次进房时补一份预设卡副本，不需要迁移脚本。
+        presets_initialized = ensure_room_presets(info)
         member = _find_member(info, user_id=user_id)
         will_bind_card = bool(character_card) and (
             member is None or not _is_active_member(member) or not member.get("character_card")
@@ -343,6 +353,8 @@ def join_room_by_code():
                 return _card_in_use_response(conflict)
         changed = True
         rebound = False
+        if presets_initialized:
+            changed = True
         if not member:
             info.setdefault("members", []).append(
                 _current_member(character_card, info=info)

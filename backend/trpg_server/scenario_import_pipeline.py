@@ -347,6 +347,7 @@ class ScenarioImportPipeline:
             apply_supplement_narrative,
             build_supplement_report_fields,
             force_supplement_audiences,
+            preset_character_cards,
             stage_supplement_assets,
             supplement_modules,
             supplement_triggers,
@@ -359,6 +360,8 @@ class ScenarioImportPipeline:
         # 补充材料本身已是「可写进剧本的正文」，不再走 AI 分模块：直接并进模块列表，
         # 触发器阶段则把它们当作额外输入一起看（audience 由角色强制）。
         supplement_mods = supplement_modules(supplements)
+        # Excel 人物卡不是剧本正文：只作为剧本的预设角色卡落盘，绝不进模块/知识/触发器。
+        preset_cards = preset_character_cards(supplements)
 
         metadata = job.get("metadata") or {}
         scenario_id = str(job.get("script_id"))
@@ -492,6 +495,15 @@ class ScenarioImportPipeline:
                 },
             }
         )
+        if preset_cards:
+            # 在 normalize_bundle 之后才写：剧本包归一化只认自己声明的字段，
+            # 先塞进去会被它当成未知键处理掉。
+            scenario["preset_characters"] = preset_cards
+            logger.info(
+                "scenario_import.preset_characters job=%s count=%d",
+                job_id,
+                len(preset_cards),
+            )
         self.store.update(
             job_id,
             status="embedding",
@@ -641,6 +653,7 @@ class ScenarioImportPipeline:
                     metadata,
                     ocr_provider=ocr,
                     vision=vision_callback_for(self.config, metadata),
+                    ruleset_id=metadata.get("ruleset") or metadata.get("ruleset_id"),
                 )
                 if metadata.get("supplements")
                 else []
@@ -714,6 +727,7 @@ class ScenarioImportPipeline:
             from trpg_server.scenario_supplements import (
                 build_supplement_chunks,
                 build_supplement_report_fields,
+                preset_character_cards as _preset_character_cards,
                 stage_supplement_assets,
                 supplement_modules as _supplement_modules,
                 supplement_triggers as _supplement_triggers,
@@ -721,6 +735,7 @@ class ScenarioImportPipeline:
                 supplement_warnings as _supplement_warnings,
             )
             supplement_mods = _supplement_modules(supplements)
+            preset_cards = _preset_character_cards(supplements)
             if supplement_mods:
                 extra_chunks = build_supplement_chunks(
                     supplement_mods,
@@ -756,6 +771,15 @@ class ScenarioImportPipeline:
                 "import_mode": "direct",
                 "conversion": {"version": 4, "source_preserved": True, "document_import": True, "chunk_count": len(knowledge_chunks), "stages": ["parse", "chunk", "embed"]},
             }
+            if preset_cards:
+                # 预设角色卡只进剧本记录：不进 modules、不进 knowledge_chunks、
+                # 不进 triggers，AI KP 的检索路径看不到它们。
+                scenario["preset_characters"] = preset_cards
+                logger.info(
+                    "scenario_import.preset_characters job=%s count=%d",
+                    job_id,
+                    len(preset_cards),
+                )
             self.store.update(
                 job_id,
                 status="summarizing",

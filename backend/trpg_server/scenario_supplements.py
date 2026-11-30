@@ -38,6 +38,9 @@ from trpg_server.security import normalize_filename, safe_join
 TEXT_EXTENSIONS = {".txt", ".md", ".markdown", ".text", ".csv", ".json"}
 DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".doc"}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+# Excel 人物卡：不产出模块，而是解析成剧本的**预设角色卡**（见
+# :func:`preset_character_cards`）。能否解析由规则集插件声明，核心不写死 xlsx。
+CHARACTER_CARD_EXTENSIONS = {".xlsx", ".xlsm"}
 
 SUPPLEMENT_ROLES = ("kp", "player")
 ROLE_KP = "kp"
@@ -94,6 +97,9 @@ class SupplementResult:
     ``vision_described`` / ``vision_failed`` 记录识图这一步的结果，导入报告据此给出
     ``images_described`` / ``images_vision_failed`` 两个计数；调用方没传识图回调时
     两者都是 ``False``（等价于「本次导入没启用识图」，不算失败）。
+
+    ``kind == "character_card"`` 的条目是 Excel 人物卡：``card`` 里是解析好的站内
+    角色卡，它**不产出模块、不进知识库、不出触发器**，只作为剧本的预设角色卡。
     """
 
     filename: str
@@ -109,6 +115,7 @@ class SupplementResult:
     connections: list[tuple[str, str]] = field(default_factory=list)
     vision_described: bool = False
     vision_failed: bool = False
+    card: dict[str, Any] | None = None
 
     @property
     def is_kp(self) -> bool:
@@ -118,9 +125,13 @@ class SupplementResult:
     def is_image(self) -> bool:
         return self.kind == "image"
 
+    @property
+    def is_character_card(self) -> bool:
+        return self.kind == "character_card" and isinstance(self.card, dict)
+
     def to_dict(self) -> dict[str, Any]:
         """落进任务中间结果的可读形态（不带原始字节）。"""
-        return {
+        payload: dict[str, Any] = {
             "filename": self.filename,
             "display_name": self.display_name,
             "role": self.role,
@@ -134,6 +145,14 @@ class SupplementResult:
             "vision_described": self.vision_described,
             "vision_failed": self.vision_failed,
         }
+        if self.is_character_card:
+            # 人物卡只记名字与规则集，不把整张卡塞进可读清单（真正落盘在
+            # 剧本记录的 preset_characters 里）。
+            payload["character_card"] = {
+                "name": _text((self.card or {}).get("name")),
+                "ruleset_id": _text((self.card or {}).get("rulesetId")),
+            }
+        return payload
 
 
 def _text(value: Any) -> str:
@@ -377,6 +396,95 @@ def _apply_vision(result: SupplementResult, raw: bytes, vision: Any) -> None:
     result.warnings.append(f"补充材料「{result.filename}」未能识图：{reason}")
 
 
+def _character_card_parser(ruleset_plugin: Any, suffix: str) -> tuple[Any, str]:
+    """按规则集插件声明找 Excel 人物卡解析器；返回 ``(parser, 格式标签)``。"""
+    if ruleset_plugin is None:
+        return None, ""
+    from trpg_server.ruleset.capabilities import character_import_format_for_suffix
+    from trpg_server.ruleset.capabilities import character_import_parser
+
+    format_info = character_import_format_for_suffix(ruleset_plugin, suffix)
+    if not isinstance(format_info, Mapping):
+        return None, ""
+    format_id = str(format_info.get("id") or "")
+    return character_import_parser(ruleset_plugin, format_id), str(format_info.get("label") or format_id)
+
+
+def _read_character_card(
+    result: SupplementResult,
+    raw: bytes,
+    name: str,
+    suffix: str,
+    *,
+    ruleset_plugin: Any = None,
+) -> None:
+    """Excel 人物卡 → 预设角色卡（原地改 ``result``，永不抛异常）。
+
+    解析失败只记一条 warning：一份填错的 xlsx 不该让整条剧本导入失败，用户按提示
+    修好后重新导入即可。成功时 ``result.card`` 是可直接落进
+    ``scenario.preset_characters`` 的站内角色卡。
+    """
+    parser, label = _character_card_parser(ruleset_plugin, suffix)
+    if parser is None:
+        result.kind = "unsupported"
+        result.unparsed = True
+        result.payload = None
+        result.warnings.append(
+            f"补充材料「{name}」未解析：当前规则集没有可用的 Excel 人物卡解析器"
+            f"（{label or suffix}）"
+        )
+        return
+    try:
+        parsed = parser(raw, name)
+    except Exception as exc:  # noqa: BLE001 - 解析失败只影响这一份材料
+        result.kind = "unsupported"
+        result.unparsed = True
+        result.payload = None
+        message = str(getattr(exc, "message", "") or exc) or "未知错误"
+        result.warnings.append(f"补充材料「{name}」未能解析成人物卡：{message}")
+        return
+    if not isinstance(parsed, dict):
+        result.kind = "unsupported"
+        result.unparsed = True
+        result.payload = None
+        result.warnings.append(f"补充材料「{name}」未能解析成人物卡：解析器没有返回角色卡对象")
+        return
+    try:
+        from trpg_server.character_card_io import validate_import_payload
+
+        card = validate_import_payload(parsed)
+    except Exception as exc:  # noqa: BLE001 - 校验失败按「未解析」处理并保留原因
+        result.kind = "unsupported"
+        result.unparsed = True
+        result.payload = None
+        message = str(getattr(exc, "message", "") or exc) or "未知错误"
+        result.warnings.append(f"补充材料「{name}」不是可用的角色卡：{message}")
+        return
+    result.kind = "character_card"
+    result.card = dict(card)
+    result.content = ""
+    result.payload = None
+
+
+def preset_character_cards(results: Iterable[SupplementResult]) -> list[dict[str, Any]]:
+    """把 Excel 人物卡材料收成剧本的 ``preset_characters``（带稳定 id）。
+
+    这些卡**只**进剧本记录的 ``preset_characters``：不产出模块、不进知识库、
+    不生成触发器，因此 AI KP 在任何检索路径上都看不到它们。
+    """
+    cards: list[dict[str, Any]] = []
+    for item in results:
+        if not item.is_character_card:
+            continue
+        card = dict(item.card or {})
+        name = _text(card.get("name")) or Path(item.filename).stem or "预设角色"
+        card["name"] = name[:80]
+        card["id"] = f"preset_{len(cards) + 1:02d}"
+        card["preset_source_filename"] = item.filename
+        cards.append(card)
+    return cards
+
+
 def read_supplement(
     raw: bytes,
     filename: str,
@@ -386,11 +494,16 @@ def read_supplement(
     vision: Any = None,
     used_assets: set[str] | None = None,
     index: int = 0,
+    ruleset_plugin: Any = None,
 ) -> SupplementResult:
     """按扩展名把一份补充材料解析成统一结果（永不抛异常，问题写进 ``warnings``）。
 
     ``vision`` 是可选的识图回调，只对图片生效：给了就为图片要一段概述写进正文
     （KP 与玩家两类图片都要，区别只在触发器），不给则行为与引入识图之前一致。
+
+    ``ruleset_plugin`` 是本次导入目标规则集的插件：Excel 人物卡按它声明的导入格式
+    解析（coc7 声明了 xlsx）。插件缺席或没声明该格式时，xlsx 保持「未解析」+ warning，
+    与引入预设角色卡之前的行为一致。
     """
     name = _safe_basename(filename)
     suffix = _suffix(name)
@@ -403,6 +516,10 @@ def read_supplement(
         payload=raw,
     )
     used = used_assets if used_assets is not None else set()
+
+    if suffix in CHARACTER_CARD_EXTENSIONS:
+        _read_character_card(result, raw, name, suffix, ruleset_plugin=ruleset_plugin)
+        return result
 
     if suffix in TEXT_EXTENSIONS:
         result.kind = "text"
@@ -473,12 +590,30 @@ def read_supplement(
     return result
 
 
+def _resolve_ruleset_plugin(ruleset_id: Any = None) -> Any:
+    """本次导入目标规则集的插件；解析不到时返回 ``None``（Excel 人物卡按未解析处理）。"""
+    from trpg_server.ruleset import builtin_registry
+    from trpg_server.ruleset import default_ruleset_id
+
+    target = _text(ruleset_id)
+    if not target:
+        try:
+            target = default_ruleset_id()
+        except Exception:  # noqa: BLE001 - 没有可用插件时不阻断导入
+            return None
+    try:
+        return builtin_registry().get(target)
+    except Exception:  # noqa: BLE001 - 同上
+        return None
+
+
 def prepare_supplements(
     job_root: Path | str,
     metadata: Mapping[str, Any],
     *,
     ocr_provider: Any = None,
     vision: Any = None,
+    ruleset_id: Any = None,
 ) -> list[SupplementResult]:
     """从导入任务目录读回补充材料并逐份解析（顺序与上传顺序一致）。
 
@@ -488,10 +623,15 @@ def prepare_supplements(
         ocr_provider: 可选 OCR 提供者（``extract(raw) -> rows``）。
         vision: 可选识图回调（``(raw, mime) -> {"ok", "text", "reason", ...}``）。
             ``None``（默认）表示本次导入不启用识图，行为与引入识图之前完全一致。
+        ruleset_id: 本次导入目标规则集；决定 Excel 人物卡由哪个插件解析。缺省时
+            取 metadata 的 ``ruleset``／``ruleset_id``，再缺省用默认规则集。
     """
     entries = metadata.get("supplements") if isinstance(metadata, Mapping) else None
     if not isinstance(entries, list) or not entries:
         return []
+    if not _text(ruleset_id) and isinstance(metadata, Mapping):
+        ruleset_id = metadata.get("ruleset") or metadata.get("ruleset_id")
+    ruleset_plugin = _resolve_ruleset_plugin(ruleset_id)
     source_dir = Path(job_root) / "source" / "supplements"
     used_assets: set[str] = set()
     results: list[SupplementResult] = []
@@ -527,6 +667,7 @@ def prepare_supplements(
                 vision=vision,
                 used_assets=used_assets,
                 index=index,
+                ruleset_plugin=ruleset_plugin,
             )
         )
     return results
@@ -540,7 +681,9 @@ def supplement_modules(results: Iterable[SupplementResult]) -> list[dict[str, An
     """
     modules: list[dict[str, Any]] = []
     for index, item in enumerate(results, 1):
-        if item.unparsed:
+        if item.unparsed or item.is_character_card:
+            # 人物卡不是剧本内容：它是房间开局用的预设角色卡（见
+            # :func:`preset_character_cards`），进模块就等于把数值塞给 AI。
             continue
         module = _supplement_module(item, index)
         if module is not None:
@@ -859,12 +1002,18 @@ def build_supplement_report_fields(results: Iterable[SupplementResult]) -> dict[
     """
     items = list(results)
     return {
-        "kp_modules": sum(1 for item in items if item.is_kp and not item.unparsed),
-        "player_handouts": sum(1 for item in items if not item.is_kp and not item.unparsed),
+        "kp_modules": sum(
+            1 for item in items if item.is_kp and not item.unparsed and not item.is_character_card
+        ),
+        "player_handouts": sum(
+            1 for item in items if not item.is_kp and not item.unparsed and not item.is_character_card
+        ),
         "supplements_unparsed": sum(1 for item in items if item.unparsed),
         "supplements_ocr_missing": sum(1 for item in items if item.ocr_missing),
         "images_described": sum(1 for item in items if item.vision_described),
         "images_vision_failed": sum(1 for item in items if item.vision_failed),
+        # Excel 人物卡单独计数：它们不进模块/知识库，只变成剧本预设角色卡。
+        "preset_characters": sum(1 for item in items if item.is_character_card),
     }
 
 
@@ -896,6 +1045,7 @@ def supplement_warnings(results: Iterable[SupplementResult]) -> list[str]:
 
 
 __all__ = [
+    "CHARACTER_CARD_EXTENSIONS",
     "DOCUMENT_EXTENSIONS",
     "IMAGE_EXTENSIONS",
     "MAX_SUPPLEMENT_BYTES",
@@ -922,6 +1072,7 @@ __all__ = [
     "normalize_supplement_role",
     "parse_supplement_roles",
     "prepare_supplements",
+    "preset_character_cards",
     "read_supplement",
     "stage_supplement_assets",
     "stage_supplement_sources",

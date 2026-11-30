@@ -98,6 +98,15 @@ def save_room_info(room_dir: Any, info: dict[str, Any]) -> None:
 
     with room_clock.room_lock(room_dir):
         room_clock.preserve_stored_clock(room_dir, info)
+        # 预设角色卡：房间内的一切数值变化都先落到成员的卡面上，这里在落盘前把它
+        # 镜像回房间副本（``preset_characters[].sheet``）。放在唯一写入口，扣 SAN、
+        # 掉 HP、技能成长这些改动点不需要各自记得同步；剧本记录永远不在这里。
+        try:
+            from trpg_server.room_ops.preset_cards import sync_sheets_on_write
+
+            sync_sheets_on_write(info)
+        except Exception:  # noqa: BLE001 - 同步失败不能挡住房间落盘
+            logger.warning("同步预设角色卡数值失败", exc_info=True)
         info["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         from trpg_server.house_rules_store import namespaced_for_storage
 
@@ -1421,11 +1430,23 @@ def persist_member_card(
     写回成功后清除统一队列与 ``pending_persist`` 标记。
     """
     from trpg_server import character_service
+    from trpg_server.preset_characters import is_preset_card
 
     card = member_card(member)
     character_id = str(card.get("id") or "").strip()
     if not character_id:
         raise RuleOperationError("角色卡缺少 ID，无法写回持久卡", code="persist_unavailable")
+    if is_preset_card(card):
+        # 剧本预设角色卡不是玩家账号里的持久卡：它的数值只归房间副本所有
+        # （由 ``save_room_info`` 的同步钩子镜像进 ``preset_characters[].sheet``）。
+        # 这里清掉待写回标记就算写回完成，既不碰磁盘也不会污染剧本。
+        _clear_pending_write_marks(member, item_record_id=item_record_id)
+        return {
+            "character_id": character_id,
+            "item_record_id": item_record_id,
+            "changes": 0,
+            "preset_card": True,
+        }
     state = member.get("character_state") if isinstance(member.get("character_state"), dict) else {}
     changes = _pending_write_changes(member, card, state)
     try:
@@ -1436,11 +1457,20 @@ def persist_member_card(
     except character_service.CharacterServiceError as exc:
         raise RuleOperationError(f"写回角色卡失败：{exc.message}", code=exc.code, status=exc.status)
 
+    _clear_pending_write_marks(member, item_record_id=item_record_id)
+    return {"character_id": character_id, "item_record_id": item_record_id, "changes": len(changes)}
+
+
+def _clear_pending_write_marks(member: dict[str, Any], *, item_record_id: str | None = None) -> None:
+    """清掉成员的待写回标记：统一队列、兼容标记与逐条记录的 ``persisted``。
+
+    本次写回已经把房间快照里的变更同步到持久卡（预设卡则是同步到房间副本），
+    这里只负责让「还有未归档改动」的判断回到 0。
+    """
     state = member.setdefault("character_state", {})
     if not isinstance(state, dict):
         state = {}
         member["character_state"] = state
-    # 本次写回已经把房间快照里的变更同步到持久卡，清掉统一队列与兼容标记。
     state.pop(PENDING_CHANGES_KEY, None)
     state.pop("pending_persist", None)
     for key in ("item_changes", "sanity_records", "skill_changes", "attr_changes"):
@@ -1452,7 +1482,6 @@ def persist_member_card(
             if isinstance(record, dict) and record.get("id") == item_record_id:
                 record["persisted"] = True
                 break
-    return {"character_id": character_id, "item_record_id": item_record_id, "changes": len(changes)}
 
 
 def persist_room_items_on_archive(

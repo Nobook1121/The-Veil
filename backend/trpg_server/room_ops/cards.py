@@ -2,6 +2,7 @@
 import logging
 
 from trpg_server import weapon_catalog
+from trpg_server.preset_characters import is_preset_card
 from trpg_server.responses import error_response
 from trpg_server.room_card_occupancy import card_id_of
 from trpg_server.room_card_occupancy import find_card_occupancy
@@ -51,6 +52,11 @@ def _card_in_use_response(conflict):
     )
 
 def _find_card_conflict(character_card, *, exclude_room_id=None):
+    # 剧本预设角色卡是房间内的临时副本：它的 id（``preset_01``）只在本房间内唯一，
+    # 不同房间可以有同名预设卡。跨房间占用校验对它没有意义，命中只会把「另一个
+    # 房间的 preset_01」误判成本卡已被使用。
+    if is_preset_card(character_card):
+        return None
     return find_card_occupancy(
         _get_rooms_dir(),
         card_id_of(character_card),

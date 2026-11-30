@@ -14,6 +14,7 @@ from trpg_server.ruleset.contracts import RULESET_API_VERSION
 from trpg_server.ruleset.coc7.house_rules import coc7_house_rule_definitions
 from trpg_server.ruleset.session import ActionBudgetSlot, TurnModel
 from trpg_server.ruleset.ui import LeftRailSpec, SidebarSpec, TopbarSpec, WorkspaceSpec
+from trpg_server.ruleset.coc7 import character_import as coc7_character_import
 from trpg_server.ruleset.coc7.catalogs import Coc7Catalogs
 from trpg_server.ruleset.coc7.checks import Coc7Checks
 from trpg_server.ruleset.coc7 import chase as coc7_chase
@@ -90,6 +91,9 @@ class Coc7Plugin:
         self.sanity_treatment = coc7_treatment
         # 信用评级 / 开支纯规则模块：幕间信用事件结算经能力层取用（阶段 4 P1）。
         self.economy = coc7_economy
+        # 角色卡导入能力：声明支持的格式（站内 JSON / CoC7 Excel 人物卡）与解析器，
+        # 核心按 ``ruleset.capabilities.character_import_*`` 发现与调用。
+        self.character_import = coc7_character_import.declaration()
         # 本规则集使用的骰子策略：核心只调抽象接口，不认识十位/个位。
         self.roll_policy = PercentileRollPolicy()
         # 骰型声明：前端骰桌据此保持百分骰，不因规则集切换显示 d20。

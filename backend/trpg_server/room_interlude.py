@@ -21,6 +21,7 @@ from typing import Any, Callable
 from trpg_server import room_clock, room_magic, room_rules, room_sanity
 from trpg_server.console_args import ConsoleArgSpec, first_positional, parse_console_args
 from trpg_server.json_store import read_json
+from trpg_server.preset_characters import is_preset_card
 from trpg_server.room_log import load_room_log, log_room_event
 
 INTERLUDE_KEY = "interlude"
@@ -433,6 +434,18 @@ def settle_interlude(
         errors: list[dict[str, Any]] = []
         for member in _active_members(info):
             card = member["character_card"]
+            if is_preset_card(card):
+                # 剧本预设角色卡没有账号里的持久卡，也没有独立的成长账本：
+                # 在它身上花经验只会写进房间副本、下一局就随房间一起作废。
+                # 直接拒绝并给出可读原因，而不是静默跳过。
+                errors.append(
+                    {
+                        "player": room_rules.member_display_name(member),
+                        "error": "剧本预设角色卡不支持幕间成长（数值只在本房间内有效）；请改用你自己的角色卡",
+                        "code": "preset_card_growth_refused",
+                    }
+                )
+                continue
             member_state = member.get("character_state")
             if not isinstance(member_state, dict):
                 member_state = {}
@@ -1024,6 +1037,12 @@ def experience_check(
     card = member.get("character_card") if isinstance(member.get("character_card"), dict) else None
     if card is None:
         raise InterludeError("该成员还没有绑定角色卡", code="no_card", status=409)
+    if is_preset_card(card):
+        raise InterludeError(
+            "剧本预设角色卡不支持成长检定（数值只在本房间内有效）；请改用你自己的角色卡",
+            code="preset_card_growth_refused",
+            status=400,
+        )
     growth = room_rules._growth_capability(card)
     if growth is None:
         raise InterludeError("该角色卡的规则集不支持成长检定", code="unsupported", status=409)

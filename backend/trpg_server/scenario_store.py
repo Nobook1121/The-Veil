@@ -13,6 +13,7 @@ from typing import Any
 
 from trpg_server.config import load_settings
 from trpg_server.json_store import read_json, remove_tree, write_json_atomic
+from trpg_server.preset_characters import PRESET_CHARACTERS_KEY, normalize_preset_characters
 from trpg_server.media_defaults import LEGACY_DEFAULT_COVERS, normalize_cover
 from trpg_server.ruleset import default_ruleset_id
 from trpg_server.security import normalize_filename, safe_join
@@ -687,6 +688,13 @@ def normalize_scenario_payload(scenario: dict[str, Any], storage_dir: Path | Non
     normalized["accept_room_images"] = _coerce_bool(
         scenario.get("accept_room_images", scenario.get("acceptRoomImages")), False
     )
+    # 剧本预设角色卡：这里只做定型（补稳定 id、丢没有名字的坏卡）。它们是房间
+    # 开局的取值来源，与 modules / triggers / 知识库完全无关。
+    presets = normalize_preset_characters(scenario.get(PRESET_CHARACTERS_KEY))
+    if presets:
+        normalized[PRESET_CHARACTERS_KEY] = presets
+    else:
+        normalized.pop(PRESET_CHARACTERS_KEY, None)
     trigger_cards = []
     for card in scenario.get("trigger_cards", []) if isinstance(scenario.get("trigger_cards"), list) else []:
         if not isinstance(card, dict):

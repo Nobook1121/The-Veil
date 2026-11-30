@@ -122,6 +122,164 @@ def economy_of(plugin: Any) -> Any | None:
     return getattr(plugin, "economy", None)
 
 
+# ---------------------------------------------------- 角色卡导入（character_import）
+#
+# 插件经 ``character_import`` 声明自己支持的导入格式与解析器：
+#
+#     {"formats": [{"id": "coc7-xlsx",
+#                   "label": "CoC7 Excel 人物卡",
+#                   "suffixes": [".xlsx"]}],
+#      "parser": parse_coc7_xlsx,        # callable，或 "module.path:attr" 字符串
+#      "preserved_fields": ("creditRating",)}  # 可选：核心白名单之外要保留的顶层字段
+#
+# 约定：
+#
+# - ``formats`` 只用于「发现 / 猜格式 / 界面展示」，格式 id 由插件自己定义；
+# - 解析器签名固定为 ``parser(raw: bytes, filename: str = "") -> dict``，返回
+#   站内角色卡形状的 dict，由核心统一走 ``character_card_io.validate_import_payload``
+#   校验（解析器只管读文件，不管落盘与权限）；
+# - 格式 id ``json`` 是**核心保留**的站内角色卡 JSON：插件声明它只是为了让界面
+#   把「JSON」列在它这一组下，核心仍然走原有 JSON 解析 / 校验链，行为不变；
+# - ``preserved_fields`` 是插件解析器会产出、但不在核心卡面规格白名单里的
+#   规则自有顶层字段（例如 CoC7 的 ``creditRating``）：核心只对插件解析器
+#   产出的卡按此清单补回，用户手写 JSON 不受影响。
+
+# 核心保留的格式 id（站内角色卡 JSON）。
+CORE_IMPORT_FORMAT_ID = "json"
+# 核心保留格式的展示信息；插件声明同 id 时以核心实现为准。
+CORE_IMPORT_FORMAT: dict[str, Any] = {"id": CORE_IMPORT_FORMAT_ID, "label": "站内角色卡 JSON", "suffixes": [".json"]}
+
+
+def character_import_of(plugin: Any) -> dict[str, Any] | None:
+    """插件的角色卡导入声明；未声明 / 声明不是对象时返回 ``None``。"""
+    declared = getattr(plugin, "character_import", None)
+    if isinstance(declared, Mapping):
+        return dict(declared)
+    return None
+
+
+def _normalize_suffixes(raw: Any) -> list[str]:
+    suffixes: list[str] = []
+    for item in raw if isinstance(raw, (list, tuple, set)) else ():
+        text = str(item or "").strip().lower()
+        if not text:
+            continue
+        if not text.startswith("."):
+            text = f".{text}"
+        if text not in suffixes:
+            suffixes.append(text)
+    return suffixes
+
+
+def character_import_formats(plugin: Any) -> list[dict[str, Any]]:
+    """插件声明的导入格式（规范化后的 ``[{id, label, suffixes}]``）。
+
+    没有声明、或声明里没有任何可用格式时返回空列表；``json`` 格式按核心口径
+    覆盖 label / suffixes，避免插件把站内 JSON 描述成别的东西。
+    """
+    declared = character_import_of(plugin)
+    if declared is None:
+        return []
+    raw_formats = declared.get("formats")
+    formats: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw_formats if isinstance(raw_formats, (list, tuple)) else ():
+        if isinstance(item, str):
+            item = {"id": item}
+        if not isinstance(item, Mapping):
+            continue
+        format_id = str(item.get("id") or "").strip().lower()
+        if not format_id or format_id in seen:
+            continue
+        seen.add(format_id)
+        if format_id == CORE_IMPORT_FORMAT_ID:
+            formats.append(dict(CORE_IMPORT_FORMAT))
+            continue
+        suffixes = _normalize_suffixes(item.get("suffixes"))
+        formats.append(
+            {
+                "id": format_id,
+                "label": str(item.get("label") or format_id),
+                "suffixes": suffixes,
+            }
+        )
+    return formats
+
+
+def resolve_module_callable(target: Any) -> Any | None:
+    """把 callable 或 ``"module.path:attr"`` 解析成可调用对象；失败返回 ``None``。"""
+    if callable(target):
+        return target
+    text = str(target or "").strip()
+    if not text:
+        return None
+    module_path, _, attribute = text.partition(":")
+    module_path = module_path.strip()
+    attribute = attribute.strip()
+    if not module_path or not attribute:
+        return None
+    try:
+        import importlib
+
+        module = importlib.import_module(module_path)
+    except Exception:  # noqa: BLE001 - 插件模块导入失败按「没有解析器」处理
+        return None
+    resolved = getattr(module, attribute, None)
+    return resolved if callable(resolved) else None
+
+
+def character_import_parser(plugin: Any, format_id: str = "") -> Any | None:
+    """取某个导入格式的解析器；不可用（核心格式 / 未声明 / 解析失败）返回 ``None``。
+
+    格式级 ``parser`` 优先于插件级 ``parser``：一个插件可以同时带多种二进制
+    格式，各自指定自己的解析函数。
+    """
+    declared = character_import_of(plugin)
+    if declared is None:
+        return None
+    target_format = str(format_id or "").strip().lower()
+    if target_format == CORE_IMPORT_FORMAT_ID:
+        # 站内 JSON 由核心解析，插件不需要也不能替换它。
+        return None
+    target = ""
+    raw_formats = declared.get("formats")
+    for item in raw_formats if isinstance(raw_formats, (list, tuple)) else ():
+        if not isinstance(item, Mapping):
+            continue
+        if str(item.get("id") or "").strip().lower() != target_format:
+            continue
+        target = item.get("parser") or ""
+        break
+    return resolve_module_callable(target or declared.get("parser"))
+
+
+def character_import_format_for_suffix(plugin: Any, suffix: str) -> dict[str, Any] | None:
+    """按文件后缀找插件声明的导入格式；匹配不到返回 ``None``。"""
+    normalized = str(suffix or "").strip().lower()
+    if not normalized:
+        return None
+    if not normalized.startswith("."):
+        normalized = f".{normalized}"
+    for item in character_import_formats(plugin):
+        if normalized in item.get("suffixes") or ():
+            return item
+    return None
+
+
+def character_import_preserved_fields(plugin: Any) -> tuple[str, ...]:
+    """插件解析器产出、但需核心额外保留的顶层字段名；未声明时为空元组。"""
+    declared = character_import_of(plugin)
+    if declared is None:
+        return ()
+    raw = declared.get("preserved_fields")
+    names: list[str] = []
+    for item in raw if isinstance(raw, (list, tuple)) else ():
+        name = str(item or "").strip()
+        if name:
+            names.append(name)
+    return tuple(names)
+
+
 class _NeutralRuleOptions:
     """规则集缺席时的中性房规开关：任何开关读取都按关闭处理。
 
