@@ -215,6 +215,38 @@ def _local_metadata(chunk: Any, index: int) -> dict[str, Any]:
     }
 
 
+# 表单/任务里表示「本次导入不启用识图」的取值；其余任何值（含缺省）都按启用处理。
+VISION_OFF_VALUES = frozenset({"off", "false", "no", "none", "0", "disabled"})
+
+
+def vision_enabled(metadata: Any) -> bool:
+    """本次导入是否启用图片识图：**默认开**，只有显式 off 才关。"""
+    if not isinstance(metadata, dict):
+        return True
+    value = str(metadata.get("vision") or "on").strip().lower()
+    return value not in VISION_OFF_VALUES
+
+
+def vision_callback_for(config: Any, metadata: Any) -> Any:
+    """按任务 metadata 决定识图回调；``vision=off`` 时返回 ``None``。
+
+    返回的可调用对象签名是 ``(raw, mime) -> {"ok", "text", "model", "reason"}``；
+    ``None`` 表示本次导入完全不调用视觉模型（图片只走 OCR，行为与引入识图之前一致）。
+
+    测试与插件可通过 ``config["VISION_DESCRIBER"]`` 注入替身，省掉真实平台请求；
+    没注入时按运行时约定构造 :func:`vision_provider.make_vision_callback`。
+    """
+    if not vision_enabled(metadata):
+        return None
+    injected = config.get("VISION_DESCRIBER") if hasattr(config, "get") else None
+    if injected is not None:
+        return injected
+    from trpg_server.agents.vision_provider import make_vision_callback
+
+    config_dir = config.get("CONFIG_DIR") if hasattr(config, "get") else None
+    return make_vision_callback(config_dir)
+
+
 def _first_scene_id(modules) -> str:
     """剧本包里的第一个场景 id；补充材料没有自己的场景，只能挂到这里。"""
     for module in modules or ():
@@ -318,6 +350,7 @@ class ScenarioImportPipeline:
             stage_supplement_assets,
             supplement_modules,
             supplement_triggers,
+            supplement_vision_warnings,
             supplement_warnings,
         )
         from trpg_server.scenario_triggers import build_import_report, merge_triggers, triggers_from_assets
@@ -554,7 +587,11 @@ class ScenarioImportPipeline:
             scenario,
             narrative=narrative.to_dict(),
             triggers_failed=bool(result.data.get("triggers_failed")),
-            warnings=[*result.warnings, *supplement_warnings(supplements)],
+            warnings=[
+                *result.warnings,
+                *supplement_warnings(supplements),
+                *supplement_vision_warnings(supplements),
+            ],
         )
         import_report.update(build_supplement_report_fields(supplements))
         scenario["import_report"] = import_report
@@ -595,11 +632,19 @@ class ScenarioImportPipeline:
                 stage_meta={"message": "正在读取文档并提取文本"},
             )
             parsed = parse_scenario_document(raw, job["source_filename"], ocr_provider=ocr)
-            supplements = prepare_supplements(
-                Path(self.store.root) / job_id,
-                job.get("metadata") or {},
-                ocr_provider=ocr,
-            ) if (job.get("metadata") or {}).get("supplements") else []
+            # 识图默认开；用户在导入弹窗里勾了「本次导入不启用识图」时 metadata.vision=off，
+            # 这里就直接给 None——图片材料只走 OCR，一个视觉请求都不发。
+            metadata = job.get("metadata") or {}
+            supplements = (
+                prepare_supplements(
+                    Path(self.store.root) / job_id,
+                    metadata,
+                    ocr_provider=ocr,
+                    vision=vision_callback_for(self.config, metadata),
+                )
+                if metadata.get("supplements")
+                else []
+            )
             self.store.save_intermediate(job_id, "parsed", {"filename": parsed.filename, "markdown": parsed.markdown, "page_count": parsed.page_count})
             mode = str((job.get("metadata") or {}).get("mode") or "direct").strip().lower()
             if mode == "ai":
@@ -672,6 +717,7 @@ class ScenarioImportPipeline:
                 stage_supplement_assets,
                 supplement_modules as _supplement_modules,
                 supplement_triggers as _supplement_triggers,
+                supplement_vision_warnings as _supplement_vision_warnings,
                 supplement_warnings as _supplement_warnings,
             )
             supplement_mods = _supplement_modules(supplements)
@@ -783,7 +829,7 @@ class ScenarioImportPipeline:
             direct_report = build_import_report(
                 scenario,
                 narrative=scenario.get("narrative_summary"),
-                warnings=_supplement_warnings(supplements),
+                warnings=[*_supplement_warnings(supplements), *_supplement_vision_warnings(supplements)],
             )
             direct_report.update(build_supplement_report_fields(supplements))
             scenario["import_report"] = direct_report

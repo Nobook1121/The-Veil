@@ -30,6 +30,7 @@ CAPABILITY_MUSIC_MODEL = "music_model"
 CAPABILITY_SCENARIO = "scenario"
 CAPABILITY_AGENT = "agent"
 CAPABILITY_VOICE = "voice"
+CAPABILITY_VISION = "vision"
 
 CAPABILITY_OPTIONS: tuple[dict[str, str], ...] = (
     {
@@ -67,12 +68,18 @@ CAPABILITY_OPTIONS: tuple[dict[str, str], ...] = (
         "label": "语音配音",
         "description": "云端语音占位；当前本地配音不经过 AI 平台",
     },
+    {
+        "value": CAPABILITY_VISION,
+        "label": "图片识图",
+        "description": "剧本导入时把线索图/地图交给多模态模型写概述；未声明时按普通对话平台保守探测一次",
+    },
 )
 CAPABILITY_VALUES: tuple[str, ...] = tuple(item["value"] for item in CAPABILITY_OPTIONS)
 
 # 旧平台没有 capabilities 字段时的默认用途：历史上它们都参与过「第一个启用平台」
 # 的文本补全调用，因此默认放行 chat / 配图判断 / 音乐导演 / 剧本 / Agent；语音是
-# 本版新增的占位用途，从未由这些平台承担，不默认勾选。
+# 本版新增的占位用途，从未由这些平台承担，不默认勾选；识图同理——它要求多模态模型，
+# 需管理员显式声明，未声明时导入流程只做一次保守探测（见 agents/vision_provider）。
 DEFAULT_CAPABILITIES: tuple[str, ...] = (
     CAPABILITY_CHAT,
     CAPABILITY_ILLUSTRATION,

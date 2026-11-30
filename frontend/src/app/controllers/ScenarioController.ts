@@ -196,6 +196,8 @@ class ScenarioController {
         if (supplementChoice === "cancel") return;
         const supplements = supplementChoice === "skip" ? [] : supplementChoice.files;
         const supplementRoles: ScenarioSupplementRole[] = supplementChoice === "skip" ? [] : supplementChoice.roles;
+        // 识图开关只影响本次导入：跳过补充材料时无所谓（没有图片），仍按默认「启用」传。
+        const visionEnabled = supplementChoice === "skip" ? true : supplementChoice.vision;
         const choice = await this.view.showImportChoice();
         if (choice === "cancel") return;
         // 直接导入 / AI 全链路导入前先让用户确认剧本基础信息，取消则中止本次导入。
@@ -244,7 +246,7 @@ class ScenarioController {
                 form.append("autoPublish", metadata.autoPublish ? "1" : "");
                 const started = await this.model.createImportJob(form, (value) => {
                     if (foreground.active) this.view.updateConversionProgress(0, "active", `已上传 ${Math.round(value)}%`);
-                }, supplements, supplementRoles);
+                }, supplements, supplementRoles, visionEnabled);
                 jobId = started.jobId;
                 const finished = await this.model.waitForImportJob(started.jobId, (progress) => {
                     this.importJobStates.set(progress.id, progress.status);

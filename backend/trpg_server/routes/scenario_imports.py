@@ -110,9 +110,15 @@ def create_import():
     mode = (request.form.get("mode") or "direct").strip().lower()
     if mode not in {"direct", "ai"}:
         mode = "direct"
+    # 图片识图开关：默认 on（把线索图/地图交给视觉模型写一段概述），只有前端明确传
+    # off 时才关掉；只影响本次导入，不写任何全局配置。未知取值按默认 on 处理。
+    vision = (request.form.get("vision") or "on").strip().lower()
+    if vision not in {"on", "off"}:
+        vision = "on"
     metadata = {k: request.form.get(k, "") for k in ("title", "author", "description", "public", "creator", "playerCount")}
     metadata["mode"] = mode
     metadata["autoPublish"] = request.form.get("autoPublish", "")
+    metadata["vision"] = vision
     job = _store().create(owner_id=str(session["user_id"]), filename=filename, metadata=metadata)
     job_dir = Path(_store().root) / job["id"]
     source = job_dir / "source" / filename; source.parent.mkdir(parents=True, exist_ok=True); source.write_bytes(raw)

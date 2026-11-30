@@ -15,9 +15,9 @@
                                 <p class="page-subtitle" data-i18n="scenario.page.subtitle">整理跑团剧本、导入外部档案，并快速预览场景、线索与结局。</p>
                             </div>
                             <div class="d-flex gap-2">
-                                <button class="btn btn-primary" id="createScenario" data-i18n="scenario.action.create">创建剧本</button>
-                                <button class="btn btn-outline-primary" id="importScenarioEntry" data-i18n="scenario.action.import_entry">导入剧本</button>
-                                <button class="btn btn-outline-secondary" id="scenarioBatchToggle" type="button" data-i18n="common.batch.manage">批量管理</button>
+                                <button class="btn btn-primary" id="createScenario" data-i18n="scenario.action.create"><i class="fa fa-plus" aria-hidden="true"></i> 创建剧本</button>
+                                <button class="btn btn-outline-primary" id="importScenarioEntry" data-i18n="scenario.action.import_entry"><i class="fa fa-download" aria-hidden="true"></i> 导入剧本</button>
+                                <button class="btn btn-outline-secondary" id="scenarioBatchToggle" type="button" data-i18n="common.batch.manage"><i class="fa fa-list" aria-hidden="true"></i> 批量管理</button>
                             </div>
                             <input type="file" id="importScenarioFile" accept=".json,.veil-scenario.json,.zip" style="display: none;">
                             <input type="file" id="importScenarioDocumentFile" accept=".doc,.docx,.pdf,.txt,.md,.markdown,.text" style="display: none;">
@@ -54,12 +54,12 @@
                             </div>
                             <div class="character-command-actions">
                                 <button class="character-command-button secondary" id="importCharacter" type="button" title="导入角色卡" data-i18n-title="character.action.import">
-                                    <i class="fa fa-upload" aria-hidden="true"></i>
+                                    <i class="fa fa-download" aria-hidden="true"></i>
                                     <span data-i18n="character.action.import">导入</span>
                                 </button>
                                 <input type="file" id="importCharacterFile" accept=".json" style="display: none;" multiple>
                                 <button class="character-command-button secondary" id="exportCharacter" type="button" title="导出当前角色" data-i18n-title="character.action.export">
-                                    <i class="fa fa-download" aria-hidden="true"></i>
+                                    <i class="fa fa-upload" aria-hidden="true"></i>
                                     <span data-i18n="character.action.export">导出</span>
                                 </button>
                                 <button class="character-command-button" id="createCharacter" type="button" title="创建角色卡" data-i18n-title="character.action.create_title">
@@ -125,12 +125,12 @@
                             </div>
                             <div class="character-command-actions">
                                 <button class="character-command-button secondary" id="importGalleryCharacter" type="button" title="导入并发布角色卡">
-                                    <i class="fa fa-upload" aria-hidden="true"></i>
+                                    <i class="fa fa-download" aria-hidden="true"></i>
                                     <span>导入</span>
                                 </button>
                                 <input type="file" id="importGalleryCharacterFile" accept=".json" style="display: none;" multiple>
                                 <button class="character-command-button secondary" id="exportGalleryCharacter" type="button" title="请先在批量管理中勾选要导出的广场角色" disabled>
-                                    <i class="fa fa-download" aria-hidden="true"></i>
+                                    <i class="fa fa-upload" aria-hidden="true"></i>
                                     <span>导出</span>
                                 </button>
                                 <button class="character-command-button" id="createGalleryCharacter" type="button" title="新建并发布角色卡">
@@ -269,8 +269,8 @@
                                 </header>
                                 <div class="room-join-toolbar d-flex gap-2">
                                     <input type="text" class="form-control" id="roomCodeInput" placeholder="输入房间码" data-i18n-placeholder="room.field.code.placeholder">
-                                    <button class="btn btn-outline-primary" id="joinRoom" data-i18n="room.action.join">加入房间</button>
-                                    <button class="btn btn-primary" id="createSave" data-i18n="room.action.create">创建房间</button>
+                                    <button class="btn btn-outline-primary" id="joinRoom" data-i18n="room.action.join"><i class="fa fa-sign-in" aria-hidden="true"></i> 加入房间</button>
+                                    <button class="btn btn-primary" id="createSave" data-i18n="room.action.create"><i class="fa fa-plus" aria-hidden="true"></i> 创建房间</button>
                                 </div>
                             </div>
                             <div class="save-list" id="saveList">

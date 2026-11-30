@@ -3,8 +3,15 @@ type TriggerResourceType = "image" | "video" | "audio" | "richtext" | "file";
 type TriggerVisibility = "kp_only" | "player_visible";
 /** 补充材料的可见对象：给 KP（含剧透）还是给玩家（handout）。 */
 type ScenarioSupplementRole = "kp" | "player";
-/** 补充材料的选择结果：跳过、取消，或逐份文件与实际角色。 */
-type ScenarioSupplementSelection = { files: File[]; roles: ScenarioSupplementRole[] } | "skip" | "cancel";
+/**
+ * 补充材料的选择结果：跳过、取消，或逐份文件与实际角色。
+ * `vision` 是「本次导入启用识图」：默认 true，用户勾了「不启用识图」时为 false
+ * （后端只把它写进本次任务的 metadata，不改任何全局设置）。
+ */
+type ScenarioSupplementSelection =
+    | { files: File[]; roles: ScenarioSupplementRole[]; vision: boolean }
+    | "skip"
+    | "cancel";
 
 interface ResourceRef {
     type: TriggerResourceType;
@@ -237,7 +244,7 @@ interface ScenarioModel {
     convertScript(text: string, title?: string): Promise<ScenarioInput>;
     convertScriptFile(file: File, title?: string): Promise<ScenarioInput>;
     getKnowledgeStats(id: number): Promise<{ scenario_id: number; version: string; vector_count: number; path: string; backend: string }>;
-    createImportJob(formData: FormData, onProgress?: (value: number) => void, supplements?: File[], supplementRoles?: ScenarioSupplementRole[]): Promise<ScenarioImportStart>;
+    createImportJob(formData: FormData, onProgress?: (value: number) => void, supplements?: File[], supplementRoles?: ScenarioSupplementRole[], vision?: boolean): Promise<ScenarioImportStart>;
     importBundle(file: File): Promise<ScenarioImportStart & { preview: ScenarioInput }>;
     /** 下载剧本包 zip（剧本 + 图谱 + 资产）；返回 blob 与建议文件名。 */
     downloadScenarioPackage(id: number | string): Promise<{ blob: Blob; filename: string }>;

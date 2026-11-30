@@ -16,6 +16,11 @@
   ``scenarios/scenario-<id>/assets/``；
 - 文档解析复用 :func:`trpg_server.scenario_documents.parse_scenario_document`（PDF 扫描件
   在启用 OCR 时逐页识别）。
+
+图片材料除了 OCR 还可以要一段**识图概述**（见 :mod:`trpg_server.agents.vision_provider`）：
+调用方把识图回调作为 ``vision=`` 传给 :func:`prepare_supplements`，成功时描述以
+``（图片内容：…）`` 写进正文（OCR 文本跟在后面），失败时只在 ``warnings`` 里记一句
+原因。回调缺席（``None``）表示本次导入不启用识图，行为与引入该功能之前一致。
 """
 from __future__ import annotations
 
@@ -85,6 +90,10 @@ class SupplementResult:
 
     ``kind`` 为 ``text`` / ``document`` / ``image`` / ``unsupported``；``content`` 是可直接
     写进模块正文的文本（图片类为空时由后续步骤补一句「未能识图」的说明）。
+
+    ``vision_described`` / ``vision_failed`` 记录识图这一步的结果，导入报告据此给出
+    ``images_described`` / ``images_vision_failed`` 两个计数；调用方没传识图回调时
+    两者都是 ``False``（等价于「本次导入没启用识图」，不算失败）。
     """
 
     filename: str
@@ -98,6 +107,8 @@ class SupplementResult:
     ocr_missing: bool = False
     unparsed: bool = False
     connections: list[tuple[str, str]] = field(default_factory=list)
+    vision_described: bool = False
+    vision_failed: bool = False
 
     @property
     def is_kp(self) -> bool:
@@ -120,6 +131,8 @@ class SupplementResult:
             "ocr_missing": self.ocr_missing,
             "unparsed": self.unparsed,
             "connections": [list(item) for item in self.connections],
+            "vision_described": self.vision_described,
+            "vision_failed": self.vision_failed,
         }
 
 
@@ -258,6 +271,23 @@ def _suffix(filename: str) -> str:
     return Path(str(filename or "")).suffix.casefold()
 
 
+# 图片扩展名 → MIME。识图回调需要 MIME，但这里只作为「提示」传给视觉模块：
+# 它仍会按文件头魔数复核，避免扩展名写错（.png 里其实是 jpeg）时把类型传错。
+_IMAGE_MIME_BY_SUFFIX = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".gif": "image/gif",
+}
+
+
+def image_mime(filename: str) -> str:
+    """按扩展名给出图片 MIME；未知扩展名返回空串（由视觉模块自行嗅探）。"""
+    return _IMAGE_MIME_BY_SUFFIX.get(_suffix(filename), "")
+
+
 def _asset_path(filename: str, index: int, used: set[str]) -> str:
     """图片在剧本目录里的相对路径：``assets/<name>``，同名时加序号前缀。"""
     base = normalize_filename(Path(str(filename or "")).name, fallback="supplement.png")
@@ -318,16 +348,50 @@ def extract_location_connections(text: str, *, limit: int = MAX_MAP_CONNECTIONS)
     return result
 
 
+def _apply_vision(result: SupplementResult, raw: bytes, vision: Any) -> None:
+    """把一张图片交给视觉模型，成功就把描述写进正文，失败只记一条 warning。
+
+    ``vision`` 的签名是 ``(raw, mime) -> {"ok", "text", "model", "reason"}``。这里对
+    返回值一律按「不可信」处理：不是 Mapping、``ok`` 为真但正文为空、回调直接抛异常，
+    都算失败——识图是锦上添花，任何一种都不能让整条导入失败。
+
+    写进正文的格式是 ``（图片内容：<描述>）``，已有 OCR 文本时**描述在前、OCR 在后**：
+    先让 KP 看到「这张图画的是什么」，再是图上的文字——线索图往往字很少，反过来读
+    会误以为正文只有那几个词。
+    """
+    try:
+        outcome = vision(raw, image_mime(result.filename))
+    except Exception as exc:  # noqa: BLE001 - 识图失败不该让导入失败
+        outcome = {"ok": False, "text": "", "reason": f"识图回调异常：{exc}"}
+    if not isinstance(outcome, Mapping):
+        outcome = {"ok": False, "text": "", "reason": "识图结果格式不合法"}
+    description = _clean_text(str(outcome.get("text") or "")) if outcome.get("ok") else ""
+    if description:
+        described = f"（图片内容：{description}）"
+        ocr = _text(result.content)
+        result.content = f"{described}\n{ocr}".strip() if ocr else described
+        result.vision_described = True
+        return
+    reason = _text(outcome.get("reason")) or "没有拿到图片描述"
+    result.vision_failed = True
+    result.warnings.append(f"补充材料「{result.filename}」未能识图：{reason}")
+
+
 def read_supplement(
     raw: bytes,
     filename: str,
     role: str,
     *,
     ocr_provider: Any = None,
+    vision: Any = None,
     used_assets: set[str] | None = None,
     index: int = 0,
 ) -> SupplementResult:
-    """按扩展名把一份补充材料解析成统一结果（永不抛异常，问题写进 ``warnings``）。"""
+    """按扩展名把一份补充材料解析成统一结果（永不抛异常，问题写进 ``warnings``）。
+
+    ``vision`` 是可选的识图回调，只对图片生效：给了就为图片要一段概述写进正文
+    （KP 与玩家两类图片都要，区别只在触发器），不给则行为与引入识图之前一致。
+    """
     name = _safe_basename(filename)
     suffix = _suffix(name)
     display_name = Path(name).stem.strip() or name
@@ -373,25 +437,31 @@ def read_supplement(
     if suffix in IMAGE_EXTENSIONS:
         result.kind = "image"
         result.asset = _asset_path(name, index, used)
+        ocr_text = ""
         if ocr_provider is None:
             result.ocr_missing = True
             result.warnings.append(f"补充材料「{name}」是图片，未能识图（OCR 未启用）")
-            result.content = ""
-            return result
-        try:
-            rows = ocr_provider.extract(raw)
-        except Exception as exc:  # noqa: BLE001 - OCR 引擎缺模型/依赖时不该让整条导入失败
-            result.ocr_missing = True
-            result.warnings.append(f"补充材料「{name}」未能识图：{exc}")
-            result.content = ""
-            return result
-        texts = [str(row.get("text", "")).strip() for row in rows or [] if isinstance(row, Mapping)]
-        result.content = _clean_text("\n".join(item for item in texts if item))
-        if not result.content:
-            result.ocr_missing = True
-            result.warnings.append(f"补充材料「{name}」未能识图（没有识别出文字）")
-        elif _map_locations(result):
-            result.connections = extract_location_connections(result.content)
+        else:
+            rows: Any = []
+            try:
+                rows = ocr_provider.extract(raw)
+            except Exception as exc:  # noqa: BLE001 - OCR 引擎缺模型/依赖时不该让整条导入失败
+                result.ocr_missing = True
+                result.warnings.append(f"补充材料「{name}」未能识图：{exc}")
+            texts = [str(row.get("text", "")).strip() for row in rows or [] if isinstance(row, Mapping)]
+            ocr_text = _clean_text("\n".join(item for item in texts if item))
+            if not ocr_text:
+                result.ocr_missing = True
+                result.warnings.append(f"补充材料「{name}」未能识图（没有识别出文字）")
+        result.content = ocr_text
+        # 地图连线只从 OCR 文本里抽：视觉模型的概述是自由文字，从它里面解析「A — B」
+        # 等于让模型间接决定图谱结构，与「确定性建图」的约定冲突。
+        if ocr_text and _map_locations(result):
+            result.connections = extract_location_connections(ocr_text)
+        # KP 侧与玩家侧图片都要识图：描述写进剧本是为了让 KP 知道这张图是什么，
+        # 两类材料的差别只在触发器（玩家侧出触发器、KP 侧不出），不在正文。
+        if vision is not None:
+            _apply_vision(result, raw, vision)
         return result
 
     # 视频、压缩包等：不报错、不建模块，只留一条可读 warning 与占位名。
@@ -408,8 +478,17 @@ def prepare_supplements(
     metadata: Mapping[str, Any],
     *,
     ocr_provider: Any = None,
+    vision: Any = None,
 ) -> list[SupplementResult]:
-    """从导入任务目录读回补充材料并逐份解析（顺序与上传顺序一致）。"""
+    """从导入任务目录读回补充材料并逐份解析（顺序与上传顺序一致）。
+
+    Args:
+        job_root: 导入任务目录（读 ``source/supplements/`` 下的原文）。
+        metadata: 任务 metadata（其中 ``supplements`` 是落盘清单）。
+        ocr_provider: 可选 OCR 提供者（``extract(raw) -> rows``）。
+        vision: 可选识图回调（``(raw, mime) -> {"ok", "text", "reason", ...}``）。
+            ``None``（默认）表示本次导入不启用识图，行为与引入识图之前完全一致。
+    """
     entries = metadata.get("supplements") if isinstance(metadata, Mapping) else None
     if not isinstance(entries, list) or not entries:
         return []
@@ -445,6 +524,7 @@ def prepare_supplements(
                 filename,
                 role,
                 ocr_provider=ocr_provider,
+                vision=vision,
                 used_assets=used_assets,
                 index=index,
             )
@@ -771,14 +851,37 @@ def stage_supplement_assets(store: Any, job_id: str, results: Iterable[Supplemen
 
 
 def build_supplement_report_fields(results: Iterable[SupplementResult]) -> dict[str, int]:
-    """导入报告里的四个计数（模块/玩家 handout/未解析/未能识图）。"""
+    """导入报告里的补充材料计数。
+
+    六个计数：模块（``kp_modules``）、玩家 handout、未解析、未能 OCR，以及识图这一步
+    的 ``images_described``（拿到了概述）/ ``images_vision_failed``（试了但失败）。
+    后两个只在本次导入启用识图时可能非零：没启用时两者都是 0，不算失败。
+    """
     items = list(results)
     return {
         "kp_modules": sum(1 for item in items if item.is_kp and not item.unparsed),
         "player_handouts": sum(1 for item in items if not item.is_kp and not item.unparsed),
         "supplements_unparsed": sum(1 for item in items if item.unparsed),
         "supplements_ocr_missing": sum(1 for item in items if item.ocr_missing),
+        "images_described": sum(1 for item in items if item.vision_described),
+        "images_vision_failed": sum(1 for item in items if item.vision_failed),
     }
+
+
+def supplement_vision_warnings(results: Iterable[SupplementResult]) -> list[str]:
+    """识图失败时的一条聚合 warning（每份材料的具体原因由 :func:`supplement_warnings` 给）。
+
+    有图片识图失败时，导入报告要让用户一眼看到「这次有几张图没看懂」，而不是在十几条
+    材料 warning 里自己数。全部成功时返回空列表。
+    """
+    failed = [item for item in results if item.vision_failed]
+    if not failed:
+        return []
+    names = "、".join(item.display_name or item.filename for item in failed[:5])
+    more = f" 等 {len(failed)} 张" if len(failed) > 5 else ""
+    return [
+        f"有 {len(failed)} 张图片未能识图（{names}{more}），已按原样导入；KP 需自行查看图片内容。"
+    ]
 
 
 def supplement_warnings(results: Iterable[SupplementResult]) -> list[str]:
@@ -812,6 +915,7 @@ __all__ = [
     "collect_supplement_uploads",
     "extract_location_connections",
     "force_supplement_audiences",
+    "image_mime",
     "infer_supplement_role",
     "is_map_supplement",
     "looks_like_map",
@@ -823,5 +927,6 @@ __all__ = [
     "stage_supplement_sources",
     "supplement_modules",
     "supplement_triggers",
+    "supplement_vision_warnings",
     "supplement_warnings",
 ]

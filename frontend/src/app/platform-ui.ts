@@ -39,6 +39,7 @@ const PLATFORM_CAPABILITY_OPTIONS: Array<{ value: string; label: string; descrip
     { value: "scenario", label: "剧本创建", description: "剧本摘要、导入拆分与模块分析" },
     { value: "agent", label: "站点 Agent", description: "站点助手的对话与工具调用" },
     { value: "voice", label: "语音配音", description: "云端语音占位；当前本地配音不经过 AI 平台" },
+    { value: "vision", label: "图片识图", description: "剧本导入时把线索图/地图交给多模态模型写概述；未声明时按普通对话平台保守探测一次" },
 ];
 // 旧平台没有 capabilities 字段时的默认用途（与后端 DEFAULT_CAPABILITIES 一致）。
 const DEFAULT_PLATFORM_CAPABILITIES = ["chat", "illustration", "music_director", "scenario", "agent"];

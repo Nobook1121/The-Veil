@@ -177,13 +177,15 @@ class ScenarioModel {
     // 同时手动补上 CSRF 头（与 api-client 保持一致）。
     // supplements / supplementRoles 为主剧本之外的补充材料（KP 笔记、时间线、标注地图、
     // 玩家 handout…）：不传时请求体与旧版逐字节一致，传了才追加这两个表单字段。
+    // `vision` 为 false 时额外传 `vision=off`：本次导入不调视觉模型（只做 OCR）。
     async createImportJob(
         formData: FormData,
         onProgress?: (value: number) => void,
         supplements?: File[],
         supplementRoles?: Array<"kp" | "player">,
+        vision?: boolean,
     ): Promise<ScenarioImportStart> {
-        appendSupplementUploads(formData, supplements, supplementRoles);
+        appendSupplementUploads(formData, supplements, supplementRoles, vision);
         const xhr = new XMLHttpRequest();
         xhr.onreadystatechange = () => {
             if (xhr.readyState === XMLHttpRequest.OPENED) {
@@ -356,12 +358,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * 后端用重复的同名字段接收多份文件（`supplements`），角色则用一个 JSON 数组字符串
  * （`supplement_roles`）与文件按顺序一一对应。没有补充材料时**一个字段都不加**，
  * 保证旧请求体逐字节不变。
+ *
+ * `vision` 为 false 时追加 `vision=off`：这是**本次导入**的取图开关，与补不补材料
+ * 无关（没选材料但勾了「不启用识图」也照传），后端只把它写进任务 metadata。
  */
 function appendSupplementUploads(
     formData: FormData,
     supplements?: File[],
     supplementRoles?: Array<"kp" | "player">,
+    vision?: boolean,
 ): void {
+    if (vision === false) formData.append("vision", "off");
     if (!supplements || supplements.length === 0) return;
     supplements.forEach((file) => formData.append("supplements", file, file.name));
     if (supplementRoles && supplementRoles.length > 0) {

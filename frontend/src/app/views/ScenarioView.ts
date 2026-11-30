@@ -464,8 +464,11 @@ class ScenarioView {
      * 返回 `"skip"` 表示不传补充材料（与旧流程完全一致），`"cancel"` 表示中止整条导入；
      * 点「开始导入」时返回文件列表与逐份角色。角色默认值按与后端
      * `infer_supplement_role` 相同的规则在前端先推断一遍，用户可逐行改。
+     *
+     * `vision` 是本次导入是否启用识图（图片交给视觉模型写概述）：默认 true，
+     * 勾了「本次导入不启用识图」时为 false，后端据此连一次视觉请求都不发。
      */
-    showSupplementPicker(mainFile: File): Promise<{ files: File[]; roles: ScenarioSupplementRole[] } | "skip" | "cancel"> {
+    showSupplementPicker(mainFile: File): Promise<ScenarioSupplementSelection> {
         return new Promise((resolve) => {
             const entries: Array<{ file: File; role: ScenarioSupplementRole }> = [];
             const modal = document.createElement("div");
@@ -478,6 +481,11 @@ class ScenarioView {
                 <div class="text-danger mt-2" data-supplement-error hidden></div>
                 <div class="mt-3" data-supplement-list></div>
                 <p class="scenario-import-meta-hint" data-supplement-empty>还没有选择补充材料，直接点「开始导入」即等同跳过。</p>
+                <div class="form-check mt-3">
+                    <input class="form-check-input" type="checkbox" id="scenarioImportVisionOff" data-supplement-vision-off>
+                    <label class="form-check-label" for="scenarioImportVisionOff">本次导入不启用识图（更快、更省 token）</label>
+                </div>
+                <p class="scenario-import-meta-hint">默认会把线索图 / 地图交给视觉模型写一段内容概述，让 KP 知道这张图画的是什么；勾选后本次导入只做 OCR。</p>
             </div><div class="modal-footer">
                 <button class="btn btn-secondary" data-supplement-action="cancel">取消</button>
                 <button class="btn btn-outline-secondary" data-supplement-action="skip">跳过</button>
@@ -508,7 +516,10 @@ class ScenarioView {
                 </div>`).join("");
                 if (emptyEl) emptyEl.hidden = entries.length > 0;
             };
-            const finish = (value: { files: File[]; roles: ScenarioSupplementRole[] } | "skip" | "cancel") => {
+            // 识图开关：复选框默认不勾 = 启用识图；勾了就是「本次导入不启用」。
+            const visionOffEl = modal.querySelector<HTMLInputElement>("[data-supplement-vision-off]");
+            const visionEnabled = () => !visionOffEl?.checked;
+            const finish = (value: ScenarioSupplementSelection) => {
                 if (settled) return;
                 settled = true;
                 instance.hide();
@@ -565,7 +576,7 @@ class ScenarioView {
                 // 没选文件时「开始导入」与「跳过」完全等价：不往请求里加任何补充材料字段。
                 if (action === "cancel") finish("cancel");
                 else if (action === "skip" || entries.length === 0) finish("skip");
-                else finish({ files: entries.map((entry) => entry.file), roles: entries.map((entry) => entry.role) });
+                else finish({ files: entries.map((entry) => entry.file), roles: entries.map((entry) => entry.role), vision: visionEnabled() });
             }));
             modal.addEventListener("hidden.bs.modal", () => { modal.remove(); if (!settled) resolve("cancel"); });
             renderRows();
