@@ -1,5 +1,8 @@
 """剧本触发器契约：剧本包 / AI 全链路导入都要产出 KP 能用的触发器。
 
+前提：触发器只用来把剧本包自带的**线索素材**（图片、文件）交给玩家，站内导入
+不会从正文推断触发器（见 ``test_scenario_trigger_semantics.py``）。
+
 钉住四件事：
 
 1. **落盘位置就是运行时读的那一处**：``scenario.json`` 的
@@ -341,7 +344,7 @@ def test_image_trigger_asset_missing_is_reported_not_fatal(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 5. AI 阶段：产出的触发器能过校验；阶段失败时导入仍然成功
+# 5. AI 阶段：**不再**从正文推断触发器（触发器的唯一来源是线索素材）
 # ---------------------------------------------------------------------------
 
 _AI_SCRIPT = "\n".join(
@@ -397,50 +400,60 @@ def _ai_requester(prompt: str) -> str:
     return "{}"
 
 
-def test_ai_stage_triggers_validate_and_reach_catalog(tmp_path):
+def test_ai_stage_no_longer_derives_triggers_from_text(tmp_path):
+    """产品规则：触发器只交付「线索素材」，禁止从正文推断。
+
+    旧版第五阶段会拿模块正文去问模型要触发器；现在这一步被拆掉，因此即使剧本里
+    写着信用检定、写着真相，也一条触发器都不产出。
+    """
     from trpg_server.scenario_import_ai import analyze_script
 
-    bundle = analyze_script(_AI_SCRIPT, title="无光的灯塔", request=_ai_requester, scenario_id="9002")
+    prompts: list[str] = []
+
+    def requester(prompt: str) -> str:
+        prompts.append(prompt)
+        return _ai_requester(prompt)
+
+    bundle = analyze_script(_AI_SCRIPT, title="无光的灯塔", request=requester, scenario_id="9002")
+    # 不再请求「提取线索」这类提示词：这条链路已经不存在。
+    assert not any("交付给玩家的线索" in prompt for prompt in prompts)
+    assert bundle["triggers"] == []
     assert bundle["triggers_failed"] is False
-    assert len(bundle["triggers"]) == 3
-    assert bundle["analysis"]["stages"]["triggers"].endswith("条触发器")
+    assert "0 条" in bundle["analysis"]["stages"]["triggers"]
 
     result = normalize_bundle(bundle, default_scenario_id="9002", strict_triggers=False)
     assert result.ok, result.errors
     assert result.errors == []
-    assert len(result.data["triggers"]) == 3
+    assert result.data["triggers"] == []
 
     scenarios = tmp_path / "scenarios"
     scenario = dict(result.data["scenario"])
     scenario["id"] = 9002
     descriptor = save_scenario_record(scenarios, scenario)
     stored = load_scenario_record(descriptor, scenarios)
-    catalog = {item["id"]: item for item in iter_scenario_trigger_catalog(stored)}
-    assert set(catalog) == {"trg_letter", "trg_scratch", "trg_ask"}
-    assert catalog["trg_letter"]["module_id"] == "module_001"
-    assert catalog["trg_scratch"]["module_id"] == "module_002"
-    assert catalog["trg_letter"]["scene_id"] == _scene_id_of(stored, "module_001")
+    assert iter_scenario_trigger_catalog(stored) == []
 
     narrative, _repair, validation = build_narrative(result)
     assert validation.to_dict().get("error_count") == 0, validation.to_dict()
-    assert {item["id"] for item in narrative.triggers} == {"trg_letter", "trg_scratch", "trg_ask"}
+    assert narrative.triggers == []
 
 
-def test_ai_stage_failure_does_not_fail_import():
+def test_ai_stage_without_material_reports_normal_state():
+    """没有素材 = 没有触发器 = 正常；报告不得因此报警。"""
     from trpg_server.scenario_import_ai import analyze_script
 
-    def failing_requester(prompt: str) -> str:
+    def requester(prompt: str) -> str:
+        # 旧触发器阶段即使平台故障，也不该再影响导入：它已经不会被调用。
         if "交付给玩家的线索" in prompt:
             raise RuntimeError("触发器阶段的平台故障")
         return _ai_requester(prompt)
 
-    bundle = analyze_script(_AI_SCRIPT, title="无光的灯塔", request=failing_requester, scenario_id="9003")
-    assert bundle["triggers_failed"] is True
+    bundle = analyze_script(_AI_SCRIPT, title="无光的灯塔", request=requester, scenario_id="9003")
+    assert bundle["triggers_failed"] is False
     assert bundle["triggers"] == []
     # 剧本本体照常产出：模块、图谱都在。
     assert len(bundle["modules"]) == 3
     assert bundle["narrative"]["nodes"]
-    assert any("触发器" in str(note["message"]) for note in bundle["analysis"]["notes"])
 
     result = normalize_bundle(bundle, default_scenario_id="9003", strict_triggers=False)
     assert result.ok, result.errors
@@ -451,8 +464,10 @@ def test_ai_stage_failure_does_not_fail_import():
         warnings=result.warnings,
     )
     assert report["triggers"] == 0
-    assert report["triggers_failed"] is True
-    assert any("触发器" in warning for warning in report["warnings"])
+    assert report["triggers_failed"] is False
+    assert report["asset_materials"] == 0
+    assert report["warnings"] == []
+    assert any("正常" in note for note in report["notes"])
 
 
 # ---------------------------------------------------------------------------
@@ -460,7 +475,7 @@ def test_ai_stage_failure_does_not_fail_import():
 # ---------------------------------------------------------------------------
 
 
-def test_import_report_counts_and_zero_trigger_warning():
+def test_import_report_counts():
     payload = _bundle(
         _triggers(),
         modules=[
@@ -491,11 +506,14 @@ def test_import_report_counts_and_zero_trigger_warning():
     assert report["warnings"]
 
 
-def test_import_report_warns_when_no_triggers():
+def test_import_report_without_material_assets_does_not_warn():
+    """没有线索素材 → 没有触发器是正常状态，报告写说明而不是报警。"""
     result = normalize_bundle(_bundle(), default_scenario_id="9001")
     report = build_import_report(result.data["scenario"], narrative=result.data["narrative"])
     assert report["triggers"] == 0
-    assert "本剧本没有提取到触发器，KP 将无法主动揭示线索" in report["warnings"]
+    assert report["asset_materials"] == 0
+    assert report["warnings"] == []
+    assert any("正常" in note for note in report["notes"])
 
 
 def test_import_report_is_persisted_into_job_json(tmp_path):
@@ -512,7 +530,8 @@ def test_import_report_is_persisted_into_job_json(tmp_path):
         "handout_modules": 0,
         "assets": 0,
         "triggers_failed": False,
-        "warnings": ["本剧本没有提取到触发器，KP 将无法主动揭示线索"],
+        "warnings": [],
+        "notes": ["本剧本没有提供线索素材，因此没有触发器（正常）"],
     }
     store.update(job["id"], status="done", import_report=report)
 
@@ -549,8 +568,12 @@ def test_ai_import_job_persists_import_report(tmp_path, monkeypatch):
     assert result["status"] == "done", result
 
     report = result["import_report"]
-    assert report["triggers"] == 3
+    # 剧本正文里明明写着信与划痕，但没有任何素材文件 → 一条触发器都不该产出。
+    assert report["triggers"] == 0
     assert report["triggers_failed"] is False
+    assert report["asset_materials"] == 0
+    assert report["warnings"] == []
+    assert any("正常" in note for note in report["notes"])
     assert report["scenes"] == 2
     assert report["endings"] == 1
     assert report["modules_total"] == 3
@@ -648,7 +671,9 @@ def test_bundle_route_without_triggers_keeps_old_behaviour(tmp_path):
     data = imported.get_json()["data"]
     report = data["preview"]["import_report"]
     assert report["triggers"] == 0
-    assert "本剧本没有提取到触发器，KP 将无法主动揭示线索" in report["warnings"]
+    # 剧本包没带触发器、也没有带 asset 的 handout → 正常状态，不报警。
+    assert report["warnings"] == []
+    assert any("正常" in note for note in report["notes"])
 
     published = client.post(
         f"/api/scripts/{data['scriptId']}/publish",

@@ -14,12 +14,19 @@
 的条目，自动揭示出来的也是它。图片/文件型触发器只投影到目录那一处——自动揭示需要
 把正文直接塞进消息，而 asset 的站内 URL 要等 ``load_scenario_record`` 铺完文件才有。
 
+**谁来产生触发器**（产品规则）：触发器的作用是把剧本包里带的「线索素材」（图片、文件）
+交给玩家。因此站内导入只做确定性登记——:func:`triggers_from_assets` 按模块里声明的
+素材逐条生成，**绝不从正文推断**：文字线索不生成触发器，KP 直接在叙事里讲；没有素材
+就没有触发器，这是正常状态（见 :func:`build_import_report`）。外部剧本包仍可自带
+``triggers[]``，走 :func:`normalize_triggers` 归一化。
+
 字段契约见 ``skills/scenario-import/references/bundle-schema.md`` 的 ``triggers[]``。
 """
 from __future__ import annotations
 
 import logging
 import mimetypes
+import re
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
@@ -35,9 +42,16 @@ CONTENT_MODES = ("text", "image", "file")
 # audience → 落盘 visibility（``normalize_trigger`` 只认这两个值）。
 AUDIENCES = {"player": "player_visible", "kp_only": "kp_only"}
 
+# 线索素材只可能挂在这三类模块上（handout/clue 是「线索」，item 是「可交付的物品」）。
+ASSET_MODULE_TYPES = ("handout", "clue", "item")
+# 素材型触发器的条件一律 manual：素材该什么时候交给玩家由 KP 现场判断。
+ASSET_TRIGGER_CONDITION: dict[str, Any] = {"kind": "manual", "note": "当玩家获得或查看这份材料时交给他们"}
+# 按扩展名判定 content_mode；图片走 image，其余（pdf/docx/压缩包…）一律 file。
+IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".tif", ".tiff"})
+
 # 图片/文件触发器的附件目录，与 scenario_store.SCENARIO_TRIGGER_DIR_NAME 保持一致。
 TRIGGER_CONTENT_DIR = "trigger-content"
-# 一个剧本最多保留多少条触发器；超出只截断并记录，避免 AI 刷出几千条把目录撑爆。
+# 一个剧本最多保留多少条触发器；超出只截断并记录，避免刷出几千条把目录撑爆。
 MAX_TRIGGERS = 200
 # 导入报告里最多带多少条 warning，避免把整份分析备注灌进任务记录。
 MAX_REPORT_WARNINGS = 20
@@ -51,8 +65,74 @@ _CHECK_RESULT_LABELS = {
     "regular": "常规成功",
 }
 
-_NO_TRIGGER_WARNING = "本剧本没有提取到触发器，KP 将无法主动揭示线索"
+# 报告口径：有素材却没有触发器才是真问题；没有素材是正常状态。
+_NO_TRIGGER_WARNING = "本剧本提供了线索素材，但没有生成任何触发器，玩家拿不到这些材料"
+_NO_MATERIAL_NOTE = "本剧本没有提供线索素材，因此没有触发器（正常）"
 _TRIGGER_FAILED_WARNING = "触发器提取阶段失败，本次导入未产出触发器；剧本其余内容不受影响"
+
+_TITLE_NOISE_RE = re.compile(r"[\s\u3000·・:：\-—_（）()【】\[\]「」『』\"'“”]+")
+
+
+def _text(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _title_key(value: Any) -> str:
+    """标题比对用的键：去空白与标点、折叠大小写（中文保留）。"""
+    return _TITLE_NOISE_RE.sub("", _text(value)).casefold()
+
+
+def _module_type(module: Mapping[str, Any]) -> str:
+    return _text(module.get("module_type") or module.get("card_type") or module.get("type")).lower()
+
+
+def _module_metadata(module: Mapping[str, Any]) -> Mapping[str, Any]:
+    meta = module.get("metadata")
+    return meta if isinstance(meta, Mapping) else {}
+
+
+def module_asset(module: Mapping[str, Any]) -> str:
+    """模块声明的线索素材（包内相对路径，如 ``assets/letter.png``）；没有就返回空串。
+
+    素材写在 ``metadata.asset``（补充材料投影的位置），也认模块顶层的 ``asset``
+    （手写剧本包常见）。两者都空视为「没有素材」。
+    """
+    meta = _module_metadata(module)
+    for holder in (module, meta):
+        value = _text(holder.get("asset"))
+        if value:
+            return value
+    return ""
+
+
+def _declares_material(module: Mapping[str, Any]) -> bool:
+    """模块是否声明了「我要交付一份材料」，即使 asset 是空的。
+
+    只用来让导入报告说清「有素材但缺 asset」；生成触发器只认真正可用的
+    :func:`module_asset`——缺路径的材料没法交给玩家，硬造一条空触发器只会让
+    KP 点了没反应。
+    """
+    if module_asset(module):
+        return True
+    meta = _module_metadata(module)
+    for holder in (module, meta):
+        if "asset" in holder:
+            return True
+        if _text(holder.get("content_mode")).lower() in {"image", "file", "attachment"}:
+            return True
+    return False
+
+
+def content_mode_for_asset(asset: Any) -> str:
+    """素材扩展名 → ``content_mode``：图片 ``image``，其余 ``file``。"""
+    return "image" if Path(_text(asset)).suffix.casefold() in IMAGE_SUFFIXES else "file"
 
 
 def _text(value: Any) -> str:
@@ -481,6 +561,134 @@ def normalize_triggers(
 
 
 # ---------------------------------------------------------------------------
+# 确定性生成：模块里的线索素材 → 触发器
+# ---------------------------------------------------------------------------
+
+
+def _match_scene(
+    module: Mapping[str, Any],
+    asset: str,
+    scene_modules: list[Mapping[str, Any]],
+) -> Mapping[str, Any]:
+    """素材挂在哪个场景：模块自己的 ``scene_id`` → 标题/文件名匹配 → 第一个场景。
+
+    ``_normalize_module`` 会给每个模块的 ``scene_id`` 填自己的 id，所以 handout 的
+    ``scene_id`` 往往不是场景号；对不上场景时按标题与素材文件名找，再不行才退回
+    第一个场景（素材丢了比挂错地方代价更大）。
+    """
+    found = _find_scene(scene_modules, _text(module.get("scene_id")))
+    if found is not None:
+        return found
+    keys = {
+        key
+        for key in (
+            _title_key(module.get("title")),
+            _title_key(module.get("id")),
+            _title_key(Path(_text(asset)).stem),
+        )
+        if key
+    }
+    if keys:
+        for scene in scene_modules:
+            for value in (scene.get("title"), scene.get("id"), scene.get("scene_id")):
+                if _title_key(value) in keys:
+                    return scene
+    return scene_modules[0]
+
+
+def _unique_trigger_id(base: str, used: set[str]) -> str:
+    candidate = base
+    index = 2
+    while candidate in used:
+        candidate = f"{base}_{index}"
+        index += 1
+    return candidate
+
+
+def triggers_from_assets(modules: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """把每个「带素材的 handout/clue/item 模块」登记成一条触发器（纯确定性，不做推断）。
+
+    产品规则：触发器只用来把剧本包自带的线索素材交给玩家，所以这里只读模块声明的
+    ``asset``，**不看正文**——纯文本模块即使 ``module_type == "handout"`` 也不生成
+    触发器（文字线索由 KP 在叙事里讲）。没有素材就没有触发器，这不算错误。
+
+    没有场景模块时返回空列表：运行时目录按场景遍历，没有场景就无处可挂。
+
+    Args:
+        modules: 剧本包模块（含 ``module_type`` / ``title`` / ``metadata.asset``）。
+
+    Returns:
+        待 ``normalize_triggers`` 归一化的触发器字典列表（顺序与模块顺序一致）。
+    """
+    module_list = [module for module in modules if isinstance(module, Mapping)]
+    scene_modules = _scene_modules(module_list)
+    if not scene_modules:
+        return []
+    triggers: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
+    used_assets: set[str] = set()
+    for module in module_list:
+        if _module_type(module) not in ASSET_MODULE_TYPES:
+            continue
+        asset = module_asset(module)
+        if not asset:
+            continue
+        asset_key = asset.casefold()
+        # 同一份图被两个模块引用时只交付一次：玩家不该连着收到两张一样的图。
+        if asset_key in used_assets:
+            continue
+        display_name = _text(module.get("title")) or Path(asset).stem or "线索素材"
+        trigger_id = _unique_trigger_id(
+            f"trg_{slugify_id(_title_key(display_name) or Path(asset).stem, prefix='material')}",
+            used_ids,
+        )
+        scene = _match_scene(module, asset, scene_modules)
+        used_ids.add(trigger_id)
+        used_assets.add(asset_key)
+        triggers.append(
+            {
+                "id": trigger_id,
+                "scene_id": _text(scene.get("scene_id") or scene.get("id")),
+                "display_name": display_name[:120],
+                "condition": dict(ASSET_TRIGGER_CONDITION),
+                "content_mode": content_mode_for_asset(asset),
+                "asset": asset,
+                "audience": "player",
+                "once": True,
+            }
+        )
+    return triggers
+
+
+def merge_triggers(*groups: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """合并多批触发器：按 id 去重，先到先得；同一份素材也只保留第一条。
+
+    导入流水线会把「外部包自带的」「模块素材生成的」「玩家侧补充材料的」三批合并
+    到一起，三者可能指向同一条线索。
+    """
+    merged: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_assets: set[str] = set()
+    for group in groups:
+        for item in group or ():
+            if not isinstance(item, Mapping):
+                continue
+            entry = dict(item)
+            trigger_id = _text(entry.get("id"))
+            asset = _text(entry.get("asset")).casefold()
+            if trigger_id and trigger_id in seen_ids:
+                continue
+            if asset and asset in seen_assets:
+                continue
+            if trigger_id:
+                seen_ids.add(trigger_id)
+            if asset:
+                seen_assets.add(asset)
+            merged.append(entry)
+    return merged
+
+
+# ---------------------------------------------------------------------------
 # 投影：落盘的两种形状
 # ---------------------------------------------------------------------------
 
@@ -683,8 +891,9 @@ def prepare_trigger_assets(
 # ---------------------------------------------------------------------------
 
 
-def _module_type(module: Mapping[str, Any]) -> str:
-    return _text(module.get("module_type") or module.get("card_type") or module.get("type")).lower()
+def _module_triggers(module: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    triggers = module.get("triggers")
+    return [item for item in triggers if isinstance(item, Mapping)] if isinstance(triggers, list) else []
 
 
 def build_import_report(
@@ -696,29 +905,31 @@ def build_import_report(
 ) -> dict[str, Any]:
     """汇总「这次导入产出了什么」，给用户一份可核对清单。
 
-    ``triggers == 0`` 时必定带一条 warning：没有触发器意味着 KP 只能靠对话硬答，
-    主动揭示线索这条路是断的——这件事必须让用户看见，而不是埋在 JSON 里。
+    触发器只由「线索素材」产生，所以报告必须区分两种「0 条」：
+
+    - **没有素材**（没有带 asset 的 handout/clue，也没有玩家侧图片材料）→ 这条剧本
+      本来就不该有触发器，报告写一句「正常」说明，**不报警**；
+    - **有素材却没有触发器**（素材缺 asset、没有可挂的场景…）→ 这才是真问题：玩家
+      拿不到这些材料。此时才出 warning。
 
     Args:
         scenario: 落盘前的剧本记录（``modules`` 里含已挂好的触发器）。
         narrative: narrative 数据（``nodes`` / ``triggers``），用于统计资产与触发器。
-        triggers_failed: 触发器阶段是否失败。
+        triggers_failed: 触发器阶段是否失败（外部包可能自带该标记）。
         warnings: 额外 warning，元素可以是字符串或 ``{"message": ...}`` 形式的 issue。
 
     Returns:
-        ``{"scenes", "endings", "modules_total", "triggers", "kp_only_modules",
-        "handout_modules", "assets", "triggers_failed", "warnings"}``。
+        ``{"scenes", "endings", "modules_total", "triggers", "asset_materials",
+        "asset_materials_missing", "scenes_without_triggers", "kp_only_modules",
+        "handout_modules", "assets", "triggers_failed", "warnings", "notes"}``。
     """
     modules = [
         module
         for module in (scenario.get("modules") if isinstance(scenario.get("modules"), list) else [])
         if isinstance(module, Mapping)
     ]
-    module_triggers = 0
-    for module in modules:
-        triggers = module.get("triggers")
-        if isinstance(triggers, list):
-            module_triggers += sum(1 for item in triggers if isinstance(item, Mapping))
+    scene_modules = [module for module in modules if _module_type(module) == "scene"]
+    module_triggers = sum(len(_module_triggers(module)) for module in modules)
     narrative_data = narrative if isinstance(narrative, Mapping) else {}
     narrative_triggers = narrative_data.get("triggers")
     trigger_count = module_triggers or (
@@ -733,6 +944,20 @@ def build_import_report(
         else 0
     )
 
+    # 线索素材：带 asset 的 handout/clue 是「有材料可交付」；声明了材料却缺 asset 的
+    # 单列一项，好让「有素材但 0 触发器」的 warning 说得清是缺了哪一步。
+    asset_materials = 0
+    asset_materials_missing = 0
+    for module in modules:
+        if _module_type(module) not in ASSET_MODULE_TYPES:
+            continue
+        if module_asset(module):
+            if _module_type(module) in {"handout", "clue"}:
+                asset_materials += 1
+            continue
+        if _declares_material(module):
+            asset_materials_missing += 1
+
     messages: list[str] = []
     for item in warnings or ():
         if isinstance(item, Mapping):
@@ -743,16 +968,27 @@ def build_import_report(
             messages.append(message)
         if len(messages) >= MAX_REPORT_WARNINGS:
             break
-    if trigger_count == 0 and not triggers_failed and _NO_TRIGGER_WARNING not in messages:
-        messages.append(_NO_TRIGGER_WARNING)
+    notes: list[str] = []
+    if trigger_count == 0 and not triggers_failed:
+        if asset_materials or asset_materials_missing:
+            if _NO_TRIGGER_WARNING not in messages:
+                messages.append(_NO_TRIGGER_WARNING)
+        else:
+            notes.append(_NO_MATERIAL_NOTE)
     if triggers_failed and _TRIGGER_FAILED_WARNING not in messages:
         messages.insert(0, _TRIGGER_FAILED_WARNING)
 
     return {
-        "scenes": sum(1 for module in modules if _module_type(module) == "scene"),
+        "scenes": len(scene_modules),
         "endings": sum(1 for module in modules if _module_type(module) == "ending"),
         "modules_total": len(modules),
         "triggers": trigger_count,
+        # 带素材的 handout/clue 数量：这些才是「本该有触发器」的材料。
+        "asset_materials": asset_materials,
+        # 声明了材料却缺 asset（或 image/file 模式没有路径）的模块数。
+        "asset_materials_missing": asset_materials_missing,
+        # 有场景却一条触发器都没有的场景数：素材挂错了场景时能从这儿看出来。
+        "scenes_without_triggers": sum(1 for module in scene_modules if not _module_triggers(module)),
         "kp_only_modules": sum(
             1 for module in modules if _text(module.get("visibility")).lower() in {"kp", "kp_only"}
         ),
@@ -760,23 +996,31 @@ def build_import_report(
         "assets": assets,
         "triggers_failed": bool(triggers_failed),
         "warnings": messages,
+        "notes": notes,
     }
 
 
 __all__ = [
+    "ASSET_MODULE_TYPES",
+    "ASSET_TRIGGER_CONDITION",
     "AUDIENCES",
     "AUTO_KINDS",
     "CONDITION_KINDS",
     "CONTENT_MODES",
+    "IMAGE_SUFFIXES",
     "MAX_TRIGGERS",
     "TRIGGER_CONTENT_DIR",
     "apply_module_triggers",
     "build_import_report",
     "build_narrative_triggers",
+    "content_mode_for_asset",
     "describe_condition",
+    "merge_triggers",
+    "module_asset",
     "module_trigger",
     "narrative_trigger_spec",
     "normalize_condition",
     "normalize_triggers",
     "prepare_trigger_assets",
+    "triggers_from_assets",
 ]

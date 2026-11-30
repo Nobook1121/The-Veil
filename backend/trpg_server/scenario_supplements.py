@@ -171,8 +171,13 @@ def parse_supplement_roles(values: Sequence[str] | None, filenames: Sequence[str
     - 逗号分隔的单字段：``supplement_roles=kp,player``。
 
     合法值缺位/非法时按文件名推断，保证长度始终等于 ``filenames``。
+
+    传进来的既可能是一个字符串（单字段写法），也可能是列表；字符串按**整体**
+    处理，不能逐字符迭代——否则一个 JSON 数组会被拆成 ``[``、``"``、``k`` …
     """
     names = [str(item or "") for item in filenames]
+    if isinstance(values, str):
+        values = [values]
     declared: list[str] = []
     for raw in values or ():
         text = _text(raw)
@@ -463,6 +468,11 @@ def supplement_modules(results: Iterable[SupplementResult]) -> list[dict[str, An
     return modules
 
 
+def _supplement_module_id(item: SupplementResult, index: int) -> str:
+    """补充材料模块的 id；``supplement_triggers`` 与 :func:`_supplement_module` 必须用同一个。"""
+    return f"supp_{index:02d}_{Path(item.filename).stem or 'supplement'}"
+
+
 def _supplement_module(item: SupplementResult, index: int) -> dict[str, Any] | None:
     content = _text(item.content)
     if item.asset:
@@ -471,7 +481,7 @@ def _supplement_module(item: SupplementResult, index: int) -> dict[str, Any] | N
     if not content:
         # 既没有正文又没有任何可指代的资产：不生成空模块（normalize 也会丢掉它）。
         return None
-    module_id = f"supp_{index:02d}_{Path(item.filename).stem or 'supplement'}"
+    module_id = _supplement_module_id(item, index)
     module: dict[str, Any] = {
         "id": module_id,
         "title": item.display_name,
@@ -491,6 +501,69 @@ def _supplement_module(item: SupplementResult, index: int) -> dict[str, Any] | N
     if item.is_image and item.is_kp:
         module["metadata"]["supplement_map"] = looks_like_map(item)
     return module
+
+
+# 材料型触发器的条件一律 manual：素材该什么时候交给玩家由 KP 现场判断。
+_SUPPLEMENT_TRIGGER_NOTE = "当玩家获得或查看这份材料时交给他们"
+
+
+def supplement_triggers(results: Iterable[SupplementResult], scene_id: str = "") -> list[dict[str, Any]]:
+    """玩家侧素材 → 触发器（确定性，不做任何推断）。
+
+    触发器存在的意义就是把剧本包里带的「线索素材」交给玩家，所以这里只处理真正
+    有素材的材料：``role=player``、``kind=image|document``、``asset`` 非空。
+
+    - **KP 侧材料绝不生成触发器**：KP 的地图、真相信笔记是给他自己看的，变成触发器
+      就等于把它推给玩家；
+    - 图片 → ``content_mode=image``，其它（PDF/Word 等文档）→ ``file``；
+    - ``audience`` 恒为 ``player``、``once=true``、``condition.kind=manual``。
+
+    Args:
+        results: :func:`prepare_supplements` 的产物（顺序与上传顺序一致）。
+        scene_id: 该材料挂在哪个场景。给了就写 ``scene_id``（AI 全链路导入走这一步）；
+            没给（直接导入没有场景卡）则改写 ``module_id``，调用方据此把触发器挂到
+            这份材料自己的模块上。
+
+    Returns:
+        待合并进剧本包 ``triggers[]`` 的字典列表。
+    """
+    from trpg_server.agents.narrative.model import slugify_id
+
+    triggers: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
+    scene = _text(scene_id)
+    for index, item in enumerate(results, 1):
+        if item.is_kp or item.unparsed:
+            continue
+        if item.kind not in {"image", "document"}:
+            continue
+        asset = _text(item.asset)
+        if not asset:
+            continue
+        display_name = _text(item.display_name) or Path(item.filename).stem or "补充材料"
+        base = f"trg_{slugify_id(display_name, prefix='material')}"
+        trigger_id = base
+        suffix = 2
+        while trigger_id in used_ids:
+            trigger_id = f"{base}_{suffix}"
+            suffix += 1
+        used_ids.add(trigger_id)
+        trigger: dict[str, Any] = {
+            "id": trigger_id,
+            "display_name": display_name[:120],
+            "condition": {"kind": "manual", "note": _SUPPLEMENT_TRIGGER_NOTE},
+            "content_mode": "image" if item.kind == "image" else "file",
+            "asset": asset,
+            "audience": "player",
+            "once": True,
+        }
+        if scene:
+            trigger["scene_id"] = scene
+        else:
+            # 没有场景卡可挂：留模块坐标，让调用方把触发器登记在这份材料上。
+            trigger["module_id"] = _supplement_module_id(item, index)
+        triggers.append(trigger)
+    return triggers
 
 
 def build_supplement_chunks(
@@ -749,5 +822,6 @@ __all__ = [
     "stage_supplement_assets",
     "stage_supplement_sources",
     "supplement_modules",
+    "supplement_triggers",
     "supplement_warnings",
 ]

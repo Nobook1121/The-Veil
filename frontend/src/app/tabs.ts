@@ -470,8 +470,10 @@ function initSettingsTabs(): void {
     bindUserManagementFilters();
     document.getElementById("refreshAITokenDashboard")?.addEventListener("click", () => {
         void loadAITokenDashboard();
+        void loadAiUsageSummary();
     });
     void loadAITokenDashboard();
+    void loadAiUsageSummary();
     // 设置说明按需展开 + 设置搜索索引。
     window.TrpgSettingsAssistant?.init();
     // 管理员骰子贴图库：默认停在常规设置页时也要渲染上传入口与皮肤编辑。
@@ -750,6 +752,76 @@ async function loadAITokenDashboard(): Promise<void> {
     } catch (error) {
         body.innerHTML = `<tr><td colspan="7" class="text-danger">${settingsEscapeHtml(settingsErrorMessage(error))}</td></tr>`;
         if (segmentSummary) segmentSummary.textContent = "无法加载分段数据";
+    }
+}
+
+/** token 数量的中文口语化显示（与房间设置里的一致）。 */
+function formatUsageTokenCount(value: number): string {
+    const count = Math.max(0, Number(value) || 0);
+    if (count >= 100000000) return `${(count / 100000000).toFixed(2)} 亿`;
+    if (count >= 10000) return `${(count / 10000).toFixed(2)} 万`;
+    return count.toLocaleString("zh-CN");
+}
+
+/**
+ * 站点级「AI 用量与缓存」汇总（最近 1 天、全部房间）。
+ *
+ * 数据源是 AI 请求原文日志（GET /api/admin/ai-usage），与上面的按角色表口径不同：
+ * 这里按「汇总后的 cached/prompt」算命中率（0-1 比例），能直接回答「今天调了多少次、
+ * 缓存命中多少」。花费只在房间级 `/usage` 有单价折算，站点级不猜。
+ */
+async function loadAiUsageSummary(): Promise<void> {
+    const container = document.getElementById("aiUsageSummary");
+    if (!container) return;
+    const setText = (id: string, text: string): void => {
+        const element = document.getElementById(id);
+        if (element) element.textContent = text;
+    };
+    const detail = document.getElementById("aiUsageDetail");
+    const hint = document.getElementById("aiUsageHint");
+    try {
+        const response = await TrpgApi.get<ApiResponse<AiUsageSummary>>("/api/admin/ai-usage?days=1");
+        if (!response.success || !response.data) throw new Error(response.message || "无法加载 AI 用量");
+        const summary = response.data;
+        const requests = Number(summary.requests) || 0;
+        const rate = Math.max(0, Math.min(1, Number(summary.cache_hit_rate) || 0));
+        const percent = Math.round(rate * 100);
+        setText("aiUsageRequests", `${requests} 次`);
+        setText("aiUsagePrompt", formatUsageTokenCount(Number(summary.prompt_tokens) || 0));
+        setText("aiUsageRate", requests ? `${percent}%` : "暂无调用");
+        setText("aiUsageFailed", `${Number(summary.failed) || 0} 次`);
+        const bar = document.getElementById("aiUsageRateBar") as HTMLElement | null;
+        if (bar) {
+            const width = requests ? Math.max(2, percent) : 0;
+            bar.style.width = `${width}%`;
+            bar.setAttribute("aria-valuenow", String(width));
+            bar.className = rate >= 0.5 ? "progress-bar bg-success" : "progress-bar bg-warning";
+        }
+        if (detail) {
+            if (!requests) {
+                detail.textContent = "最近一天没有任何模型调用记录（新装站点或日志尚未写入）。";
+            } else {
+                const models = Object.keys(summary.by_model || {});
+                const topModel = models
+                    .map((key) => [key, Number(summary.by_model[key]?.requests) || 0] as const)
+                    .sort((left, right) => right[1] - left[1])[0];
+                detail.textContent = `输入 ${formatUsageTokenCount(Number(summary.prompt_tokens) || 0)} token，`
+                    + `命中缓存 ${formatUsageTokenCount(Number(summary.cached_tokens) || 0)} token，`
+                    + `输出 ${formatUsageTokenCount(Number(summary.completion_tokens) || 0)} token，`
+                    + `平均 ${Math.round(Number(summary.avg_latency_ms) || 0)} ms`
+                    + (topModel ? `；调用最多：${topModel[0]}（${topModel[1]} 次）` : "");
+            }
+        }
+        if (hint) hint.hidden = !requests || rate >= 0.5;
+    } catch (error) {
+        setText("aiUsageRequests", "—");
+        setText("aiUsagePrompt", "—");
+        setText("aiUsageRate", "—");
+        setText("aiUsageFailed", "—");
+        const bar = document.getElementById("aiUsageRateBar") as HTMLElement | null;
+        if (bar) bar.style.width = "0%";
+        if (detail) detail.textContent = `无法加载 AI 用量：${settingsErrorMessage(error)}`;
+        if (hint) hint.hidden = true;
     }
 }
 

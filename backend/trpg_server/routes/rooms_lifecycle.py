@@ -5,6 +5,7 @@ from flask import current_app
 from flask import request
 from flask import session
 from trpg_server.agents.room_state import mutate_room_state, save_room_state
+from trpg_server.agents.usage_report import normalize_days, summarize_ai_usage
 from trpg_server.agents.versioning import migrate_room_binding
 from trpg_server.house_rules_store import active_ruleset_id, switch_namespaces
 from trpg_server.json_store import read_json
@@ -81,6 +82,7 @@ from trpg_server.ruleset import RulesetSelectionError
 from trpg_server.ruleset import builtin_registry
 from trpg_server.ruleset import default_ruleset_id
 from trpg_server.scenario_store import load_scenario_by_id
+from trpg_server.settings import LOGS_DIR
 from trpg_server.settings import SCENARIOS_DIR
 from uuid import uuid4
 
@@ -466,6 +468,29 @@ def get_room_usage(room_id):
     if not _can_manage(info):
         return _denied(room_id)
     return success_response(load_room_usage(room_dir, str(room_id)), "Room usage loaded successfully")
+
+
+@bp.route("/api/rooms/<room_id>/ai-usage", methods=["GET"])
+def get_room_ai_usage(room_id):
+    """只读的「AI 用量与缓存」汇总：调用次数 / 缓存命中率 / 延迟，按房间过滤。
+
+    数据源是 ``<LOGS_DIR>/ai-requests/*.jsonl``（每次调用的原文日志），与
+    ``/usage`` 的累计 ``usage.json``（含单价折算花费）互补：命中率只能从这里算。
+    """
+    login_error = _require_login()
+    if login_error:
+        return login_error
+
+    room_dir, info = _find_room(room_id)
+    if not room_dir:
+        return error_response("Room not found", 404, "Room not found")
+    if not _can_manage(info):
+        return _denied(room_id)
+    days = normalize_days(request.args.get("days"))
+    log_dir = current_app.config.get("LOGS_DIR", LOGS_DIR)
+    summary = summarize_ai_usage(log_dir, days=days, room_id=str(room_id))
+    return success_response(summary, "Room AI usage loaded successfully")
+
 
 COMBAT_ARCHIVE_FILENAME = "combat_archive.json"
 MAX_COMBAT_ARCHIVES = 20

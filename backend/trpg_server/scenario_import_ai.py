@@ -20,6 +20,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from trpg_server.agents.narrative.model import NODE_KINDS, normalize_visibility
 from trpg_server.scenario_bundle import BUNDLE_FORMAT, BUNDLE_VERSION
+from trpg_server.scenario_triggers import triggers_from_assets
 
 logger = logging.getLogger(__name__)
 
@@ -1487,7 +1488,11 @@ def _dedupe_graph_edges(edges: Iterable[Mapping[str, Any]]) -> list[dict[str, An
 
 
 # --------------------------------------------------------------------------
-# 阶段 5：触发器与 handout 提取
+# 阶段 5（已弃用）：从正文提取触发器
+#
+# 产品规则：触发器只用来把剧本包自带的**线索素材**（图片、文件）交给玩家，禁止从
+# 正文推断。站内导入已改走 ``scenario_triggers.triggers_from_assets``（确定性登记），
+# 下面这套提示词与调用链仅为兼容外部脚本保留，不再被 ``analyze_script`` 调用。
 # --------------------------------------------------------------------------
 
 # 哪些模块可能承载「可交付线索」：场景正文里写着信/图，clue/handout/item 本身就是线索。
@@ -1633,7 +1638,13 @@ def extract_triggers(
     cancelled: Callable[[], bool] | None = None,
     extra_modules: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """阶段 5：从已分好的模块里提取可交付线索，产出剧本包 ``triggers[]``。
+    """已弃用：从模块正文「推断」可交付线索，产出剧本包 ``triggers[]``。
+
+    .. deprecated::
+        产品规则明确：触发器的作用只是把剧本包自带的「线索素材」（图片、文件）交给
+        玩家；**禁止从剧本文本里编造触发器**——文字线索由 KP 直接在叙事里讲。
+        站内导入已改走确定性登记 :func:`trpg_server.scenario_triggers.triggers_from_assets`，
+        本函数不再被任何调用方使用，仅保留给外部脚本兼容，日期在下个版本移除。
 
     这一阶段是「锦上添花」：没有触发器剧本照样能跑（KP 只是不能主动揭示线索），
     因此**失败不抛异常**，只把 ``failed`` 交回调用方记录 ``triggers_failed``。
@@ -2081,11 +2092,13 @@ def analyze_script(
     cancelled: Callable[[], bool] | None = None,
     supplements: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """执行五个 AI 阶段并返回一个待 ``normalize_bundle`` 的剧本包。
+    """执行四个 AI 阶段 + 一次确定性登记，返回一个待 ``normalize_bundle`` 的剧本包。
 
-    五个阶段依次是：通读剔除噪声 → 语义分模块 → 世界书 → 图谱 → 触发器与 handout。
-    前四个阶段缺产物就无法发布（图谱缺资产会抛 :class:`GraphGenerationError`）；
-    第五阶段只在剧本包上写 ``triggers``，失败时置 ``triggers_failed`` 并继续。
+    阶段依次是：通读剔除噪声 → 语义分模块 → 世界书 → 图谱；前四个缺产物就无法发布
+    （图谱缺资产会抛 :class:`GraphGenerationError`）。收尾的「阶段 5」**不调 AI**：
+    :func:`trpg_server.scenario_triggers.triggers_from_assets` 只把模块里自带的线索
+    素材（图片/文件）登记成触发器，没有素材就是 0 条，不是失败。``triggers_failed``
+    字段因此恒为 ``False``（保留给外部剧本包自带的标记）。
 
     ``progress`` 会按阶段回调，前端据此显示「正在通读/正在补全」等实时状态；
     ``budget_seconds`` 是整条 AI 链路的总预算，超过后抛 :class:`AIBudgetExceeded`，
@@ -2095,8 +2108,9 @@ def analyze_script(
     的部分，已花出去的 token 不会白费。``cancelled`` 在阶段与窗口之间检查取消。
 
     ``supplements`` 是补充材料投影出的模块（KP 侧笔记/地图、玩家 handout）。它们
-    追加进最终模块列表，并额外喂给触发器阶段——一封 KP 侧的真相笔记同样可能承载
-    可交付线索，触发器 ``audience`` 由调用方按材料角色强制改写。
+    追加进最终模块列表；玩家侧材料的触发器由流水线用
+    :func:`trpg_server.scenario_supplements.supplement_triggers` 登记（KP 侧材料
+    绝不生成触发器）。
     """
     report = AnalysisReport()
     report.on_progress = progress
@@ -2167,26 +2181,17 @@ def analyze_script(
             cp.set("graph", graph)
 
     supplement_modules = [dict(item) for item in (supplements or []) if isinstance(item, Mapping)]
-    # 阶段 5：触发器与 handout。它依赖最终模块列表（含 scene_id），因此放在图谱之后；
-    # 失败只标记 triggers_failed，不让整条导入报废（与图谱阶段的硬失败不同）。
+    # 阶段 5：线索素材 → 触发器。确定性：只把模块里带的素材（图片/文件）登记成触发器，
+    # 绝不从正文推断——文字线索留给 KP 在叙事里讲，没有素材就没有触发器，这是正常状态。
+    # 因此这一步不会再失败，``triggers_failed`` 恒为 False（字段保留给外部包的标记）。
     _not_cancelled(cancelled)
-    saved_triggers = cp.get("triggers")
-    if isinstance(saved_triggers, Mapping) and isinstance(saved_triggers.get("triggers"), list):
-        triggers = [dict(item) for item in saved_triggers["triggers"] if isinstance(item, Mapping)]
-        triggers_failed = False
-        report.stages["triggers"] = f"复用上次提取：{len(triggers)} 条触发器"
-        report.progress("triggers", 1, 1, f"触发器已复用（{len(triggers)} 条）")
-    else:
-        triggers, triggers_failed = extract_triggers(
-            title,
-            modules,
-            request,
-            report,
-            cancelled=cancelled,
-            extra_modules=supplement_modules or None,
-        )
-        if not triggers_failed:
-            cp.set("triggers", {"triggers": triggers})
+    report.progress("triggers", 0, 1, "正在登记剧本包自带的线索素材")
+    triggers = triggers_from_assets(modules)
+    triggers_failed = False
+    report.stages["triggers"] = (
+        f"登记线索素材 {len(triggers)} 条触发器" if triggers else "0 条（剧本没有自带线索素材）"
+    )
+    report.progress("triggers", 1, 1, f"线索素材已登记：{len(triggers)} 条触发器")
 
     _not_cancelled(cancelled)
     if supplement_modules:

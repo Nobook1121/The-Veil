@@ -49,6 +49,25 @@ RECENT_ROUNDS = 3
 
 RECENT_DIRECTIVE_LIMIT = 2
 
+# 房间设置里的「回复反馈」汇总默认只看最近 20 条评价。
+SUMMARY_LIMIT = 20
+
+# 汇总建议：按优先级从上到下取第一条命中的规则（太长 > 跑题 > 太短）。
+SUMMARY_SUGGESTION_RULES = (("too_long", 0.5), ("off_script", 0.3), ("too_short", 0.3))
+
+SUMMARY_SUGGESTIONS = {
+    "too_long": "太长占比偏高，可把叙述浓度调到简洁",
+    "off_script": "跑题占比偏高，可把剧本忠实度调高",
+    "too_short": "太短占比偏高，可把叙述浓度调高",
+}
+
+# 前端按 key 取本地化文案；``suggestion`` 本身保留中文原文，EN 端用这个 key 覆盖。
+SUMMARY_SUGGESTION_KEYS = {
+    "too_long": "room.feedback.suggestion.too_long",
+    "off_script": "room.feedback.suggestion.off_script",
+    "too_short": "room.feedback.suggestion.too_short",
+}
+
 _LOCK = threading.RLock()
 
 
@@ -153,6 +172,48 @@ def message_feedback_view(room_dir: Path, message_id: str, user_id: Any) -> dict
         "message_id": str(message_id),
         "label": mine,
         "counts": counts_for(feedback, message_id),
+    }
+
+
+def feedback_summary(room_dir: Path, limit: int = SUMMARY_LIMIT) -> dict[str, Any]:
+    """房间级「回复反馈」汇总：只统计最近 ``limit`` 条评价。
+
+    Args:
+        room_dir: 房间目录。
+        limit: 统计窗口（条数），会被收敛到 ``1..RECENT_LIMIT``。
+
+    Returns:
+        形如 ``{"total", "counts", "recent", "suggestion"}`` 的汇总；
+        ``suggestion`` 在没有任何倾向时是空串（前端据此不渲染提示行）。
+    """
+    try:
+        window = int(limit)
+    except (TypeError, ValueError):
+        window = SUMMARY_LIMIT
+    window = max(1, min(RECENT_LIMIT, window))
+    data = load_feedback(room_dir)
+    recent = list(data.get("recent") or [])[-window:]
+    counts = empty_counts()
+    for entry in recent:
+        label = normalize_label(entry.get("label"))
+        if label:
+            counts[label] += 1
+    total = len(recent)
+    preferred = ""
+    for label, threshold in SUMMARY_SUGGESTION_RULES:
+        if total and counts[label] / total >= threshold:
+            preferred = label
+            break
+    return {
+        "total": total,
+        "counts": counts,
+        "recent": [
+            {"label": normalize_label(entry.get("label")), "at": str(entry.get("at") or "")}
+            for entry in recent
+        ],
+        "suggestion": SUMMARY_SUGGESTIONS.get(preferred, ""),
+        # 附加字段：前端在 EN 等非中文 locale 下用它取本地化文案。
+        "suggestion_key": SUMMARY_SUGGESTION_KEYS.get(preferred, ""),
     }
 
 

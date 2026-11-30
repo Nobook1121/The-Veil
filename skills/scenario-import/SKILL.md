@@ -177,8 +177,9 @@ python scripts/build_package.py 剧本名.veil-scenario.json \
 
   **没有把握就留空**：模板 id 写错时站内取不到模板，只能回退成纯文本，比不写更麻烦。
   站内启用的是哪些模板由站点配置/插件决定，上表是内置清单，不确定就不要猜。
-- 同一份 handout 通常要「两条腿走路」：既是模块（可检索、KP 能查），**也是**一条触发器
-  （KP 一键交付给玩家）。触发器上写 `template` 时，站内会把它渲染成一件道具发给玩家。
+- **只有当 handout 带素材文件（图片/PDF）时**才额外登记一条触发器，`asset` 指向包内那份
+  文件（见阶段 6.4）。纯文字的 handout 不登记触发器——它的内容进模块，由 KP 在叙事里讲。
+  触发器上写 `template` 时，站内会把它渲染成一件道具发给玩家。
 
 ### 阶段 6：模块 / 关键词 / 图谱 / 触发器
 
@@ -234,70 +235,74 @@ python scripts/build_package.py 剧本名.veil-scenario.json \
 - 不臆造原文没有的地点、物品、NPC 或关系；不确定就省略。
 - 人物关系只用 `relationship`，不要把 NPC 与地点写成 `relationship`。
 
-#### 6.4 触发器（`triggers[]`）
+#### 6.4 触发器（`triggers[]`）：把包内的线索素材登记成触发器
 
-触发器是「KP 可以主动交付给玩家的线索与 handout」：一封信、一张图、一段要念出来的文字、
-KP 在条件成立后才能公开的真相。**没有触发器的剧本，KP 只能靠对话硬答，无法按线索揭示内容。**
+**触发器唯一的用途**：把剧本包里带的「线索素材」（图片、文件）交给玩家。规则只有一条：
+
+> 有素材 → 每个素材登记一条触发器（`content_mode` 为 `image` / `file`，`asset` 指向包内文件）；
+> 没有素材 → **就是没有触发器**，这是正常状态，不要为了「看起来完整」而补。
+
+**禁止从剧本正文里推断、编造触发器。** 正文写着「一封信」「一段要念给玩家的话」「守塔人的
+真相」，都不要变成触发器——这些文字线索由 KP 在叙事里直接讲。把它们做成触发器只会让 KP 在
+错误时机把内容推给玩家，甚至提前泄露真相。因此：**纯文本模块即使 `module_type: "handout"`
+也不生成触发器。**
+
+**KP 侧材料（带标注的地图、真相笔记）绝不写触发器**：那是给 KP 自己看的，做成触发器就等于
+把它推给玩家。
 
 > **落盘位置**：`triggers[]` 写在剧本包**顶层**。导入/打包时它们会被投影到
 > `modules[<scene>].triggers[]`（运行时触发器目录读这里）和 `narrative.triggers[]`
 > （进入地点/拿到物品/检定成功时自动揭示读这里）。`validate_bundle.py` 与
 > `build_package.py` 都会做这次投影，走 zip 路径时**必须**经过它们，否则触发器丢失。
 
-最小可用示例（一条 `enter`、一条 `item`、一条 `manual`）：
+最小可用示例（一张玩家 handout 图 + 一份 PDF 材料）：
 
 ```json
 "triggers": [
   {
-    "id": "trg_cellar_frost",
-    "scene_id": "cellar",
-    "display_name": "地窖结霜的地面",
-    "condition": {"kind": "enter", "location": "cellar"},
-    "content_mode": "text",
-    "content": "地窖的地面上结着一层薄霜，霜纹像被人反复走过。",
-    "audience": "player",
-    "once": true,
-    "spoiler_level": 0
-  },
-  {
-    "id": "trg_key_letters",
-    "scene_id": "hall",
-    "display_name": "黄铜钥匙上的刻字",
-    "condition": {"kind": "item", "item": "黄铜钥匙"},
-    "content_mode": "text",
-    "content": "钥匙柄背面刻着两个褪色的字母：A. W.。",
-    "audience": "player",
-    "once": true
-  },
-  {
     "id": "trg_unsent_letter",
     "scene_id": "hall",
     "display_name": "没有寄出的信",
-    "condition": {"kind": "manual", "note": "调查员出示钥匙并追问 A. W. 是谁时揭示"},
-    "content_mode": "text",
-    "content": "（此信为残页，边角被烧焦）\n灯灭之后不要回头。",
-    "template": "letter-1920",
+    "condition": {"kind": "manual", "note": "当玩家获得或查看这份材料时交给他们"},
+    "content_mode": "image",
+    "asset": "assets/unsent-letter.png",
     "audience": "player",
     "once": true,
     "spoiler_level": 1
+  },
+  {
+    "id": "trg_police_dossier",
+    "scene_id": "hall",
+    "display_name": "警局卷宗",
+    "condition": {"kind": "manual", "note": "当玩家获得或查看这份材料时交给他们"},
+    "content_mode": "file",
+    "asset": "assets/dossier.pdf",
+    "audience": "player",
+    "once": true
   }
 ]
 ```
 
-提取规则：
+登记规则：
 
-1. **`scene_id` 必须是 `module_type: "scene"` 的模块 id**（线索在哪一幕被发现就写哪一幕）。
+1. **先列素材清单**：逐个 handout / clue / item 模块，看它带了哪个图片或文件（会进包内
+   `assets/`）。清单里没有素材的模块，一条触发器都不写。
+2. **`scene_id` 必须是 `module_type: "scene"` 的模块 id**（这份材料在哪一幕交给玩家）。
    挂在 `clue` / `handout` / `item` 模块上会被脚本改挂到场景并告警——能直接写对就不要靠它兜底。
-2. **条件只认四类**：`enter`（进入地点）/ `item`（拿到物品）/ `check`（检定成功）/ `manual`（其余全部）。
-   抽不出前三类就写 `manual` + `note`，用原文说清「什么时候该揭示」。
-   把抽不准的条件硬塞进前三类，后果是「一进场景就把不该说的真相说出去」。
-3. **一条触发器只讲一件事**：PDF/长文档要拆开，不要把整份资料塞进一条 `content`。
-4. **`content` 用原文**，可截取，不要改写；图片/文件型写 `content_mode: "image"|"file"` + `asset`。
-5. **`audience`**：给玩家看写 `player`；只有 KP 自己该看的（真相、备选走向）写 `kp_only`。
-6. **`once`** 默认 `true`（一次性交付）；需要反复查看的（常驻地图）写 `false`。
+3. **`condition` 一律 `manual`**：素材不是硬条件，写
+   `{"kind": "manual", "note": "当玩家获得或查看这份材料时交给他们"}`，由 KP 现场判断交付时机。
+   站内导入的确定性登记就是这么写的；外部包写 `enter` / `item` / `check` 也仍能被接受，
+   但别为了「更自动化」把素材硬绑到进入地点上——那是编条件。
+4. **`content_mode` 按文件类型填**：图片 `image`，其它（PDF/Word/压缩包）`file`；
+   `asset` 写包内相对路径（如 `assets/note.png`），该文件**必须在** `--assets` 目录里。
+5. **`audience` 恒为 `player`**：触发器就是给玩家的交付物；KP 侧材料不写触发器。
+6. **`once`** 默认 `true`（一次性交付）；同一张图需要反复查看时写 `false`。
 7. 卡片/清单里的 `keyword` 不用写，脚本用 `display_name`/条件自动生成。
 
-完整字段、条件细节与限制见 `references/bundle-schema.md`；可运行的三条触发器样例见
+没有素材就**不写 `triggers`（或写空数组）**——站内导入会把它当正常情况处理，报告里会说明
+「本剧本没有提供线索素材，因此没有触发器（正常）」。
+
+完整字段、条件细节与限制见 `references/bundle-schema.md`；样例见
 `references/example-bundle-triggers.json`。
 
 ### 阶段 7：产出与自检
@@ -333,12 +338,13 @@ python scripts/validate_package.py 剧本名.veil-scenario.zip
 ```text
 素材清单（共 N 份）
   - 剧本正文.docx        剧本正文        → 模块 12 个、节点 40、边 61
-  - 触发器清单.csv        触发器          → 触发器 9 条（enter 3 / item 2 / check 1 / manual 3）
+  - 触发器清单.csv        外部触发器清单  → 触发器 9 条（原样保留，不是站内推断出来的）
   - 地图-带标注.png       KP 侧资料       → location 节点 7 个 + adjacent 边 8 条 + kp_only 模块 1
-  - 邀请函.png            玩家 handout    → handout 模块 1 + 触发器 1（template=invitation）
-  - 录制-第2场.mp4        视频            → 未解析，1 条占位触发器（待人工补内容）
+                                             （KP 侧材料**不**生成触发器）
+  - 邀请函.png            玩家 handout    → handout 模块 1 + 触发器 1（content_mode=image, template=invitation）
+  - 玩家来信.txt          玩家 handout    → handout 模块 1，纯文本 → **不**生成触发器
 
-统计：场景 5 / 触发器 10 / KP 资料 3 / 玩家 handout 2 / 视频 1（未解析）
+统计：场景 5 / 触发器 10（素材 1 + 外部清单 9）/ KP 资料 3 / 玩家 handout 2 / 视频 1（未解析）
 自检：validate_bundle ERROR 0、WARN 2（逐条解释：…）；validate_package ERROR 0
 猜测归属（请核对）：xxx.txt 我按 KP 侧处理；yyy.png 我按玩家 handout 处理
 未覆盖：<视频未解析 / 缺失的原文页 / 需要用户补的信息>

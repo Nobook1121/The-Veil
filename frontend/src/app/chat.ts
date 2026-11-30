@@ -1743,9 +1743,32 @@ function normalizeFeedbackCounts(view: MessageFeedbackView | null | undefined): 
     return counts;
 }
 
-function renderFeedbackButtons(bar: HTMLElement, view: MessageFeedbackView): void {
+/** 服务端/历史数据里的 label 收敛成已知标签，其它一律当作「我没评过」。 */
+function normalizeFeedbackLabel(value: unknown): MessageFeedbackLabel | "" {
+    const label = String(value ?? "").trim().toLowerCase();
+    return (MESSAGE_FEEDBACK_LABELS as readonly string[]).includes(label)
+        ? (label as MessageFeedbackLabel)
+        : "";
+}
+
+/** 收起状态下最热门的标签（并列时按 FEEDBACK_LABELS 顺序取第一个），没人评过返回 null。 */
+function leadingFeedbackLabel(counts: Record<string, number>): { label: MessageFeedbackLabel; count: number } | null {
+    let picked: MessageFeedbackLabel | null = null;
+    let pickedCount = 0;
+    for (const label of MESSAGE_FEEDBACK_LABELS) {
+        const count = counts[label] ?? 0;
+        if (count > pickedCount) {
+            picked = label;
+            pickedCount = count;
+        }
+    }
+    return picked ? { label: picked, count: pickedCount } : null;
+}
+
+/** 展开后的 4 个标签按钮：只同步高亮与计数，不重建 DOM（避免打断点击）。 */
+function renderFeedbackButtons(options: HTMLElement, view: MessageFeedbackView): void {
     const counts = normalizeFeedbackCounts(view);
-    bar.querySelectorAll<HTMLButtonElement>("button[data-feedback-label]").forEach((button) => {
+    options.querySelectorAll<HTMLButtonElement>("button[data-feedback-label]").forEach((button) => {
         const label = button.dataset.feedbackLabel as MessageFeedbackLabel;
         const active = view.label === label;
         const text = feedbackLabelText(label);
@@ -1779,6 +1802,26 @@ function attachMessageFeedbackBar(messageElement: HTMLElement | null, message: C
     bar.className = "message-feedback";
     bar.setAttribute("role", "group");
     bar.setAttribute("aria-label", chatT("chat.feedback.title", "这条回复怎么样？"));
+
+    // 默认只露一个「评价」触发按钮：4 个标签收在下面，点触发器或悬停才展开，
+    // 避免每条 KP 回复都铺一排按钮把对话挤散。
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "message-feedback-trigger";
+    trigger.setAttribute("aria-expanded", "false");
+    const triggerText = document.createElement("span");
+    triggerText.className = "message-feedback-trigger-text";
+    triggerText.textContent = chatT("chat.feedback.trigger", "评价");
+    const badge = document.createElement("span");
+    badge.className = "message-feedback-badge";
+    badge.hidden = true;
+    trigger.append(triggerText, badge);
+
+    const options = document.createElement("div");
+    options.className = "message-feedback-options";
+    options.id = `message-feedback-options-${messageId}`;
+    options.hidden = true;
+    trigger.setAttribute("aria-controls", options.id);
     for (const label of MESSAGE_FEEDBACK_LABELS) {
         const button = document.createElement("button");
         button.type = "button";
@@ -1787,11 +1830,89 @@ function attachMessageFeedbackBar(messageElement: HTMLElement | null, message: C
         button.setAttribute("aria-pressed", "false");
         button.textContent = feedbackLabelText(label);
         button.addEventListener("click", () => void submitFeedback(label));
-        bar.appendChild(button);
+        options.appendChild(button);
     }
+    bar.append(trigger, options);
     (container.querySelector(".message-meta") || container).appendChild(bar);
 
-    const render = (): void => renderFeedbackButtons(bar, view);
+    // pinned = 由点击触发按钮显式打开：此时鼠标移开不自动收起；
+    // 悬停展开属于临时状态，鼠标离开即收回。
+    let expanded = false;
+    let pinned = false;
+    // 指针是否还在评价条上：Safari 点击按钮不给焦点，focusout 早早收起会把点击吞掉。
+    let pointerInside = false;
+
+    function setExpanded(next: boolean): void {
+        expanded = next;
+        bar.classList.toggle("is-expanded", next);
+        options.hidden = !next;
+        trigger.setAttribute("aria-expanded", next ? "true" : "false");
+    }
+
+    function syncTriggerChrome(mine: MessageFeedbackLabel | ""): void {
+        const expandHint = chatT("chat.feedback.expand_hint", "展开评价选项");
+        const collapseHint = chatT("chat.feedback.collapse_hint", "收起评价选项");
+        trigger.setAttribute("aria-label", expanded ? collapseHint : expandHint);
+        trigger.title = !expanded && mine
+            ? chatT("chat.feedback.mine", "我的评价：{label}", { label: feedbackLabelText(mine) })
+            : (expanded ? collapseHint : expandHint);
+    }
+
+    trigger.addEventListener("click", () => {
+        // 已经「点开钉住」时再点才收起；否则这一下只是钉住刚被悬停/触摸展开的状态。
+        // （移动端 tap 会先补一个 mouseenter，照搬 !expanded 取反会让第一次点击白点。）
+        pinned = !pinned;
+        setExpanded(pinned);
+        syncTriggerChrome(normalizeFeedbackLabel(view.label));
+    });
+    bar.addEventListener("mouseenter", () => {
+        pointerInside = true;
+        if (expanded) return;
+        setExpanded(true);
+        syncTriggerChrome(normalizeFeedbackLabel(view.label));
+    });
+    bar.addEventListener("mouseleave", () => {
+        pointerInside = false;
+        if (pinned || !expanded) return;
+        setExpanded(false);
+        syncTriggerChrome(normalizeFeedbackLabel(view.label));
+    });
+    // 键盘：Tab 进标签按钮时保持展开（点触发器自身不算，否则会和 click 互相打架）。
+    bar.addEventListener("focusin", (event) => {
+        const target = event.target as Node | null;
+        if (target && trigger.contains(target)) return;
+        if (expanded) return;
+        setExpanded(true);
+        syncTriggerChrome(normalizeFeedbackLabel(view.label));
+    });
+    bar.addEventListener("focusout", (event) => {
+        const next = (event as FocusEvent).relatedTarget as Node | null;
+        if (next && bar.contains(next)) return;
+        if (pointerInside || pinned || !expanded) return;
+        setExpanded(false);
+        syncTriggerChrome(normalizeFeedbackLabel(view.label));
+    });
+
+    const render = (): void => {
+        renderFeedbackButtons(options, view);
+        const mine = normalizeFeedbackLabel(view.label);
+        // 收起时的摘要：自己的选择优先，否则显示最热门的聚合数字（「太长 2」）。
+        if (mine) {
+            badge.textContent = chatT("chat.feedback.badge_mine", "· {label}", { label: feedbackLabelText(mine) });
+            badge.hidden = false;
+        } else {
+            const leading = leadingFeedbackLabel(normalizeFeedbackCounts(view));
+            badge.textContent = leading
+                ? chatT("chat.feedback.badge_others", "{label} {count}", {
+                    label: feedbackLabelText(leading.label),
+                    count: leading.count,
+                })
+                : "";
+            badge.hidden = !leading;
+        }
+        badge.title = badge.hidden ? "" : badge.textContent || "";
+        syncTriggerChrome(mine);
+    };
 
     // 点一下即提交：先乐观改高亮，失败回滚并提示；再点同一个 = 取消这次评价。
     async function submitFeedback(label: MessageFeedbackLabel): Promise<void> {
@@ -1802,6 +1923,10 @@ function attachMessageFeedbackBar(messageElement: HTMLElement | null, message: C
         if (previous.label) counts[previous.label] = Math.max(0, (counts[previous.label] ?? 0) - 1);
         if (nextLabel) counts[nextLabel] = (counts[nextLabel] ?? 0) + 1;
         view = { message_id: messageId, label: nextLabel, counts };
+        // 选完立即收起，只留「· 太长」这样的小徽标；想改再悬停 / 点触发器展开。
+        pinned = false;
+        setExpanded(false);
+        if (options.contains(document.activeElement)) trigger.focus();
         render();
         bar.classList.add("is-pending");
         try {

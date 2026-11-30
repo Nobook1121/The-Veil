@@ -143,39 +143,22 @@
 
 ---
 
-## 阶段 5：触发器（可交付线索与 handout）
+## 阶段 5：触发器（线索素材登记）
 
-每批 5–8 个有正文的场景模块发一次，与站内 AI 导入的触发器阶段一致：
+**这一步不需要 AI。**
 
-```text
-任务：从下面已经分好的剧本模块里，提取「KP 可以主动交付给玩家的线索与 handout」，输出触发器数组。
-只提取剧本明确写出来的可交付内容：一封写好的信/日记、一张能给玩家看的图或文件、
-一段原文写定要念给玩家的文字、KP 在某条件成立后才能公开的真相。
-硬规则：
-1. 不要为氛围描写、场景概述、NPC 性格、作者说明造触发器；原文没写的不补写、不改写。
-2. condition.kind 只能是 enter / item / check / manual：
-   - enter：玩家进入某地点就会看到 → location 写该场景的 id；
-   - item：玩家拿到某件物品后才会看到 → item 写物品名；
-   - check：某项检定成功后才能看到 → check 写 {"skill":"侦查","result":"success"}；
-   - 判断不出以上三类时一律 manual，把原文的触发条件写进 condition.note。
-3. 同一条线索只造一个触发器：多个场景都提到同一封信时合并成一条，scene_id 写它首次可交付的场景。
-4. scene_id 必须从下面给出的场景 id 里选；线索在哪个场景被发现就写哪个场景。
-5. content_mode：纯文字用 text 并写 content（原文可交付的文字，可以截取但不要改写）；
-   原文标明是插图/图片/文件的用 image 或 file，并把包内相对路径写进 asset。
-6. audience：玩家能看的写 player；只有 KP 该看的（真相、隐藏背景）写 kp_only。
-7. once：一次性交付写 true。
-8. 确实没有可交付线索时输出 {"triggers": []}，不要为了凑数造条目。
-只输出 JSON：
-{"triggers":[{"id":"trg_cellar_letter","scene_id":"cellar","display_name":"地窖里的信",
-"condition":{"kind":"enter","location":"cellar"},"content_mode":"text",
-"content":"要发给玩家的正文","audience":"player","once":true,"spoiler_level":0}]}
+触发器只用来把包里的线索素材交给玩家。做法是确定性的：
 
-可用场景 id：{{SCENE_IDS}}
-模块正文：
-{{MODULES_JSON}}
-```
-
----
+1. 清点包里所有 `assets/` 下的图片与文件，以及模块上声明的 `asset`；
+2. 每个**玩家可见**的素材（handout / clue / item）生成一条触发器：
+   - `content_mode`：图片后缀 → `image`，其余 → `file`；
+   - `asset`：包内相对路径（如 `assets/材料1.png`）；
+   - `audience`：`player`；`once`：`true`；
+   - `condition`：`{"kind":"manual","note":"当玩家获得或查看这份材料时交给他们"}`；
+   - `scene_id`：素材所在场景，匹配不到就写第一个场景；
+3. **KP 侧素材（标注地图、真相笔记）不生成触发器**，它们只作为 `visibility: kp_only` 的模块存在；
+4. 纯文本内容一律不生成触发器；
+5. 一个素材都没有 → `triggers` 就是空数组，这是正常结果，不要硬凑。
 
 ## 阶段 6：自检
 

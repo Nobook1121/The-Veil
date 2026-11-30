@@ -215,6 +215,17 @@ def _local_metadata(chunk: Any, index: int) -> dict[str, Any]:
     }
 
 
+def _first_scene_id(modules) -> str:
+    """剧本包里的第一个场景 id；补充材料没有自己的场景，只能挂到这里。"""
+    for module in modules or ():
+        if not isinstance(module, dict):
+            continue
+        if str(module.get("module_type") or "").strip().lower() != "scene":
+            continue
+        return str(module.get("scene_id") or module.get("id") or "").strip()
+    return ""
+
+
 class ScenarioImportPipeline:
     def __init__(self, store, config=None):
         self.store = store
@@ -303,10 +314,13 @@ class ScenarioImportPipeline:
         from trpg_server.scenario_supplements import (
             apply_supplement_narrative,
             build_supplement_report_fields,
+            force_supplement_audiences,
+            stage_supplement_assets,
             supplement_modules,
+            supplement_triggers,
             supplement_warnings,
         )
-        from trpg_server.scenario_triggers import build_import_report
+        from trpg_server.scenario_triggers import build_import_report, merge_triggers, triggers_from_assets
 
         supplements = list(supplements or [])
         # 补充材料本身已是「可写进剧本的正文」，不再走 AI 分模块：直接并进模块列表，
@@ -370,6 +384,15 @@ class ScenarioImportPipeline:
             heartbeat.join(timeout=1)
         if self._cancelled(job_id):
             return self.store.update(job_id, status="cancelled", current_stage="scan", error="Import cancelled")
+        # 触发器只由「线索素材」产生，且必须在 normalize_bundle 之前合并进剧本包：
+        # 归一化会把它们投影到 modules[<scene>].triggers[]（运行时目录读这里）。
+        # 三批来源：AI 阶段已登记的模块素材 + 模块里带 asset 的（幂等补充）+
+        # 玩家侧补充材料（KP 侧材料绝不生成触发器）。按 id/素材去重，先到先得。
+        bundle["triggers"] = merge_triggers(
+            bundle.get("triggers") or [],
+            triggers_from_assets(bundle.get("modules") or []),
+            supplement_triggers(supplements, scene_id=_first_scene_id(bundle.get("modules") or [])),
+        )
         self.store.save_intermediate(job_id, "ai_bundle", bundle)
         self.store.update(
             job_id,
@@ -646,7 +669,9 @@ class ScenarioImportPipeline:
             from trpg_server.scenario_supplements import (
                 build_supplement_chunks,
                 build_supplement_report_fields,
+                stage_supplement_assets,
                 supplement_modules as _supplement_modules,
+                supplement_triggers as _supplement_triggers,
                 supplement_warnings as _supplement_warnings,
             )
             supplement_mods = _supplement_modules(supplements)
@@ -740,7 +765,20 @@ class ScenarioImportPipeline:
                 logger.warning("scenario_import.direct_graph_failed job=%s error=%s", job_id, exc)
                 scenario["conversion"]["graph_error"] = str(exc)
 
-            from trpg_server.scenario_triggers import build_import_report
+            from trpg_server.scenario_triggers import apply_module_triggers, build_import_report
+
+            # 直接导入没有可编辑的场景卡，触发器无处可挂场景，因此登记在材料模块自己身上
+            # （``module_id`` 由 supplement_triggers 给出）。同样是确定性登记：只有真的
+            # 上传了玩家侧图片/文件才会产出，KP 侧材料一条都不生成。
+            material_triggers = _supplement_triggers(supplements)
+            if material_triggers:
+                attached = apply_module_triggers(scenario.get("modules") or [], material_triggers)
+                logger.info(
+                    "scenario_import.direct_triggers job=%s triggers=%d attached=%d",
+                    job_id,
+                    len(material_triggers),
+                    attached,
+                )
 
             direct_report = build_import_report(
                 scenario,

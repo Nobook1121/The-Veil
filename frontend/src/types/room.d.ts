@@ -69,6 +69,32 @@ interface RoomUsage {
     updated_at?: string;
 }
 
+/**
+ * 「AI 用量与缓存」汇总（GET /api/rooms/<id>/ai-usage 与 /api/admin/ai-usage）。
+ * cache_hit_rate 是 0-1 的比例（cached_tokens / prompt_tokens），不是百分数。
+ */
+interface AiUsageSummary {
+    requests: number;
+    prompt_tokens: number;
+    cached_tokens: number;
+    completion_tokens: number;
+    failed: number;
+    cache_hit_rate: number;
+    avg_latency_ms: number;
+    by_model: Record<string, { requests: number; prompt_tokens: number; cached_tokens: number }>;
+    days: Array<{
+        day: string;
+        requests: number;
+        prompt_tokens: number;
+        cached_tokens: number;
+        completion_tokens: number;
+        failed: number;
+        cache_hit_rate: number;
+        avg_latency_ms: number;
+    }>;
+    window_days?: number;
+}
+
 interface RoomInterludeState {
     active: boolean;
     startedAt?: string | null;

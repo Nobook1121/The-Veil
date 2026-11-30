@@ -6,10 +6,13 @@ from trpg_server.agents.trigger_system import find_trigger_definition
 from trpg_server.agents.trigger_system import record_trigger
 from trpg_server.agents.trigger_system import validate_trigger
 from trpg_server.feedback_store import find_message
+from trpg_server.feedback_store import feedback_summary
 from trpg_server.feedback_store import is_rateable
 from trpg_server.feedback_store import is_valid_label
 from trpg_server.feedback_store import message_feedback_view
 from trpg_server.feedback_store import set_message_feedback
+from trpg_server.feedback_store import RECENT_LIMIT as FEEDBACK_RECENT_LIMIT
+from trpg_server.feedback_store import SUMMARY_LIMIT as FEEDBACK_SUMMARY_LIMIT
 from trpg_server.json_store import read_json
 from trpg_server.json_store import write_json_atomic
 from trpg_server.logging_config import user_action_text
@@ -188,6 +191,29 @@ def rate_message_feedback(room_id, message_id):
         return message_error
     view = set_message_feedback(room_dir, message_id, session.get("user_id"), label)
     return success_response(view, "Message feedback saved successfully")
+
+
+@bp.route("/api/rooms/<room_id>/feedback/summary", methods=["GET"])
+def get_room_feedback_summary(room_id):
+    """房间级回复反馈汇总（房主 / 房管）：只统计最近 ``limit`` 条评价。"""
+    login_error = _require_login()
+    if login_error:
+        return login_error
+
+    room_dir, info = _find_room(room_id)
+    if not room_dir:
+        return error_response("Room not found", 404, "Room not found")
+    if not _can_access(info):
+        return _denied(room_id)
+    # 汇总只给房间管理者看：玩家端连反馈分布都不该拿到，避免被解读成「谁被投诉」。
+    if not _can_manage(info):
+        return _denied(room_id)
+
+    limit = _bounded_int(request.args.get("limit"), 1, FEEDBACK_RECENT_LIMIT, FEEDBACK_SUMMARY_LIMIT)
+    return success_response(
+        feedback_summary(room_dir, limit),
+        "Room feedback summary loaded successfully",
+    )
 
 
 def _rateable_message_error(room_dir, message_id):

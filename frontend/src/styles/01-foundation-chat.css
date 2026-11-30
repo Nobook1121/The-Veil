@@ -302,13 +302,67 @@ h1, h2, h3, h4, h5, h6 {
     margin-right: 12px;
 }
 
-/* 单条 KP 回复的评价按钮：小号胶囊，默认低干扰，选中后高亮（复用主题强调色） */
+/* 单条 KP 回复的评价：默认只露一个很小的「评价」触发器，展开后才铺 4 个标签 */
 .message-feedback {
     display: inline-flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     margin-left: auto;
+}
+
+/* 触发器：与标签同款胶囊但更淡，收起时几乎是纯文字 */
+.message-feedback-trigger {
+    appearance: none;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--theme-text-muted);
+    font-family: inherit;
+    font-size: var(--theme-font-size-xs);
+    line-height: 1.5;
+    padding: 1px 6px;
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    opacity: 0.75;
+    transition: color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.message-feedback:hover .message-feedback-trigger,
+.message-feedback.is-expanded .message-feedback-trigger,
+.message-feedback-trigger:focus-visible {
+    opacity: 1;
+}
+
+.message-feedback-trigger:hover,
+.message-feedback-trigger:focus-visible {
+    color: var(--theme-text-primary);
+    border-color: var(--theme-border-subtle);
+}
+
+/* 自己的选择 / 别人的聚合数字：比触发器更小一号，不再单独占一排按钮 */
+.message-feedback-badge {
+    color: var(--theme-text-muted);
+    font-size: var(--theme-font-size-xs);
+    white-space: nowrap;
+}
+
+.message-feedback-badge[hidden] {
+    display: none;
+}
+
+/* 展开后的 4 个标签容器 */
+.message-feedback-options {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.message-feedback-options[hidden] {
+    display: none;
 }
 
 .message-feedback-button {
@@ -339,6 +393,87 @@ h1, h2, h3, h4, h5, h6 {
 
 .message-feedback.is-pending {
     opacity: 0.65;
+}
+
+/* 房规弹窗里的「回复反馈（最近 20 条）」：四个标签的占比条 + 一行建议 */
+.room-feedback-summary {
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 14px;
+    background: var(--theme-bg-panel-muted);
+}
+
+.room-feedback-summary[hidden] {
+    display: none;
+}
+
+.room-feedback-summary-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.room-feedback-summary-title {
+    margin: 0;
+    font-size: var(--theme-font-size-sm, 0.9rem);
+}
+
+.room-feedback-summary-total {
+    color: var(--theme-text-muted);
+    font-size: var(--theme-font-size-xs);
+    white-space: nowrap;
+}
+
+.room-feedback-bars {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.room-feedback-row {
+    display: grid;
+    grid-template-columns: 3.5em 1fr auto;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--theme-font-size-xs);
+    color: var(--theme-text-muted);
+}
+
+.room-feedback-row-label {
+    color: var(--theme-text-primary);
+}
+
+.room-feedback-row-track {
+    display: block;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--theme-border-subtle);
+    overflow: hidden;
+}
+
+.room-feedback-row-fill {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--theme-accent-primary);
+    transition: width 0.2s ease;
+}
+
+.room-feedback-row-value {
+    white-space: nowrap;
+}
+
+.room-feedback-summary-suggestion {
+    margin: 8px 0 0;
+    font-size: var(--theme-font-size-xs);
+    color: var(--theme-accent-primary);
+}
+
+.room-feedback-summary-suggestion[hidden] {
+    display: none;
 }
 
 .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4, .markdown-body h5, .markdown-body h6 {

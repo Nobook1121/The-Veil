@@ -1558,6 +1558,80 @@ async function refreshRoomUsage(): Promise<void> {
     renderRoomUsage(room.usage);
 }
 
+/**
+ * 房规弹窗里的「AI 用量与缓存」（只读）：今天调了多少次、输入 token、缓存命中率、
+ * 估算花费。命中率来自 `/ai-usage`（AI 请求原文日志），花费来自 `/usage`（累计单价折算）。
+ * 两处口径不同，因此花费取不到时就写「未配置单价」，不要拿 token 硬估。
+ */
+function renderRoomAiUsage(summary: AiUsageSummary | undefined, usage: RoomUsage | undefined, error?: string): void {
+    const setValue = (id: string, value: string): void => {
+        const element = document.getElementById(id);
+        if (element) element.textContent = value;
+    };
+    const requests = Number(summary?.requests) || 0;
+    const rate = Math.max(0, Math.min(1, Number(summary?.cache_hit_rate) || 0));
+    const percent = Math.round(rate * 100);
+    setValue("roomAiUsageRequests", summary ? `${requests} 次` : "—");
+    setValue("roomAiUsagePrompt", summary ? formatRoomTokenCount(Number(summary.prompt_tokens) || 0) : "—");
+    setValue("roomAiUsageRate", requests ? `${percent}%` : "暂无调用");
+    setValue("roomAiUsageCost", summary ? formatRoomCosts(usage?.costs) : "—");
+    const bar = document.getElementById("roomAiUsageRateBar") as HTMLElement | null;
+    if (bar) {
+        const width = requests ? Math.max(2, percent) : 0;
+        bar.style.width = `${width}%`;
+        bar.setAttribute("aria-valuenow", String(width));
+        bar.className = rate >= 0.5 ? "progress-bar bg-success" : "progress-bar bg-warning";
+    }
+    const detail = document.getElementById("roomAiUsageDetail");
+    if (detail) {
+        if (error) {
+            detail.textContent = error;
+        } else if (!requests) {
+            detail.textContent = "最近一天没有模型调用记录（新房间或日志尚未写入）。";
+        } else {
+            const cached = formatRoomTokenCount(Number(summary?.cached_tokens) || 0);
+            const completion = formatRoomTokenCount(Number(summary?.completion_tokens) || 0);
+            const latency = Math.round(Number(summary?.avg_latency_ms) || 0);
+            const failed = Number(summary?.failed) || 0;
+            detail.textContent = `命中缓存 ${cached} token · 输出 ${completion} token · 平均 ${latency} ms`
+                + (failed ? ` · 失败 ${failed} 次` : "");
+        }
+    }
+    // 命中率低说明每轮都在重新付全额输入：给一行可执行的省钱提示。
+    const hint = document.getElementById("roomAiUsageHint");
+    if (hint) hint.hidden = error !== undefined || !requests || rate >= 0.5;
+}
+
+/** 拉房间级用量与缓存汇总；失败时保留面板并写一行错误说明，不弹通知打断房规编辑。 */
+async function refreshRoomAiUsagePanel(): Promise<void> {
+    const panel = document.getElementById("roomAiUsagePanel");
+    if (!panel) return;
+    const room = currentRoom;
+    if (!room?.id || room.invisible_view || !canManageRoom(room)) {
+        panel.hidden = true;
+        return;
+    }
+    panel.hidden = false;
+    renderRoomAiUsage(undefined, room.usage);
+    try {
+        const [summaryResponse, usageResponse] = await Promise.all([
+            TrpgApi.get<ApiResponse<AiUsageSummary>>(`/api/rooms/${encodeURIComponent(room.id)}/ai-usage?days=1`),
+            TrpgApi.get<ApiResponse<RoomUsage>>(`/api/rooms/${encodeURIComponent(room.id)}/usage`).catch(() => null),
+        ]);
+        // 弹窗关闭或切房后节点已不在文档里：丢弃过期结果，避免写进别的房间的面板。
+        if (!panel.isConnected || currentRoom?.id !== room.id) return;
+        const usage = usageResponse?.success ? usageResponse.data : room.usage;
+        if (!summaryResponse.success || !summaryResponse.data) {
+            renderRoomAiUsage(undefined, usage, summaryResponse.message || "无法加载 AI 用量");
+            return;
+        }
+        renderRoomAiUsage(summaryResponse.data, usage);
+    } catch (error) {
+        if (!panel.isConnected || currentRoom?.id !== room.id) return;
+        renderRoomAiUsage(undefined, room.usage, `无法加载 AI 用量：${roomErrorMessage(error)}`);
+    }
+}
+
 async function reloadRoomMessages(): Promise<void> {
     const room = currentRoom;
     if (!room?.id || room.invisible_view) return;
@@ -2374,6 +2448,105 @@ async function switchDnd5ePositioning(target: string): Promise<void> {
     }
 }
 
+// ---- 房规弹窗里的「回复反馈（最近 20 条）」汇总 ---------------------------------
+// 服务端 GET /api/rooms/<id>/feedback/summary?limit=20 只统计最近 limit 条评价，
+// 权限与房间管理接口一致（房主 / 房管）。
+const ROOM_FEEDBACK_LABELS = ["too_long", "too_short", "off_script", "just_right"] as const;
+type RoomFeedbackLabel = (typeof ROOM_FEEDBACK_LABELS)[number];
+
+interface RoomFeedbackSummaryPayload {
+    total?: number;
+    counts?: Record<string, number>;
+    recent?: Array<{ label?: string; at?: string }>;
+    suggestion?: string;
+    /** 后端给的建议文案 key：EN 等 locale 用它覆盖中文原文。 */
+    suggestion_key?: string;
+}
+
+const ROOM_FEEDBACK_LABEL_FALLBACKS: Record<RoomFeedbackLabel, string> = {
+    too_long: "太长",
+    too_short: "太短",
+    off_script: "跑题",
+    just_right: "正好",
+};
+
+function roomFeedbackLabelText(label: RoomFeedbackLabel): string {
+    return roomText(`chat.feedback.${label}`, ROOM_FEEDBACK_LABEL_FALLBACKS[label]);
+}
+
+/** 一条比例条：标签名 / 占比条 / 计数 + 百分比。 */
+function buildRoomFeedbackRow(label: RoomFeedbackLabel, count: number, total: number): HTMLElement {
+    const percent = total > 0 ? Math.round((count / total) * 100) : 0;
+    const row = document.createElement("div");
+    row.className = "room-feedback-row";
+    const name = document.createElement("span");
+    name.className = "room-feedback-row-label";
+    name.textContent = roomFeedbackLabelText(label);
+    const track = document.createElement("span");
+    track.className = "room-feedback-row-track";
+    const fill = document.createElement("span");
+    fill.className = "room-feedback-row-fill";
+    fill.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+    track.appendChild(fill);
+    const value = document.createElement("span");
+    value.className = "room-feedback-row-value";
+    value.textContent = roomText("room.feedback.ratio", "{count} 条 · {percent}%", { count, percent });
+    row.append(name, track, value);
+    return row;
+}
+
+function renderRoomFeedbackSummary(payload: RoomFeedbackSummaryPayload, total: number): void {
+    const block = document.getElementById("roomFeedbackSummary");
+    const bars = document.getElementById("roomFeedbackSummaryBars");
+    const totalLabel = document.getElementById("roomFeedbackSummaryTotal");
+    const suggestion = document.getElementById("roomFeedbackSummarySuggestion");
+    if (!block || !bars) return;
+    bars.replaceChildren();
+    const counts = payload.counts || {};
+    for (const label of ROOM_FEEDBACK_LABELS) {
+        const raw = Number(counts[label] ?? 0);
+        const count = Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 0;
+        bars.appendChild(buildRoomFeedbackRow(label, count, total));
+    }
+    if (totalLabel) {
+        totalLabel.textContent = roomText("room.feedback.total", "共 {count} 条评价", { count: total });
+    }
+    if (suggestion) {
+        // 后端给中文原文 + suggestion_key：非中文 locale 用 key 取本地化文案。
+        const key = String(payload.suggestion_key || "");
+        const text = key
+            ? roomText(key, String(payload.suggestion || ""))
+            : String(payload.suggestion || "");
+        suggestion.textContent = text;
+        suggestion.hidden = !text;
+    }
+    block.hidden = false;
+}
+
+/** 拉取并渲染反馈汇总；没有任何反馈（或接口失败）时整块保持隐藏。 */
+async function refreshRoomFeedbackSummary(): Promise<void> {
+    const block = document.getElementById("roomFeedbackSummary");
+    if (!block) return;
+    block.hidden = true;
+    document.getElementById("roomFeedbackSummaryBars")?.replaceChildren();
+    const room = currentRoom;
+    if (!room?.id || room.invisible_view || !canManageRoom(room)) return;
+    try {
+        const response = await TrpgApi.get<ApiResponse<RoomFeedbackSummaryPayload>>(
+            `/api/rooms/${encodeURIComponent(room.id)}/feedback/summary?limit=20`,
+        );
+        // 弹窗关闭或切房后节点已不在文档里：丢弃过期结果，避免写进别的房间的面板。
+        if (!block.isConnected || currentRoom?.id !== room.id) return;
+        const payload = response.success ? response.data : undefined;
+        const raw = Number(payload?.total ?? 0);
+        const total = Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 0;
+        if (!payload || total <= 0) return;
+        renderRoomFeedbackSummary(payload, total);
+    } catch {
+        // 汇总只是诊断信息：接口失败不影响房规面板的其它功能。
+    }
+}
+
 async function openHouseRulesModal(): Promise<void> {
     if (!currentRoom?.id) return;
     const modalElement = document.getElementById("roomHouseRulesModal");
@@ -2518,8 +2691,12 @@ async function openHouseRulesModal(): Promise<void> {
         }
         renderRulesetHouseRules(response.data);
         renderAiKeeperHouseRules(response.data);
+        // 「AI 用量与缓存」：与房规同一弹窗，先按已知用量占位，再异步补上命中率。
+        void refreshRoomAiUsagePanel();
         // dnd5e 房规档案推荐横幅：auto/manual/disabled 三态由端点判定，非 dnd5e 或玩家端不拉接口。
         void refreshDnd5eProfileBanner();
+        // 回复反馈汇总：只统计最近 20 条评价，没有任何反馈时整块隐藏。
+        void refreshRoomFeedbackSummary();
         new bootstrap.Modal(modalElement).show();
     } catch (error) {
         showNotification(`加载房规失败：${roomErrorMessage(error)}`, "error");

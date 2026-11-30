@@ -426,3 +426,105 @@ def test_build_feedback_directive_limits_and_normalizes_labels():
 
     # 重复标签只展开一次。
     assert build_feedback_directive(["too_short", "too_short"]).count("太短") == 1
+
+
+# ------------------------------------------------------- 房间设置里的反馈汇总
+
+
+def _summary_url(room_id="r-1", limit=None):
+    base = f"/api/rooms/{room_id}/feedback/summary"
+    return f"{base}?limit={limit}" if limit is not None else base
+
+
+def _make_room_with_feedback(rooms_dir, labels, *, room_id="r-1"):
+    """按标签顺序造一个房间，每条评价落在一条独立的 KP 回复上。"""
+    rows = [
+        _message(f"m-kp-{index}", "kp", f"【旁白】第 {index} 轮。")
+        for index in range(len(labels))
+    ]
+    room_dir = _make_room(rooms_dir, room_id=room_id, messages=rows)
+    for index, label in enumerate(labels):
+        set_message_feedback(room_dir, f"m-kp-{index}", 2, label)
+    return room_dir
+
+
+def test_feedback_summary_counts_and_suggestion(tmp_path):
+    app, rooms_dir = _make_app(tmp_path)
+    _make_room_with_feedback(
+        rooms_dir,
+        ["too_long"] * 7 + ["too_short"] + ["off_script"] * 2 + ["just_right"] * 2,
+    )
+
+    response = _client(app, 1).get(_summary_url())
+    assert response.status_code == 200, response.get_json()
+    payload = response.get_json()["data"]
+    assert payload["total"] == 12
+    assert payload["counts"] == {"too_long": 7, "too_short": 1, "off_script": 2, "just_right": 2}
+    # recent 只保留 label + at，按写入顺序取最近 limit 条。
+    assert len(payload["recent"]) == 12
+    assert set(payload["recent"][0]) == {"label", "at"}
+    assert [item["label"] for item in payload["recent"]].count("too_long") == 7
+    # 太长占 58% ≥ 50%：优先给出「调低浓度」的建议。
+    assert payload["suggestion"] == "太长占比偏高，可把叙述浓度调到简洁"
+
+
+def test_feedback_summary_suggestion_priority_and_empty_room(tmp_path):
+    app, rooms_dir = _make_app(tmp_path)
+    # 空房间：整块隐藏依赖 total == 0，suggestion 必须为空串。
+    _make_room(rooms_dir)
+    empty = _client(app, 1).get(_summary_url()).get_json()["data"]
+    assert empty["total"] == 0
+    assert empty["counts"] == {"too_long": 0, "too_short": 0, "off_script": 0, "just_right": 0}
+    assert empty["recent"] == []
+    assert empty["suggestion"] == ""
+
+    # 太长 1/4 = 25%（未达 50%）、跑题 2/4 = 50%：命中跑题规则（≥30%）。
+    _make_room_with_feedback(rooms_dir, ["too_long", "off_script", "off_script", "just_right"], room_id="r-5")
+    summary = _client(app, 1).get(_summary_url(room_id="r-5")).get_json()["data"]
+    assert summary["counts"]["off_script"] == 2
+    assert summary["suggestion"] == "跑题占比偏高，可把剧本忠实度调高"
+
+    # 太短 ≥30% 且没有更高优先级命中时，建议调高浓度。
+    _make_room_with_feedback(
+        rooms_dir,
+        ["too_short"] * 3 + ["just_right"] * 2,
+        room_id="r-2",
+    )
+    too_short = _client(app, 1).get(_summary_url(room_id="r-2")).get_json()["data"]
+    assert too_short["suggestion"] == "太短占比偏高，可把叙述浓度调高"
+
+    # 四舍五入前先算比例：正好 1/3 = 33% 仍算命中。
+    _make_room_with_feedback(rooms_dir, ["off_script", "off_script", "just_right"], room_id="r-3")
+    borderline = _client(app, 1).get(_summary_url(room_id="r-3")).get_json()["data"]
+    assert borderline["suggestion"] == "跑题占比偏高，可把剧本忠实度调高"
+
+    # 全「正好」时不提任何建议。
+    _make_room_with_feedback(rooms_dir, ["just_right"] * 3, room_id="r-4")
+    neutral = _client(app, 1).get(_summary_url(room_id="r-4")).get_json()["data"]
+    assert neutral["counts"]["just_right"] == 3
+    assert neutral["suggestion"] == ""
+
+
+def test_feedback_summary_only_counts_recent_window_and_requires_manage(tmp_path):
+    app, rooms_dir = _make_app(tmp_path)
+    _make_room_with_feedback(rooms_dir, ["too_long"] * 5 + ["just_right"] * 5)
+
+    windowed = _client(app, 1).get(_summary_url(limit=3)).get_json()["data"]
+    assert windowed["total"] == 3
+    assert windowed["counts"] == {"too_long": 0, "too_short": 0, "off_script": 0, "just_right": 3}
+    assert len(windowed["recent"]) == 3
+
+    # limit 越界收敛到 [1, RECENT_LIMIT]，非法值回落到默认 20。
+    assert _client(app, 1).get(_summary_url(limit=0)).get_json()["data"]["total"] == 1
+    assert _client(app, 1).get(_summary_url(limit="bad")).get_json()["data"]["total"] == 10
+
+    # 权限与房间接口一致：房主/房管/站点管理员可看，普通成员与站外用户 403。
+    admin = _make_room(rooms_dir, room_id="r-admin", messages=[])
+    info = json.loads((admin / "info.json").read_text(encoding="utf-8"))
+    info["members"] = [_member(1, "owner"), _member(2), _member(3, "admin")]
+    (admin / "info.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+    assert _client(app, 3).get(_summary_url(room_id="r-admin")).status_code == 200
+    assert _client(app, 2).get(_summary_url(room_id="r-admin")).status_code == 403
+    assert _client(app, 4).get(_summary_url(room_id="r-admin")).status_code == 403
+    assert app.test_client().get(_summary_url()).status_code == 401
+    assert _client(app, 1).get(_summary_url(room_id="r-missing")).status_code == 404

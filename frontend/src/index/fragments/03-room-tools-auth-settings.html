@@ -81,6 +81,16 @@
                             </div>
                             <div class="modal-body">
                                 <div class="alert alert-info py-2 small fvtt-profile-banner" id="dnd5eProfileBanner" hidden></div>
+                                <!-- 回复反馈汇总：只统计最近 20 条评价，没有任何反馈时整块隐藏 -->
+                                <div class="room-feedback-summary" id="roomFeedbackSummary" hidden>
+                                    <div class="room-feedback-summary-head">
+                                        <h6 class="room-feedback-summary-title" data-i18n="room.feedback.title">回复反馈（最近 20 条）</h6>
+                                        <span class="room-feedback-summary-total" id="roomFeedbackSummaryTotal"></span>
+                                    </div>
+                                    <div class="room-feedback-bars" id="roomFeedbackSummaryBars"></div>
+                                    <p class="room-feedback-summary-suggestion" id="roomFeedbackSummarySuggestion" hidden></p>
+                                    <p class="form-text small mb-0" data-i18n="room.feedback.hint">玩家对 KP 回复的评价汇总，只统计最近 20 条；还没有任何评价时这块不显示。</p>
+                                </div>
                                 <div class="form-group mb-3">
                                     <label for="houseRuleVisibility" data-i18n="room.house_rules.visibility">房间可见性</label>
                                     <select class="form-select" id="houseRuleVisibility">
@@ -214,6 +224,43 @@
                                 <hr class="my-3">
                                 <!-- AI 主持（核心房规 group=ai_kp）：跨规则集存在，由 rooms.ts 渲染 -->
                                 <div id="roomAiKeeperHouseRules" hidden></div>
+                                <hr class="my-3">
+                                <!-- AI 用量与缓存（只读）：数据取 /ai-usage 与 /usage，由 rooms.ts 填充 -->
+                                <div id="roomAiUsagePanel" hidden>
+                                    <h6>AI 用量与缓存</h6>
+                                    <p class="form-text small text-muted mb-2" id="roomAiUsageRange">调用次数与缓存命中率统计最近 1 天（今天）；花费是房间累计值，取不到单价时显示「未配置单价」。</p>
+                                    <div class="row g-2">
+                                        <div class="col-6 col-md-3">
+                                            <div class="card h-100"><div class="card-body p-2">
+                                                <div class="small text-muted">今日调用</div>
+                                                <div class="fs-6" id="roomAiUsageRequests">—</div>
+                                            </div></div>
+                                        </div>
+                                        <div class="col-6 col-md-3">
+                                            <div class="card h-100"><div class="card-body p-2">
+                                                <div class="small text-muted">输入 token</div>
+                                                <div class="fs-6" id="roomAiUsagePrompt">—</div>
+                                            </div></div>
+                                        </div>
+                                        <div class="col-6 col-md-3">
+                                            <div class="card h-100"><div class="card-body p-2">
+                                                <div class="small text-muted">缓存命中率</div>
+                                                <div class="fs-6" id="roomAiUsageRate">—</div>
+                                                <div class="progress mt-1" style="height: 6px;">
+                                                    <div class="progress-bar" id="roomAiUsageRateBar" role="progressbar" style="width: 0%;" aria-valuemin="0" aria-valuemax="100"></div>
+                                                </div>
+                                            </div></div>
+                                        </div>
+                                        <div class="col-6 col-md-3">
+                                            <div class="card h-100"><div class="card-body p-2">
+                                                <div class="small text-muted">估算花费（累计）</div>
+                                                <div class="fs-6" id="roomAiUsageCost">—</div>
+                                            </div></div>
+                                        </div>
+                                    </div>
+                                    <p class="form-text small text-muted mt-2 mb-0" id="roomAiUsageDetail"></p>
+                                    <p class="form-text small text-warning mt-1 mb-0" id="roomAiUsageHint" hidden>换个模型或换一段对话会重新付全额输入，同一段对话里连续追问更便宜。</p>
+                                </div>
                                 <hr class="my-3">
                                 <div id="roomCoc7HouseRules">
                                 <h6>CoC7 扩展房规</h6>
@@ -1597,6 +1644,38 @@
                                     <button class="btn btn-sm btn-secondary" type="button" id="refreshAITokenDashboard">刷新</button>
                                 </div>
                                 <p class="text-muted" id="aiTokenDashboardDate"></p>
+                                <!-- 站点级「AI 用量与缓存」汇总（全部房间，最近 1 天），由 tabs.ts 填充 -->
+                                <div class="row g-2 mb-3" id="aiUsageSummary">
+                                    <div class="col-6 col-md-3">
+                                        <div class="card h-100"><div class="card-body p-2">
+                                            <div class="small text-muted">今日调用</div>
+                                            <div class="fs-6" id="aiUsageRequests">—</div>
+                                        </div></div>
+                                    </div>
+                                    <div class="col-6 col-md-3">
+                                        <div class="card h-100"><div class="card-body p-2">
+                                            <div class="small text-muted">输入 token</div>
+                                            <div class="fs-6" id="aiUsagePrompt">—</div>
+                                        </div></div>
+                                    </div>
+                                    <div class="col-6 col-md-3">
+                                        <div class="card h-100"><div class="card-body p-2">
+                                            <div class="small text-muted">缓存命中率</div>
+                                            <div class="fs-6" id="aiUsageRate">—</div>
+                                            <div class="progress mt-1" style="height: 6px;">
+                                                <div class="progress-bar" id="aiUsageRateBar" role="progressbar" style="width: 0%;" aria-valuemin="0" aria-valuemax="100"></div>
+                                            </div>
+                                        </div></div>
+                                    </div>
+                                    <div class="col-6 col-md-3">
+                                        <div class="card h-100"><div class="card-body p-2">
+                                            <div class="small text-muted">失败调用</div>
+                                            <div class="fs-6" id="aiUsageFailed">—</div>
+                                        </div></div>
+                                    </div>
+                                </div>
+                                <p class="form-text small text-muted mb-1" id="aiUsageDetail"></p>
+                                <p class="form-text small text-warning mb-2" id="aiUsageHint" hidden>换个模型或换一段对话会重新付全额输入，同一段对话里连续追问更便宜。</p>
                                 <div class="table-responsive">
                                     <table class="table table-sm"><thead><tr><th>AI 角色</th><th>请求数</th><th>输入</th><th>输出</th><th>总计</th><th>缓存命中率</th><th title="本地记录：同一剧本/场景的前缀重复出现的比例。上游未上报缓存读取时，用它可以判断提示词前缀是否稳定复用。">前缀复用率</th></tr></thead><tbody id="aiTokenDashboardBody"><tr><td colspan="7" class="text-muted">加载中…</td></tr></tbody></table>
                                 </div>
