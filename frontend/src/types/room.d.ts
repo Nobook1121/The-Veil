@@ -341,3 +341,20 @@ interface CharacterRecordPayload extends Record<string, unknown> {
     value?: number;
     reason?: string;
 }
+
+/**
+ * 房间预设角色卡（`GET /api/rooms/<id>/preset-cards/available`）：
+ * 只含 id / 名字 / 占用状态，不含卡面数值。`occupied` 为真时不可再被别的玩家选。
+ */
+interface RoomPresetCard {
+    id: string;
+    name: string;
+    occupied?: boolean;
+    bound_user_id?: string;
+    bound_username?: string;
+}
+
+interface RoomPresetCardListResponse {
+    room_id?: string;
+    preset_cards?: RoomPresetCard[];
+}

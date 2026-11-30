@@ -373,6 +373,14 @@
                                     <div id="roomCharacterBindings" class="room-character-bindings" aria-live="polite"></div>
                                 </div>
                             </div>
+                            <!-- 剧本预设角色卡：仅房主/房管可见，把剧本自带的角色卡指派给房间内的玩家 -->
+                            <div class="card mb-4" id="roomPresetCardsCard" data-room-sensitive hidden>
+                                <div class="card-body">
+                                    <h5 class="card-title" data-i18n="room.preset.admin_title">剧本预设角色卡</h5>
+                                    <p class="form-text" data-i18n="room.preset.admin_hint">把剧本提供的预设角色卡指派给房间内的玩家；解绑后这张卡回到可选取池。</p>
+                                    <div id="roomPresetCardsTable" class="room-preset-admin-table-wrap" aria-live="polite"></div>
+                                </div>
+                            </div>
                             <!-- 房间背景音乐：仅房主/房间管理员可编辑，成员只读 -->
                             <div class="card mb-4" id="roomBgmPanelCard" data-room-sensitive>
                                 <div class="card-body">

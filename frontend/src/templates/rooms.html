@@ -199,3 +199,43 @@
     <div class="markdown-body">{{ content }}</div>
 </div>
 </template>
+
+<!-- 房间预设角色卡：进房选卡弹窗的一张卡（与「我的角色卡」二选一） -->
+<template id="room-preset-card-item">
+<button type="button" class="list-group-item list-group-item-action room-preset-card {{ stateClass }}" data-preset-card-id="{{ presetId }}" {{ disabledAttr }}>
+    <span class="room-preset-card-name">{{ name }}</span>
+    <span class="room-preset-card-state">{{ stateText }}</span>
+</button>
+</template>
+
+<!-- 房管面板的一行：卡名 / 当前绑定玩家 / 选玩家下拉 / 绑定+解绑 -->
+<template id="room-preset-admin-row">
+<tr data-preset-admin-id="{{ presetId }}">
+    <td class="room-preset-admin-name">{{ name }}</td>
+    <td class="room-preset-admin-bound">{{ boundText }}</td>
+    <td>
+        <select class="form-select form-select-sm" data-preset-admin-select aria-label="选择要绑定该预设卡的玩家">
+            {{{ optionsHtml }}}
+        </select>
+    </td>
+    <td class="text-end text-nowrap">
+        <button type="button" class="btn btn-sm btn-outline-primary" data-preset-admin-action="bind">绑定</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-preset-admin-action="unbind" {{ unbindDisabledAttr }}>解绑</button>
+    </td>
+</tr>
+</template>
+
+<!-- 房管面板的整块表格：没有预设卡时整块隐藏，不进 DOM -->
+<template id="room-preset-admin-table">
+<table class="table table-sm align-middle room-preset-admin-table">
+    <thead>
+        <tr>
+            <th>预设角色卡</th>
+            <th>当前绑定玩家</th>
+            <th>指派给</th>
+            <th class="text-end">操作</th>
+        </tr>
+    </thead>
+    <tbody>{{{ rowsHtml }}}</tbody>
+</table>
+</template>

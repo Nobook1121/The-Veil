@@ -972,6 +972,14 @@ def train_skill(
     card = member.get("character_card") if isinstance(member.get("character_card"), dict) else None
     if card is None:
         raise InterludeError("该成员还没有绑定角色卡", code="no_card", status=409)
+    if is_preset_card(card):
+        # 预设卡的成长只写进房间副本，下一局随房间作废：与其让玩家白花周数，
+        # 不如在入口就说清「这张卡不带出房间」。
+        raise InterludeError(
+            "剧本预设角色卡不能在房间外成长",
+            code="preset_card_growth_refused",
+            status=400,
+        )
     training = room_rules._training_capability(card)
     if training is None:
         raise InterludeError("该角色卡的规则集不支持幕间训练", code="unsupported", status=409)

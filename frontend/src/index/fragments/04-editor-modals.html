@@ -609,10 +609,15 @@
                 <div class="modal-body">
                     <p class="text-muted mb-3" id="roomEntryCharacterMessage">进入房间前请选择要使用的角色卡。</p>
                     <div class="alert alert-warning mb-3" id="roomEntryCharacterEmpty" hidden>当前账户还没有角色卡，请先创建角色卡再进入房间。</div>
-                    <label class="form-label" for="roomEntryCharacterSelect">角色卡</label>
+                    <label class="form-label" for="roomEntryCharacterSelect" data-i18n="room.entry.my_cards">我的角色卡</label>
                     <select class="form-select" id="roomEntryCharacterSelect">
                         <option value="">请选择角色卡</option>
                     </select>
+                    <div class="mt-3" id="roomEntryPresetGroup" hidden>
+                        <label class="form-label" data-i18n="room.preset.group_title">剧本预设角色卡</label>
+                        <div class="list-group room-preset-card-list" id="roomEntryPresetList" role="group" aria-label="剧本预设角色卡"></div>
+                        <div class="form-text" data-i18n="room.preset.group_hint">预设卡由剧本提供，与自己角色卡二选一；已被其他玩家使用的卡需先解绑。</div>
+                    </div>
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" id="roomEntryCreateCharacter">创建角色卡</button>

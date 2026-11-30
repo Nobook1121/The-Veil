@@ -134,6 +134,63 @@
     overflow-x: auto;
 }
 
+/* 剧本预设角色卡：进房选卡弹窗的卡片列表（与自己角色卡二选一） */
+.room-preset-card-list {
+    max-height: 220px;
+    overflow-y: auto;
+}
+
+.room-preset-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.room-preset-card-state {
+    font-size: 0.8rem;
+    color: var(--color-text-muted);
+}
+
+.room-preset-card.is-selected {
+    border-color: var(--color-primary);
+    box-shadow: inset 0 0 0 1px var(--color-primary);
+}
+
+.room-preset-card.is-disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+/* 房管面板：预设角色卡 → 玩家指派表格 */
+.room-preset-admin-table-wrap {
+    overflow-x: auto;
+}
+
+.room-preset-admin-table {
+    --bs-table-bg: transparent;
+    --bs-table-color: var(--color-text);
+    margin-bottom: 0;
+    min-width: 640px;
+    color: var(--color-text);
+}
+
+.room-preset-admin-table thead th {
+    color: var(--color-text);
+    background: var(--color-panel-muted);
+    border-color: var(--border-subtle);
+}
+
+.room-preset-admin-table tbody td {
+    background: transparent;
+    border-color: var(--border-subtle);
+    vertical-align: middle;
+}
+
+.room-preset-admin-table select {
+    min-width: 160px;
+}
+
 .room-narrative-triggers {
     display: flex;
     flex-direction: column;

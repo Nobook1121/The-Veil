@@ -1871,6 +1871,13 @@ interface Window {
             if (!requireLoginForCharacterAction("导入角色卡")) return;
             openCharacterImportDialog();
         });
+        // 「导入并发布角色卡」与个人导入共用同一套对话框，只是发布勾选默认打开；
+        // 导入成功后走同一条收尾流程（并入列表 + 打开卡面），再发布到广场。
+        byId("importGalleryCharacter")?.addEventListener("click", () => {
+            if (!requireLoginForCharacterAction("导入角色卡")) return;
+            if (!canCreateCharacterCard()) return;
+            openCharacterImportDialog({ publish: true });
+        });
         byId<HTMLInputElement>("importCharacterFile")?.addEventListener("change", importCharacterFiles);
         byId("exportCharacter")?.addEventListener("click", exportActiveCard);
         byId("exportGalleryCharacter")?.addEventListener("click", exportSelectedGalleryCards);
@@ -4844,27 +4851,154 @@ interface Window {
         renamed?: boolean;
     }
 
+    /** GET /api/character-import/formats 的格式声明（由规则集插件各自声明）。 */
+    interface CharacterImportFormat {
+        id: string;
+        label: string;
+        suffixes: string[];
+    }
+
+    interface CharacterImportRuleset {
+        ruleset_id: string;
+        ruleset_label: string;
+        formats: CharacterImportFormat[];
+    }
+
+    /** 导入弹窗里选定的规则集 / 格式 / 发布勾选；文件真正上传时才用到。 */
+    interface CharacterImportSelection {
+        ruleset: string;
+        format: string;
+        publish: boolean;
+    }
+
+    /** 站内角色卡 JSON 的格式 id：后端核心解析通道，支持分享串与旧版 JSON。 */
+    const CORE_IMPORT_FORMAT_ID = "json";
     const MAX_IMPORT_FILE_BYTES = 8 * 1024 * 1024;
 
-    function readCharacterImportText(file: File): Promise<string> {
-        return new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result || ""));
-            reader.onerror = () => reject(reader.error || new Error("Failed to read character file"));
-            reader.readAsText(file);
-        });
+    let characterImportFormats: CharacterImportRuleset[] | null = null;
+    let characterImportFormatsLoad: Promise<CharacterImportRuleset[]> | null = null;
+    let pendingImportSelection: CharacterImportSelection | null = null;
+
+    function characterImportText(key: string, fallback: string, values: Record<string, string | number> = {}): string {
+        return window.TrpgI18n?.t(key, fallback, values) || fallback;
+    }
+
+    /** 拉一次格式列表并缓存；失败时清缓存，下次打开弹窗可重试。 */
+    async function loadCharacterImportFormats(): Promise<CharacterImportRuleset[]> {
+        if (characterImportFormats) return characterImportFormats;
+        if (characterImportFormatsLoad) return characterImportFormatsLoad;
+        const loading = (async () => {
+            const response = await TrpgApi.get<ApiResponse<CharacterImportRuleset[]>>("/api/character-import/formats");
+            if (!response.success || !Array.isArray(response.data)) {
+                throw new Error(response.message || response.error || "接口未返回导入格式");
+            }
+            const entries = response.data
+                .filter((entry) => entry && Array.isArray(entry.formats) && entry.formats.length > 0)
+                .map((entry) => ({
+                    ruleset_id: String(entry.ruleset_id || ""),
+                    ruleset_label: String(entry.ruleset_label || entry.ruleset_id || ""),
+                    formats: entry.formats.map((format) => ({
+                        id: String(format.id || ""),
+                        label: String(format.label || format.id || ""),
+                        suffixes: Array.isArray(format.suffixes) ? format.suffixes.map((item) => String(item || "")) : []
+                    }))
+                }));
+            characterImportFormats = entries;
+            return entries;
+        })();
+        characterImportFormatsLoad = loading;
+        try {
+            return await loading;
+        } catch (error) {
+            characterImportFormats = null;
+            throw error;
+        } finally {
+            characterImportFormatsLoad = null;
+        }
+    }
+
+    /** 当前选中的格式声明；找不到时回退到站内 JSON。 */
+    function resolveCharacterImportFormat(
+        entries: CharacterImportRuleset[],
+        selection: { ruleset: string; format: string }
+    ): CharacterImportFormat | null {
+        const ruleset = entries.find((entry) => entry.ruleset_id === selection.ruleset);
+        if (!ruleset) return null;
+        return ruleset.formats.find((format) => format.id === selection.format) || ruleset.formats[0] || null;
+    }
+
+    /** 导入成功后的统一收尾：并入列表、选中、打开卡面、提示（可顺带发布到广场）。 */
+    async function applyImportedCharacter(
+        imported: COC7CharacterCard,
+        options: { renamed?: boolean | undefined; publish?: boolean | undefined } = {}
+    ): Promise<boolean> {
+        cards = [imported, ...cards.filter((item) => item.id !== imported.id)];
+        activeCardId = imported.id;
+        renderList();
+        openCharacterDetail(activeCardId);
+        const overLimit = collectOverLimitSkillNames(imported);
+        if (overLimit.length) {
+            notify(
+                characterImportText(
+                    "character.import.over_limit",
+                    "导入的角色卡中以下技能基础值超过设定上限，已按导入值保留：{names}",
+                    { names: overLimit.join("、") }
+                ),
+                "info"
+            );
+        }
+        if (!options.publish) {
+            notify(
+                options.renamed
+                    ? characterImportText("character.import.done_renamed", "已导入角色卡「{name}」（重名已自动改名）", { name: imported.name })
+                    : characterImportText("character.import.done", "已导入角色卡「{name}」", { name: imported.name }),
+                "success"
+            );
+            return true;
+        }
+        const publishError = await publishImportedCharacter(imported);
+        if (publishError) {
+            notify(
+                characterImportText(
+                    "character.import.publish_failed",
+                    "角色卡「{name}」已导入，但发布到角色卡广场失败：{error}",
+                    { name: imported.name, error: publishError }
+                ),
+                "warning"
+            );
+            return true;
+        }
+        notify(
+            characterImportText("character.import.published", "已导入并发布角色卡「{name}」", { name: imported.name }),
+            "success"
+        );
+        window.switchMainTab?.("character-gallery");
+        void loadCharacterGallery();
+        return true;
+    }
+
+    /** 把刚导入的卡发布到广场；成功返回空串，失败返回可读原因。 */
+    async function publishImportedCharacter(card: COC7CharacterCard): Promise<string> {
+        try {
+            const response = await TrpgApi.post<ApiResponse<COC7CharacterCard>>("/api/character-gallery", card);
+            if (response.success) return "";
+            return response.message || response.error || "服务端未接受发布请求";
+        } catch (error) {
+            return characterErrorMessage(error);
+        }
     }
 
     /** 把 JSON 文本或 zlib + base64 分享串交给后端解析，成功则生成一张新角色卡。 */
-    async function importCharacterText(text: string): Promise<boolean> {
+    async function importCharacterText(text: string, options: { publish?: boolean } = {}): Promise<boolean> {
         const payload = text.trim();
         if (!payload) {
-            notify("请先选择角色卡文件，或粘贴分享文本串 / JSON。", "warning");
+            notify(characterImportText("character.import.text_required", "请先选择角色卡文件，或粘贴分享文本串 / JSON。"), "warning");
             return false;
         }
         try {
             const response = await TrpgApi.post<ApiResponse<CharacterImportResult>>("/api/characters/import", {
                 payload,
+                format: CORE_IMPORT_FORMAT_ID,
                 mode: "auto"
             });
             const result = response.success ? response.data : null;
@@ -4873,26 +5007,55 @@ interface Window {
                 ? createCharacterCard(cardInputFromSchema(importedRaw as unknown as COC7CharacterCardInput))
                 : undefined;
             if (!imported?.id) {
-                notify(response.message || response.error || "导入角色卡失败", "error");
+                notify(
+                    characterImportText(
+                        "character.import.failed",
+                        "导入角色卡失败：{error}",
+                        { error: response.message || response.error || "服务端返回的数据不完整" }
+                    ),
+                    "error"
+                );
                 return false;
             }
-            cards = [imported, ...cards.filter((item) => item.id !== imported.id)];
-            activeCardId = imported.id;
-            renderList();
-            openCharacterDetail(activeCardId);
-            const overLimit = collectOverLimitSkillNames(imported);
-            if (overLimit.length) {
-                notify(`导入的角色卡中以下技能基础值超过设定上限，已按导入值保留：${overLimit.join("、")}`, "info");
-            }
-            notify(
-                result?.renamed
-                    ? `已导入角色卡「${imported.name}」（重名已自动改名）`
-                    : `已导入角色卡「${imported.name}」`,
-                "success"
-            );
-            return true;
+            return await applyImportedCharacter(imported, { renamed: result?.renamed, publish: options.publish });
         } catch (error) {
-            notify(`导入角色卡失败：${characterErrorMessage(error)}`, "error");
+            notify(
+                characterImportText("character.import.failed", "导入角色卡失败：{error}", { error: characterErrorMessage(error) }),
+                "error"
+            );
+            return false;
+        }
+    }
+
+    /** multipart 上传：文件 + 显式 ruleset / format，二进制格式（如 CoC7 Excel）只能走这条路。 */
+    async function importCharacterFile(file: File, selection: CharacterImportSelection): Promise<boolean> {
+        const form = new FormData();
+        form.append("file", file);
+        if (selection.ruleset) form.append("ruleset", selection.ruleset);
+        if (selection.format) form.append("format", selection.format);
+        form.append("mode", "auto");
+        try {
+            const response = await TrpgApi.post<ApiResponse<CharacterImportResult>>("/api/characters/import", form);
+            const result = response.success ? response.data : null;
+            const importedRaw = result?.character;
+            const imported = importedRaw
+                ? createCharacterCard(cardInputFromSchema(importedRaw as unknown as COC7CharacterCardInput))
+                : undefined;
+            if (!imported?.id) {
+                notify(
+                    characterImportText("character.import.failed", "导入角色卡失败：{error}", {
+                        error: response.message || response.error || "服务端返回的数据不完整"
+                    }),
+                    "error"
+                );
+                return false;
+            }
+            return await applyImportedCharacter(imported, { renamed: result?.renamed, publish: selection.publish });
+        } catch (error) {
+            notify(
+                characterImportText("character.import.failed", "导入角色卡失败：{error}", { error: characterErrorMessage(error) }),
+                "error"
+            );
             return false;
         }
     }
@@ -4900,72 +5063,157 @@ interface Window {
     async function importCharacterFiles(event: Event): Promise<void> {
         const input = event.target as HTMLInputElement | null;
         const files = Array.from(input?.files || []);
+        const selection = pendingImportSelection;
+        pendingImportSelection = null;
+        if (!selection) return;
         try {
             for (const file of files) {
                 if (file.size > MAX_IMPORT_FILE_BYTES) {
-                    notify(`文件 ${file.name} 超过 8MB 导入上限`, "error");
+                    notify(
+                        characterImportText("character.import.file_too_large", "文件 {name} 超过 8MB 导入上限", { name: file.name }),
+                        "error"
+                    );
                     continue;
                 }
-                let text = "";
-                try {
-                    text = await readCharacterImportText(file);
-                } catch (error) {
-                    notify(`读取 ${file.name} 失败：${characterErrorMessage(error)}`, "error");
-                    continue;
-                }
-                await importCharacterText(text);
+                await importCharacterFile(file, selection);
             }
         } finally {
             if (input) input.value = "";
         }
     }
 
-    /** 导入弹窗：选择 JSON 文件，或粘贴分享文本串。 */
-    function openCharacterImportDialog(): void {
+    /**
+     * 导入弹窗：先选规则集与格式，再选文件（accept 跟格式的 suffixes 走），
+     * 或在站内 JSON 格式下直接粘贴分享文本。表单 id 带 `characterImport` 前缀，
+     * 避免与页面里的其它同名元素（如导出/设置表单）撞车。
+     */
+    function openCharacterImportDialog(options: { publish?: boolean } = {}): void {
         if (!canCreateCharacterCard()) return;
         const modalElement = document.createElement("div");
         modalElement.className = "modal fade";
         modalElement.innerHTML = `
             <div class="modal-dialog modal-dialog-centered modal-lg"><div class="modal-content">
                 <div class="modal-header">
-                    <h5 class="modal-title">导入角色卡</h5>
+                    <h5 class="modal-title">${escapeHtml(characterImportText("character.import.title", "导入角色卡"))}</h5>
                     <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                 </div>
                 <div class="modal-body">
-                    <p class="text-muted small">导入会创建一张新的角色卡，归当前账号所有，不会覆盖或修改已有角色卡；重名时会自动追加序号。</p>
+                    <p class="text-muted small">${escapeHtml(characterImportText("character.import.hint", "导入会创建一张新的角色卡，归当前账号所有，不会覆盖或修改已有角色卡；重名时会自动追加序号。"))}</p>
+                    <div class="alert alert-warning" data-import-formats-error hidden></div>
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-5">
+                            <label class="form-label" for="characterImportRulesetSelect">${escapeHtml(characterImportText("character.import.ruleset", "规则集"))}</label>
+                            <select class="form-select" id="characterImportRulesetSelect" data-import-ruleset></select>
+                        </div>
+                        <div class="col-md-7">
+                            <label class="form-label" for="characterImportFormatSelect">${escapeHtml(characterImportText("character.import.format", "格式"))}</label>
+                            <select class="form-select" id="characterImportFormatSelect" data-import-format></select>
+                        </div>
+                    </div>
                     <div class="mb-3">
-                        <button type="button" class="btn btn-primary" data-import-action="file">
-                            <i class="fa fa-file-import" aria-hidden="true"></i> 选择 JSON 文件
+                        <button type="button" class="btn btn-primary" data-import-action="file" disabled>
+                            <i class="fa fa-file-import" aria-hidden="true"></i> <span data-import-file-label>${escapeHtml(characterImportText("character.import.pick_file", "选择文件"))}</span>
                         </button>
+                        <div class="form-text" data-import-accept-hint></div>
                     </div>
-                    <label class="form-label">或粘贴分享文本串 / JSON</label>
-                    <textarea class="form-control font-monospace" data-import-text rows="6"
-                        placeholder="eNrl... 开头的分享文本串，或完整的角色卡 JSON"></textarea>
-                    <div class="d-flex justify-content-end mt-3">
-                        <button type="button" class="btn btn-primary" data-import-action="text">导入文本</button>
+                    <div data-import-text-block>
+                        <label class="form-label">${escapeHtml(characterImportText("character.import.text_label", "或粘贴分享文本串 / JSON"))}</label>
+                        <textarea class="form-control font-monospace" data-import-text rows="5"
+                            placeholder="eNrl... 开头的分享文本串，或完整的角色卡 JSON"></textarea>
+                        <div class="d-flex justify-content-end mt-2">
+                            <button type="button" class="btn btn-outline-primary" data-import-action="text">${escapeHtml(characterImportText("character.import.text_submit", "导入文本"))}</button>
+                        </div>
                     </div>
-                    <p class="text-muted small mt-3 mb-0">支持导出生成的 JSON 文件与 zlib+base64 分享串，也兼容旧版角色卡 JSON；单个文件上限 8MB。</p>
+                    <div class="form-check mt-3">
+                        <input class="form-check-input" type="checkbox" value="" id="characterImportPublish" data-import-publish>
+                        <label class="form-check-label" for="characterImportPublish">${escapeHtml(characterImportText("character.import.publish", "导入后同时发布到角色卡广场"))}</label>
+                    </div>
+                    <p class="text-muted small mt-3 mb-0">${escapeHtml(characterImportText("character.import.file_hint", "单个文件上限 8MB；站内 JSON 格式还支持导出生成的 JSON 文件与 zlib+base64 分享串。"))}</p>
                 </div>
             </div></div>`;
         document.body.appendChild(modalElement);
         const instance = typeof bootstrap !== "undefined" ? new bootstrap.Modal(modalElement) : null;
         modalElement.addEventListener("hidden.bs.modal", () => modalElement.remove());
-        modalElement.querySelector<HTMLButtonElement>('[data-import-action="file"]')?.addEventListener("click", () => {
-            instance?.hide();
-            const input = byId<HTMLInputElement>("importCharacterFile");
-            if (!input) {
-                notify("找不到文件选择控件。", "error");
-                return;
-            }
-            input.value = "";
-            input.click();
-        });
+
+        const rulesetSelect = modalElement.querySelector<HTMLSelectElement>("[data-import-ruleset]");
+        const formatSelect = modalElement.querySelector<HTMLSelectElement>("[data-import-format]");
+        const fileButton = modalElement.querySelector<HTMLButtonElement>('[data-import-action="file"]');
+        const acceptHint = modalElement.querySelector<HTMLElement>("[data-import-accept-hint]");
+        const textBlock = modalElement.querySelector<HTMLElement>("[data-import-text-block]");
+        const publishInput = modalElement.querySelector<HTMLInputElement>("[data-import-publish]");
+        const errorBox = modalElement.querySelector<HTMLElement>("[data-import-formats-error]");
         const textButton = modalElement.querySelector<HTMLButtonElement>('[data-import-action="text"]');
         const textArea = modalElement.querySelector<HTMLTextAreaElement>("[data-import-text]");
+        if (publishInput) publishInput.checked = options.publish === true;
+
+        let entries: CharacterImportRuleset[] = [];
+
+        const currentSelection = (): CharacterImportSelection => ({
+            ruleset: rulesetSelect?.value || "",
+            format: formatSelect?.value || CORE_IMPORT_FORMAT_ID,
+            publish: publishInput?.checked === true
+        });
+
+        /** 格式联动：规则集变化时重填格式下拉，并同步文件选择框的 accept 与文本区可用性。 */
+        const syncFormatOptions = (): void => {
+            if (!formatSelect) return;
+            const ruleset = entries.find((entry) => entry.ruleset_id === (rulesetSelect?.value || ""));
+            const formats = ruleset?.formats || [];
+            formatSelect.innerHTML = formats
+                .map((format) => `<option value="${escapeHtml(format.id)}">${escapeHtml(format.label)}</option>`)
+                .join("");
+            formatSelect.disabled = formats.length === 0;
+            syncSelectionUi();
+        };
+
+        const syncSelectionUi = (): void => {
+            const selection = currentSelection();
+            const format = resolveCharacterImportFormat(entries, selection);
+            const suffixes = format?.suffixes || [];
+            const accept = suffixes.filter(Boolean).join(",");
+            const coreFormat = (format?.id || CORE_IMPORT_FORMAT_ID) === CORE_IMPORT_FORMAT_ID;
+            if (fileButton) fileButton.disabled = !format;
+            if (acceptHint) {
+                acceptHint.textContent = format
+                    ? (suffixes.length
+                        ? characterImportText("character.import.accept_hint", "可选文件类型：{types}", { types: suffixes.join(" / ") })
+                        : characterImportText("character.import.accept_any", "该格式不限制文件后缀。"))
+                    : characterImportText("character.import.no_formats", "当前没有可用的导入格式。");
+            }
+            // 分享文本串 / JSON 只属于站内 JSON 通道，选插件格式（如 Excel）时藏起来避免误用。
+            if (textBlock) textBlock.hidden = !coreFormat;
+            if (fileButton) fileButton.dataset.importAccept = accept;
+        };
+
+        const openFilePicker = (): void => {
+            const selection = currentSelection();
+            const format = resolveCharacterImportFormat(entries, selection);
+            if (!format) {
+                notify(characterImportText("character.import.no_formats", "当前没有可用的导入格式。"), "error");
+                return;
+            }
+            const input = byId<HTMLInputElement>("importCharacterFile");
+            if (!input) {
+                notify(characterImportText("character.import.no_file_input", "找不到文件选择控件。"), "error");
+                return;
+            }
+            pendingImportSelection = selection;
+            input.value = "";
+            // accept 跟着所选格式的 suffixes 走，避免文件框里出现导不进来的文件。
+            input.accept = format.suffixes.filter(Boolean).join(",");
+            instance?.hide();
+            input.click();
+        };
+
+        fileButton?.addEventListener("click", openFilePicker);
+        rulesetSelect?.addEventListener("change", syncFormatOptions);
+        formatSelect?.addEventListener("change", syncSelectionUi);
+
         textButton?.addEventListener("click", () => {
             if (textButton.disabled) return;
             textButton.disabled = true;
-            void importCharacterText(textArea?.value || "")
+            const publish = publishInput?.checked === true;
+            void importCharacterText(textArea?.value || "", { publish })
                 .then((ok) => {
                     if (ok) instance?.hide();
                 })
@@ -4973,6 +5221,49 @@ interface Window {
                     textButton.disabled = false;
                 });
         });
+
+        if (rulesetSelect) rulesetSelect.disabled = true;
+        if (formatSelect) formatSelect.disabled = true;
+        if (fileButton) fileButton.disabled = true;
+        void loadCharacterImportFormats()
+            .then((loaded) => {
+                entries = loaded;
+                if (errorBox) errorBox.hidden = true;
+                if (!entries.length) {
+                    if (errorBox) {
+                        errorBox.hidden = false;
+                        errorBox.textContent = characterImportText("character.import.no_formats", "当前没有可用的导入格式。");
+                    }
+                    return;
+                }
+                if (rulesetSelect) {
+                    rulesetSelect.disabled = false;
+                    rulesetSelect.innerHTML = entries
+                        .map((entry) => `<option value="${escapeHtml(entry.ruleset_id)}">${escapeHtml(entry.ruleset_label || entry.ruleset_id)}</option>`)
+                        .join("");
+                    // 当前角色卡模块负责的规则集优先选中，减少一次手选。
+                    const preferred = entries.find((entry) => entry.ruleset_id === RULESET_ID) || entries[0];
+                    if (preferred) rulesetSelect.value = preferred.ruleset_id;
+                }
+                syncFormatOptions();
+            })
+            .catch((error) => {
+                if (!errorBox) {
+                    notify(
+                        characterImportText("character.import.formats_failed", "无法加载导入格式列表：{error}", {
+                            error: characterErrorMessage(error)
+                        }),
+                        "error"
+                    );
+                    return;
+                }
+                errorBox.hidden = false;
+                errorBox.textContent = characterImportText(
+                    "character.import.formats_failed",
+                    "无法加载导入格式列表：{error}",
+                    { error: characterErrorMessage(error) }
+                );
+            });
         instance?.show();
     }
 

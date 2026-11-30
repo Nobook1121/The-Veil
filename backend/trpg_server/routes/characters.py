@@ -13,6 +13,7 @@ from trpg_server.json_store import read_json, write_json_atomic
 from trpg_server import character_card_io, character_service, room_ai_changes, weapon_catalog
 from trpg_server.logging_config import log_user_action, user_action_text
 from trpg_server.permission_config import is_role_allowed, permission_config_path
+from trpg_server.preset_characters import is_preset_card_id
 from trpg_server.responses import error_response, success_response
 from trpg_server.ruleset import builtin_registry, default_ruleset_id, get_plugin
 from trpg_server.ruleset.capabilities import (
@@ -649,6 +650,24 @@ def delete_character_gallery(public_id):
     return success_response(message="Character gallery card deleted successfully")
 
 
+def _preset_card_export_error(character_id):
+    """预设角色卡不能导出：它只存在于剧本与房间副本里，没有可携带的持久卡面。
+
+    导出接口可能只收到一个 card id（前端拿的是房间内的成员卡），因此这里按
+    ``preset_`` 前缀识别，而不是去角色卡目录里查——那条路径必然 404，用户只会
+    看到「角色卡不存在」，看不出真正的原因。
+    """
+    if not is_preset_card_id(character_id):
+        return None
+    return error_response(
+        "预设角色卡属于房间，不能导出：它只在本房间内有效，离开房间即失效。"
+        "想保留这张卡请先在房间里把数值抄成你自己的角色卡。",
+        400,
+        "preset_card_not_exportable",
+        preset_card_id=str(character_id),
+    )
+
+
 @bp.route("/api/character-gallery/<public_id>/export", methods=["GET"])
 def export_character_gallery(public_id):
     """导出广场角色卡；仅发布者本人或具备管理权限的账号可取，与编辑规则一致。"""
@@ -656,6 +675,9 @@ def export_character_gallery(public_id):
     if login_error:
         return login_error
 
+    preset_error = _preset_card_export_error(public_id)
+    if preset_error:
+        return preset_error
     path = _gallery_character_path(public_id)
     if not path.exists():
         return error_response("Character gallery card not found", 404, "Not found")
@@ -770,6 +792,9 @@ def export_character(character_id):
     login_error = _require_login()
     if login_error:
         return login_error
+    preset_error = _preset_card_export_error(character_id)
+    if preset_error:
+        return preset_error
     try:
         character = character_service.get_for_actor(character_service_actor(), character_id)
     except character_service.CharacterServiceError as exc:
@@ -973,9 +998,12 @@ def _resolve_import_target(format_id: str, ruleset_id: str, suffix: str):
             if normalized_suffix in item.get("suffixes", []):
                 matches.append((entry, item))
     if not matches:
-        # 后缀不在任何插件声明里：老客户端传的是分享串（后缀可能是 .txt 或没有），
-        # 仍然回落到核心 JSON 解析，由它给出 invalid_share_text 之类的真实原因。
-        return _core_import_target(entries, wanted_ruleset)
+        # 只对「文本类」后缀回落到核心 JSON：老客户端传分享串时后缀可能是空、
+        # .json 或 .txt，由核心解析给出 invalid_share_text 这类真实原因。
+        # 二进制后缀（.bin/.png/.zip…）说明用户选错了文件，直接报格式不支持更清楚。
+        if normalized_suffix in {"", ".json", ".txt", ".text"}:
+            return _core_import_target(entries, wanted_ruleset)
+        return None
     if wanted_ruleset:
         scoped = [pair for pair in matches if pair[0]["ruleset_id"] == wanted_ruleset]
         return scoped[0] if scoped else None

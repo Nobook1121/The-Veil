@@ -33,6 +33,7 @@ from trpg_server.room_ops.storage import (
     _read_messages,
     _timestamp,
 )
+from trpg_server.preset_characters import is_preset_card
 from trpg_server.room_usage import load_room_usage
 from trpg_server.ruleset import builtin_registry
 from trpg_server.scenario_store import load_scenario_by_id
@@ -134,6 +135,17 @@ def _append_character_archive_records(info):
         card = member.get("character_card") if isinstance(member, dict) else None
         card_id = str((card or {}).get("id") or "").strip()
         if not card_id:
+            continue
+        if is_preset_card(card):
+            # 预设角色卡没有持久卡（``characters/preset_01.json`` 本来就不存在）：
+            # 显式跳过并留痕，而不是靠文件不存在恰好被跳过——否则哪天有人给预设卡
+            # 写了一份持久文件，这句「不写」就悄悄失效了。
+            logger.debug(
+                "跳过预设角色卡的模组记录 room=%s user=%s preset_card=%s",
+                info.get("id"),
+                (member or {}).get("user_id"),
+                card_id,
+            )
             continue
         path = Path(current_app.config.get("CHARACTERS_DIR", CHARACTERS_DIR)) / f"{card_id}.json"
         if not path.exists():

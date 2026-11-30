@@ -50,7 +50,11 @@ PRESET_BOUND_USER_FIELD = "preset_bound_user_id"
 # 剧本 / 房间 info 里的字段名。
 PRESET_CHARACTERS_KEY = "preset_characters"
 
-_ID_PREFIX = "preset_"
+# 预设卡 id 的固定前缀：导入时按 ``preset_01`` 生成，房间副本照抄同一个 id。
+# 导出这类**只拿到 id** 的路径用它判断「这是房间内的临时卡，不是持久角色卡」。
+PRESET_CARD_ID_PREFIX = "preset_"
+
+_ID_PREFIX = PRESET_CARD_ID_PREFIX
 _MAX_NAME = 80
 
 
@@ -152,6 +156,16 @@ def preset_card_id_of(character_card: Any) -> str:
     if not isinstance(character_card, Mapping):
         return ""
     return _text(character_card.get(PRESET_CARD_ID_FIELD))
+
+
+def is_preset_card_id(card_id: Any) -> bool:
+    """只看 id 前缀判断这张卡是不是预设卡。
+
+    给「只拿到 id、拿不到卡面」的路径用（角色卡导出接口按 URL 里的 id 查库）。
+    卡面在手时仍应优先用 :func:`is_preset_card`：它看的是绑定标记而不是命名约定。
+    """
+    text = _text(card_id)
+    return bool(text) and text.startswith(PRESET_CARD_ID_PREFIX)
 
 
 def bound_preset_entry(info: Mapping[str, Any] | None, user_id: Any) -> dict[str, Any] | None:
