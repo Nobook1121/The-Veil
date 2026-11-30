@@ -80,6 +80,31 @@ function scenarioViewErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * 补充材料的角色与上限：与后端 ``scenario_supplements`` 保持一致。
+ * 上限在前端先拦一次，避免用户传完几百 MB 才收到 400。
+ */
+const SCENARIO_SUPPLEMENT_MAX_FILES = 10;
+const SCENARIO_SUPPLEMENT_MAX_BYTES = 20 * 1024 * 1024;
+const SCENARIO_SUPPLEMENT_TOTAL_BYTES = 100 * 1024 * 1024;
+/** 文件名里出现这些词按 KP 侧材料处理（中文提示词按子串匹配）。 */
+const SCENARIO_KP_NAME_HINTS = ["主持人", "带标注", "答案", "真相", "时间线"];
+/** 拉丁缩写要求词边界：``gm_mail.png`` 命中，``gmail.png`` 不命中。 */
+const SCENARIO_KP_LATIN_RE = /(?<![a-z])(?:kp|dm|gm)(?![a-z])/i;
+
+/**
+ * 按文件名推断补充材料给谁看：含 KP/DM/GM/主持人/带标注/答案/真相/时间线 → ``kp``，其余 ``player``。
+ *
+ * 这里刻意与后端 :func:`infer_supplement_role` 用同一套规则，让弹窗里的默认值和
+ * 服务端实际行为一致；用户仍可逐行改。
+ */
+function scenarioSupplementRoleFromName(filename: string): ScenarioSupplementRole {
+    const raw = String(filename ?? "").trim();
+    if (!raw) return "player";
+    if (SCENARIO_KP_NAME_HINTS.some((hint) => raw.includes(hint))) return "kp";
+    return SCENARIO_KP_LATIN_RE.test(raw) ? "kp" : "player";
+}
+
 function renderKnowledgeSection(section: KnowledgeSectionInfo): string {
     const option = (value: string, label: string, current: string): string =>
         `<option value="${value}"${value === current ? " selected" : ""}>${label}</option>`;

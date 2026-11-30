@@ -383,6 +383,64 @@ def test_put_rejects_non_object_skill_bases(tmp_path):
     assert "skill_bases" not in _stored_ruleset(tmp_path)
 
 
+def test_kp_switches_are_exposed_as_ai_keeper_group(tmp_path):
+    """三个 KP 开关是核心房规：带 group/文案元数据，但不能冒充规则集插件的 scope。"""
+    _write_room(tmp_path)
+    app = _app(tmp_path)
+    client = app.test_client()
+    _login(client)
+
+    response = client.get("/api/rooms/r-1/house-rules", headers={"X-CSRF-Token": "csrf"})
+
+    assert response.status_code == 200
+    definitions = response.get_json()["data"]["definitions"]
+    for key in (
+        "kp_context_injection",
+        "kp_narration_fidelity",
+        "kp_narration_verbosity",
+        "kp_trigger_auto",
+    ):
+        spec = definitions[key]
+        assert spec["group"] == "ai_kp"
+        assert spec["group_label_i18n"]["zh-CN"] == "AI 主持"
+        assert spec["label_i18n"]["zh-CN"]
+        assert spec["label_i18n"]["en-US"]
+        assert spec["description_i18n"]["zh-CN"]
+        # 前端按 scope=ruleset 渲染规则集房规；核心开关不能带这个标记。
+        assert spec.get("scope") != "ruleset"
+        # 下拉文案必须覆盖每个可选值，否则界面会退回英文枚举值。
+        assert set(spec["option_labels"]) == set(spec["values"])
+        assert all(labels.get("zh-CN") for labels in spec["option_labels"].values())
+
+
+def test_put_kp_switches_reads_back_and_rejects_unknown_value(tmp_path):
+    _write_room(tmp_path)
+    app = _app(tmp_path)
+    client = app.test_client()
+    _login(client)
+
+    response = client.put(
+        "/api/rooms/r-1/house-rules",
+        json={"house_rules": {"kp_context_injection": "lean", "kp_narration_verbosity": "immersive"}},
+        headers={"X-CSRF-Token": "csrf"},
+    )
+
+    assert response.status_code == 200
+    data = response.get_json()["data"]
+    assert data["house_rules"]["kp_context_injection"] == "lean"
+    assert data["house_rules"]["kp_narration_verbosity"] == "immersive"
+    assert _stored_core(tmp_path)["kp_context_injection"] == "lean"
+
+    rejected = client.put(
+        "/api/rooms/r-1/house-rules",
+        json={"house_rules": {"kp_context_injection": "partial"}},
+        headers={"X-CSRF-Token": "csrf"},
+    )
+
+    assert rejected.status_code == 400
+    assert _stored_core(tmp_path)["kp_context_injection"] == "lean"
+
+
 def test_archive_removes_house_rules(tmp_path):
     _write_room(tmp_path, completed_at="2026-01-01 00:00:00", house_rules={"action_suggestions_enabled": True})
     app = _app(tmp_path)

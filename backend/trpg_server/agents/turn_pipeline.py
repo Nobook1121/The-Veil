@@ -22,6 +22,7 @@ from trpg_server.ai_platform_resolver import (
     mark_platform_success,
 )
 from trpg_server.agents.ai_request import merge_request_template
+from trpg_server.agents.ai_request_log import record_ai_request
 from trpg_server.agents.config import load_ai_runtime_config
 from trpg_server.agents.context import build_agent_context
 from trpg_server.agents.profiles import resolve_agent_profile, with_graph_tools
@@ -34,11 +35,18 @@ from trpg_server.agents.token_accounting import attribute_prompt_segments
 from trpg_server.agents.cache import ExactResponseCache, ProviderPrefixCache, SemanticCache, build_exact_response_key, stable_state_for_cache
 from trpg_server.agents.http_retry import post_with_retry
 from trpg_server.agents.knowledge_base import KnowledgeBaseService
+from trpg_server.agents.kp_narration import build_kp_directive_block, resolve_kp_narration_settings
+from trpg_server.agents.kp_triggers import (
+    auto_reveal_triggers,
+    build_trigger_directive,
+    fired_trigger_ids,
+    resolve_kp_trigger_settings,
+)
 from trpg_server.agents.latex import build_latex_prompt, clean_message_for_model, load_latex_settings
 from trpg_server.agents.ruleset_knowledge import RulesetKnowledgeStore, search_ruleset
 from trpg_server.agents.tools import default_tool_registry
 from trpg_server.agents.tools.combat import COMBAT_TOOL_NAMES
-from trpg_server.agents.tools.room import get_room_snapshot
+from trpg_server.agents.tools.room import get_room_snapshot, scene_static_payload
 from trpg_server.agents.room_state import append_room_event, project_room_state
 from trpg_server.agents.narrative.guards import apply_output_guard_report
 from trpg_server.agents.narrative.logger import log_event
@@ -55,6 +63,7 @@ from trpg_server.agents.narrative.state_store import narrative_from_room_state
 from trpg_server.agents.narrative.store import NarrativeStoreError, load_bundle
 from trpg_server.agents.narrative.trace import append_trace
 from trpg_server.scenario_store import load_scenario_by_id
+from trpg_server.feedback_store import build_feedback_directive, recent_feedback_labels
 from trpg_server.json_store import read_json, write_json_atomic
 from trpg_server.logging_config import log_access_denied, log_user_action, user_action_text
 from trpg_server.room_access import can_access, is_elevated
@@ -170,10 +179,72 @@ def _freeform_system_prompt_suffix():
     )
 
 
-def _post_ai_request(base_url, headers, timeout=300, debug=False, max_retries=5, on_retry=None, platform=None):
+def _cache_lookup_blockers(
+    *,
+    scenario_start: bool,
+    side_effect_requested: bool,
+    world_override: bool,
+    prop_id: str,
+    feedback_directive: str,
+    auto_reveal_messages: list[dict[str, Any]],
+) -> list[str]:
+    """本地缓存禁用原因；返回空列表才允许查缓存。
+
+    抽成纯函数是为了可测：这些条件里任何一条漏判都会让「本该发生的状态变化」
+    被一条旧回复顶掉（开局、检定/触发/转场、世界意志、道具提问视角泄露、
+    玩家反馈纠偏），自动揭示同理——命中的资料必须真正送达，命中旧缓存会把
+    它们静默丢掉。
+    """
+    reasons: list[str] = []
+    if scenario_start:
+        reasons.append("scenario_start")
+    if side_effect_requested:
+        reasons.append("side_effect")
+    if world_override:
+        reasons.append("world_override")
+    if prop_id:
+        reasons.append("prop_question")
+    if feedback_directive:
+        reasons.append("feedback")
+    if auto_reveal_messages:
+        reasons.append("auto_reveal")
+    return reasons
+
+
+def _request_log_options(runtime_config):
+    """把 ``ai_request_log_*`` 三项配置整理成 :func:`record_ai_request` 的开关。"""
+    return {
+        "enabled": bool(getattr(runtime_config, "ai_request_log_enabled", True)),
+        "mode": getattr(runtime_config, "ai_request_log_mode", "all") or "all",
+        "retention_days": getattr(runtime_config, "ai_request_log_retention_days", 7) or 7,
+    }
+
+
+def _resolve_context_value(value):
+    """关联字段允许传可调用对象，在写入那一刻取值（例如工具循环第几步）。"""
+    if not callable(value):
+        return value
+    try:
+        return value()
+    except Exception:  # noqa: BLE001 - 关联字段取不到就是 None，不影响请求
+        return None
+
+
+def _post_ai_request(
+    base_url,
+    headers,
+    timeout=300,
+    debug=False,
+    max_retries=5,
+    on_retry=None,
+    platform=None,
+    log_dir=None,
+    log_context=None,
+    log_options=None,
+):
     """构造发送 chat/completions 请求的可调用对象。
 
-    ``debug`` 为真时才会把完整的请求/响应体写进日志——这些内容包含整段提示词与
+    ``debug`` 为真时才会把完整的请求/响应体写进主日志——这些内容包含整段提示词与
     模型输出，正常运行下会把日志刷满，因此默认只在调试模式开启。
 
     ``max_retries`` 控制「连接被网络层中断」时的重试上限，``on_retry`` 会在每次重试
@@ -182,7 +253,59 @@ def _post_ai_request(base_url, headers, timeout=300, debug=False, max_retries=5,
 
     ``platform`` 是本次请求所属的提供商 id，交给传输层按提供商做发送速率限制；
     聊天是单请求，默认额度下不会被排队。
+
+    ``log_dir``/``log_context``/``log_options`` 控制独立的「AI 请求原文日志」
+    （:mod:`trpg_server.agents.ai_request_log`）：**每次调用**都会把完整请求体与
+    完整返回体写进 ``<LOGS_DIR>/ai-requests/*.jsonl``，与主日志的 ``debug`` 开关无关。
+    失败（HTTP 非 2xx、返回体解析失败、网络重试耗尽）同样记一条。
     """
+    log_context = dict(log_context or {})
+    log_options = dict(log_options or {})
+
+    def write_request_log(*, payload, status_code, raw_text, data, latency_ms, retries, error):
+        """落一条请求原文；自身异常绝不影响请求链路。"""
+        try:
+            record_ai_request(
+                log_dir,
+                turn_id=_resolve_context_value(log_context.get("turn_id")),
+                step=_resolve_context_value(log_context.get("step")),
+                room_id=_resolve_context_value(log_context.get("room_id")),
+                thread_id=_resolve_context_value(log_context.get("thread_id")),
+                user_id=_resolve_context_value(log_context.get("user_id")),
+                role=_resolve_context_value(log_context.get("role")),
+                platform=platform,
+                model=payload.get("model") if isinstance(payload, dict) else None,
+                url=base_url,
+                payload=payload,
+                # 工具 schema 单独列一份，方便只看「模型这次拿到了哪些工具」。
+                tools=payload.get("tools") if isinstance(payload, dict) else None,
+                status_code=status_code,
+                raw_text=raw_text,
+                data=data,
+                usage=data.get("usage") if isinstance(data, dict) else None,
+                latency_ms=latency_ms,
+                retries=retries,
+                error=error,
+                enabled=log_options.get("enabled", True),
+                mode=log_options.get("mode", "all"),
+                retention_days=log_options.get("retention_days", 7),
+            )
+        except Exception:  # noqa: BLE001 - 双保险：日志问题不能冒泡到请求
+            logger.warning("AI 请求原文日志写入失败（不影响请求本身）", exc_info=True)
+
+    def response_status(response):
+        try:
+            return int(getattr(response, "status_code", 0) or 0) or None
+        except (TypeError, ValueError):
+            return None
+
+    def response_text(response):
+        """原始响应文本：非 2xx 时它就是排查依据，必须原样留下。"""
+        try:
+            text = getattr(response, "text", None)
+        except Exception:  # noqa: BLE001 - 极端情况下取不到正文不该影响请求
+            return None
+        return text if isinstance(text, str) else None
 
     def response_detail(response):
         try:
@@ -201,14 +324,14 @@ def _post_ai_request(base_url, headers, timeout=300, debug=False, max_retries=5,
             and "json" in text
         )
 
-    def post(payload):
+    def post(payload, retry_notifier=None):
         return post_with_retry(
             base_url,
             headers=headers,
             payload=payload,
             timeout=timeout,
             max_retries=max_retries,
-            on_retry=on_retry,
+            on_retry=on_retry if retry_notifier is None else retry_notifier,
             label="kp_chat",
             platform=platform,
         )
@@ -216,43 +339,85 @@ def _post_ai_request(base_url, headers, timeout=300, debug=False, max_retries=5,
     def requester(payload):
         if debug:
             logger.info("AI API request payload: %s", _json_for_log(payload))
-        response = post(payload)
-        if not response.ok:
-            detail = response_detail(response)
-            if provider_requires_json(response.status_code, detail):
-                retry_payload = {**payload}
-                retry_messages = [dict(message) for message in payload.get("messages", [])]
-                if not any("json" in str(message.get("content", "")).lower() for message in retry_messages):
-                    retry_messages.append(
-                        {
-                            "role": "system",
-                            "content": "Return the final answer as valid JSON. The response must be a JSON object.",
-                        }
-                    )
-                retry_payload["messages"] = retry_messages
-                logger.warning("AI API retry after provider JSON response_format validation failure")
-                if debug:
-                    logger.info("AI API retry request payload: %s", _json_for_log(retry_payload))
-                response = post(retry_payload)
-                if not response.ok:
-                    detail = response_detail(response)
+        started_at = time.perf_counter()
+        retries = 0
+        sent_payload = payload
+        response = None
+        response_data = None
+        error = None
+
+        def note_retry(retry_number, retry_limit):
+            """累计重试次数并转发给调用方的重试提示。"""
+            nonlocal retries
+            try:
+                retries = max(retries, int(retry_number or 0))
+            except (TypeError, ValueError):
+                pass
+            if on_retry is not None:
+                on_retry(retry_number, retry_limit)
+
+        try:
+            response = post(sent_payload, retry_notifier=note_retry)
             if not response.ok:
-                raise RuntimeError(f"AI 平台请求失败（HTTP {response.status_code}）：{detail}")
-        response_data = response.json()
-        if not isinstance(response_data, dict):
-            raise RuntimeError("AI 平台返回的数据格式无效：响应必须是对象")
-        if debug:
-            logger.info("AI API response payload: %s", _json_for_log(response_data))
-        return response_data
+                detail = response_detail(response)
+                if provider_requires_json(response.status_code, detail):
+                    retry_payload = {**payload}
+                    retry_messages = [dict(message) for message in payload.get("messages", [])]
+                    if not any("json" in str(message.get("content", "")).lower() for message in retry_messages):
+                        retry_messages.append(
+                            {
+                                "role": "system",
+                                "content": "Return the final answer as valid JSON. The response must be a JSON object.",
+                            }
+                        )
+                    retry_payload["messages"] = retry_messages
+                    logger.warning("AI API retry after provider JSON response_format validation failure")
+                    if debug:
+                        logger.info("AI API retry request payload: %s", _json_for_log(retry_payload))
+                    sent_payload = retry_payload
+                    response = post(retry_payload, retry_notifier=note_retry)
+                    if not response.ok:
+                        detail = response_detail(response)
+                if not response.ok:
+                    raise RuntimeError(f"AI 平台请求失败（HTTP {response.status_code}）：{detail}")
+            parsed = response.json()
+            if not isinstance(parsed, dict):
+                raise RuntimeError("AI 平台返回的数据格式无效：响应必须是对象")
+            response_data = parsed
+            if debug:
+                logger.info("AI API response payload: %s", _json_for_log(response_data))
+            return response_data
+        except Exception as exc:
+            error = str(exc) or type(exc).__name__
+            raise
+        finally:
+            write_request_log(
+                payload=sent_payload,
+                status_code=response_status(response),
+                raw_text=response_text(response),
+                data=response_data,
+                latency_ms=round((time.perf_counter() - started_at) * 1000, 2),
+                retries=retries,
+                error=error,
+            )
 
     return requester
 
 
-def _build_platform_request_state(platform_id, platform_config, runtime_config, on_retry=None):
+def _build_platform_request_state(
+    platform_id,
+    platform_config,
+    runtime_config,
+    on_retry=None,
+    log_dir=None,
+    log_context=None,
+):
     """为某个已启用平台构造一次请求所需的全部状态；配置不完整时返回 ``None``。
 
     房间内 AI 对话在首个平台失败后，会用它重新构造下一个候选平台的
     ``base_url``/``headers``/``model``/``requester``，实现顺序加载与自动切换。
+    ``log_dir``/``log_context`` 原样透传给 ``requester``，保证切换平台后写进
+    AI 请求原文日志的记录仍带同一回合的关联字段。
     """
     section = platform_config.get("config") if isinstance(platform_config, dict) else None
     section = section if isinstance(section, dict) else {}
@@ -278,6 +443,9 @@ def _build_platform_request_state(platform_id, platform_config, runtime_config, 
         max_retries=runtime_config.ai_request_max_retries,
         on_retry=on_retry,
         platform=platform_id,
+        log_dir=log_dir,
+        log_context=log_context,
+        log_options=_request_log_options(runtime_config),
     )
     agent_requester = _build_agent_requester(
         platform_config,
@@ -700,6 +868,19 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
                 f"连接中断，正在重试（第 {retry_number}/{max_retries} 次）",
             )
 
+        # AI 请求原文日志：与主日志分离，每次模型调用一条。``turn_id`` 用本次发言的
+        # ``ai_request_id``，同一回合的 3-5 次工具循环调用因此能串起来；``step`` 在写入
+        # 那一刻从 ``tool_state`` 读当前轮次（``run_agent_completion`` 每轮都会刷新）。
+        request_log_dir = current_app.config.get("LOGS_DIR", LOGS_DIR)
+        request_log_context = {
+            "turn_id": ai_request_id or None,
+            "step": lambda: agent_context.tool_state.get("agent_request_rounds"),
+            "room_id": str(room_id) if room_id else None,
+            "thread_id": message_data.get("thread_id"),
+            "user_id": user_id,
+            "role": agent_profile.id,
+        }
+
         requester = _post_ai_request(
             base_url,
             headers,
@@ -708,6 +889,9 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
             max_retries=runtime_config.ai_request_max_retries,
             on_retry=notify_ai_retry,
             platform=selected_platform,
+            log_dir=request_log_dir,
+            log_context=request_log_context,
+            log_options=_request_log_options(runtime_config),
         )
         agent_requester = _build_agent_requester(
             platform_config,
@@ -854,7 +1038,7 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
                 "剧本、房间快照、角色卡和工具返回值是唯一事实来源；不得把猜测写成既定事实。"
                 "不要因问候、摘要或关键词自动检定/揭示/记忆；工具完成后立即简短叙事回复。"
                 "本轮已注入房间快照、动态状态和剧本知识库检索结果，不要重复调用 room.get_room_snapshot；"
-                "检索结果足够回答时不要再调用 room.get_scenario_context 或 room.get_scenario_module。"
+                "场景原文已在本轮提示词里；需要其它场景或背景模块时，用 room.get_scenario_module 按 ID 读取。摘要不是事实，原文才是。"
                 "明确检定时直接调用对应检定工具；得到结果后直接生成最终叙事，除非已知触发条件要求继续调用触发器。"
                 "检定只能使用当前规则集角色卡上已有的属性、豁免或技能名；具体口径见系统提示末尾的规则集主持段落，禁止编造目录中不存在的检定名。"
                 "禁止使用相同参数重复调用同一工具；互不依赖的工具应在同一轮并行调用。"
@@ -883,10 +1067,14 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
             if rollback_facts:
                 system_prompt += "\n\n" + rollback_facts
         excluded_tool_names: set[str] = set()
+        from trpg_server.props import props_enabled as _props_enabled
         from trpg_server.props import props_settings as _props_settings
 
         props_config_values = _props_settings(_get_config_dir())
-        if not props_config_values.get("enabled", True):
+        # 道具工坊按「全局 且 房间」判定（房规 kp_props_enabled）：任一侧关闭时
+        # 整组 props.* 工具不下发，下面也不再注入【道具】指令。
+        props_allowed = _props_enabled(props_config_values, house_rules)
+        if not props_allowed:
             from trpg_server.agents.tools.props import PROPS_TOOL_NAMES as _PROPS_TOOL_NAMES
 
             excluded_tool_names |= set(_PROPS_TOOL_NAMES)
@@ -988,6 +1176,41 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
                 active_scene = scenario_data.get("active_scene_id")
                 manifest = scenario_data.get("scene_manifest") if isinstance(scenario_data.get("scene_manifest"), list) else []
                 scene_static = next((item for item in manifest if isinstance(item, dict) and str(item.get("id")) == str(active_scene)), None)
+        # ---- KP 叙述指令 + 场景原文注入 ------------------------------------
+        # 三档房规（room_ops/constants.py）：full=原文进静态层；lean=维持摘要；off=连指令都不加。
+        # 原文必须留在静态层（build_prompt_layers(scene=...)），不要塞进每轮的动态房间状态，
+        # 否则静态前缀每轮都变，provider 的前缀缓存会全部失效。
+        kp_narration_settings = resolve_kp_narration_settings(house_rules)
+        kp_agent = agent_profile.id == "kp"
+        scene_has_full_text = False
+        if (
+            kp_agent
+            and not freeform_room
+            and scene_static is not None
+            and kp_narration_settings["context_injection"] == "full"
+        ):
+            room_info_for_scene = agent_context.room_info()
+            scene_payload = scene_static_payload(
+                scenarios_dir=agent_context.scenarios_dir,
+                scenario_id=room_info_for_scene.get("scenario_id"),
+                scenario_version=room_info_for_scene.get("scenario_version"),
+                scene_id=scene_static.get("id"),
+            )
+            # 剧本文件缺失、场景 id 对不上或正文为空时静默退回摘要（键合并，不再抛异常）。
+            if scene_payload and str(scene_payload.get("content") or "").strip():
+                scene_static = {**scene_static, **scene_payload}
+                scene_has_full_text = True
+        if kp_agent:
+            narration_block = build_kp_directive_block(
+                house_rules,
+                # 无剧本房间没有场景段落；直接导入的剧本没有场景模块，也传 None。
+                scene_title=None if freeform_room or scene_static is None else str(scene_static.get("title") or ""),
+                has_full_text=scene_has_full_text,
+                freeform=freeform_room,
+            )
+            if narration_block:
+                # 顺序：角色提示词 → 规则集口径 → 叙述指令，这一段永远排最后。
+                system_prompt = f"{system_prompt}\n\n{narration_block}"
         # ---- 图谱运行态 + JEV 预判断（§5.1 / §5.3）-------------------------
         # 先做确定性预判，再用候选集约束检索；预判失败只降级、不阻断请求。
         narrative = None
@@ -1090,6 +1313,38 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
                         denied=len(turn_contract.denied),
                         skip_retrieval=turn_contract.skip_retrieval,
                     )
+        # ---- KP 触发器目录 + 自动揭示 ---------------------------------------
+        # 进入地点 / 拿到物品 / 检定成功这三类硬条件由服务端自己判定并揭示，模型忘了
+        # 调工具也不会漏；软条件只进目录，仍由 KP 用 trigger.request 取（§5.8.3）。
+        # `kp_context_injection=off` 是「完全回到旧行为」的逃生舱：目录与自动揭示一起
+        # 关掉；没有触发器的老剧本目录为空串，提示词与行为逐字不变。
+        trigger_settings = resolve_kp_trigger_settings(house_rules)
+        trigger_directive = ""
+        auto_reveal_messages: list[dict[str, Any]] = []
+        if (
+            kp_agent
+            and not freeform_room
+            and not world_override
+            and narrative_runtime is not None
+            and trigger_settings["context"] != "off"
+        ):
+            if trigger_settings["auto"] and not scenario_start:
+                try:
+                    reveal = auto_reveal_triggers(
+                        narrative_runtime,
+                        location_id=narrative_runtime.location_id,
+                    )
+                    auto_reveal_messages = list(reveal.get("direct_messages") or [])
+                except Exception:  # noqa: BLE001 - 自动揭示失败不得阻断对话
+                    logger.warning("Trigger auto reveal failed room=%s", room_id, exc_info=True)
+                    auto_reveal_messages = []
+            trigger_directive = build_trigger_directive(
+                narrative_runtime.resolver().triggers,
+                level=trigger_settings["context"],
+                auto=trigger_settings["auto"],
+                fired_ids=fired_trigger_ids(narrative_runtime.narrative),
+                location_id=narrative_runtime.location_id,
+            )
         scenario_results = []
         if room_id:
             # meta / combat 分支不需要剧情检索（§5.1）；预判失败时保持原有检索行为。
@@ -1247,7 +1502,7 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
         # 未揭示道具完全不进入上下文，避免模型把隐藏线索说漏。
         prop_id = str((message_data or {}).get("prop_id") or "").strip()
         props_directive = ""
-        if room_id and agent_profile.id == "kp" and props_config_values.get("enabled", True):
+        if room_id and agent_profile.id == "kp" and props_allowed:
             from trpg_server.props import prompt as props_prompt
             from trpg_server.props import registry as props_registry
             from trpg_server.props import store as props_store
@@ -1266,6 +1521,7 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
                 props_config_values,
                 props_registry.list_templates(),
                 specs,
+                house_rules,
             )
             # §6.6 玩家点道具「问问 KP」：只把该玩家能看到的内容作为请求级上下文，
             # hidden 道具与脱敏段落不进入模型。身份取服务端会话，房主/房管视角
@@ -1291,6 +1547,14 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
                 question_directive = props_prompt.build_prop_question_directive(view)
                 if question_directive:
                     props_directive = f"{props_directive}\n\n{question_directive}"
+        # 玩家反馈纠偏：只看最近 3 条 KP 回复上的评价，且只在 KP 身份下注入。
+        # 没有反馈时不产生任何文本，老房间的提示词逐字不变；这段属于动态层
+        # （feedback_directive），不要拼进 system_prompt，否则静态前缀缓存会每轮失效。
+        feedback_directive = ""
+        if room_id and agent_profile.id == "kp" and agent_context.room_dir:
+            feedback_directive = build_feedback_directive(
+                recent_feedback_labels(agent_context.room_dir, agent_context.room_messages())
+            )
         # 规则集自带检索源（如 5e 的 SRD 内容包）时，先把与本轮输入相关的规则
         # 条目放进提示词；没有 builtin_search 的规则集保持原行为（不预取）。
         ruleset_results: list[dict[str, Any]] = []
@@ -1336,6 +1600,8 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
             opening_pack=opening_prompt,
             system_directive=system_directive,
             props_directive=props_directive,
+            feedback_directive=feedback_directive,
+            trigger_directive=trigger_directive,
             memory_context=memory_context,
             ruleset_fragments=ruleset_fragments,
             cache_variant=latex_settings.cache_variant,
@@ -1386,9 +1652,19 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
         # 直执行必须真正送达模型：命中旧缓存会让「世界意志」指令静默失效。
         # 带 prop_id 的提问把「当前提问者的可见视图」注入了上下文，缓存键里没有
         # 这一维，命中别人的旧回复会泄露对方视角，因此一律直连上游（B2）。
-        cache_lookup_allowed = (
-            not scenario_start and not side_effect_requested and not world_override and not prop_id
+        # 带玩家反馈纠偏的回合必须真的送达模型：命中旧缓存会原样复现被投诉的那条回复。
+        # 本轮自动揭示了触发器资料时同理：命中旧缓存会把那些资料静默丢掉。
+        cache_blockers = _cache_lookup_blockers(
+            scenario_start=scenario_start,
+            side_effect_requested=side_effect_requested,
+            world_override=world_override,
+            prop_id=prop_id,
+            feedback_directive=feedback_directive,
+            auto_reveal_messages=auto_reveal_messages,
         )
+        cache_lookup_allowed = not cache_blockers
+        if cache_blockers:
+            logger.debug("local cache disabled room=%s reasons=%s", room_id, ",".join(cache_blockers))
         cached_result = None
         if cache_lookup_allowed:
             if not room_id:
@@ -1504,7 +1780,12 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
                 attempt_state = {"model": model, "agent_requester": agent_requester}
             else:
                 attempt_state = _build_platform_request_state(
-                    attempt_platform, attempt_config, runtime_config, on_retry=notify_ai_retry
+                    attempt_platform,
+                    attempt_config,
+                    runtime_config,
+                    on_retry=notify_ai_retry,
+                    log_dir=request_log_dir,
+                    log_context=request_log_context,
                 )
             if not attempt_state:
                 last_error = f"AI 平台「{attempt_platform}」配置不完整"
@@ -1633,7 +1914,9 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
         direct_message = None
         if isinstance(result.response_data, dict):
             direct_message = result.response_data.get("direct_message")
-        direct_messages = [*opening_messages, *(result.direct_messages or [])]
+        # 自动揭示发生在模型调用之前，消息顺序必须与发生顺序一致：
+        # 自动揭示 → 开场包 → 模型与工具产出的消息。
+        direct_messages = [*auto_reveal_messages, *opening_messages, *(result.direct_messages or [])]
         if direct_message and direct_message not in direct_messages:
             direct_messages.append(direct_message)
 

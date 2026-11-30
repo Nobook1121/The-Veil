@@ -16,6 +16,7 @@ from typing import Any
 
 from trpg_server.agents.config import AIRuntimeConfig, load_ai_runtime_config
 from trpg_server.scenario_documents import chunk_parsed_document, parse_scenario_document
+from trpg_server.scenario_supplements import prepare_supplements
 from trpg_server.scenario_importer import _summary
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,8 @@ AI_STAGE_RANGES: dict[str, tuple[float, float]] = {
     "worldbook": (28, 34),
     "graph": (34, 40),
     "graph_detail": (40, 45),
+    # 触发器阶段排在归一化（45%）之前，区间不能再往上顶，否则进度条会倒退。
+    "triggers": (42, 45),
 }
 # 整条 AI 链路的默认总预算（秒）。超过则明确失败，避免前端无限等待。
 DEFAULT_AI_BUDGET_SECONDS = 1800
@@ -291,12 +294,24 @@ class ScenarioImportPipeline:
         thread.start()
         return stop, thread
 
-    def _run_ai(self, job_id: str, job: dict[str, Any], parsed):
-        """AI 全链路：通读剔除噪声 → 语义分模块 → 世界书 → 图谱 → 校验修复。"""
+    def _run_ai(self, job_id: str, job: dict[str, Any], parsed, supplements=None):
+        """AI 全链路：通读剔除噪声 → 语义分模块 → 世界书 → 图谱 → 触发器 → 校验修复。"""
         from trpg_server.agents.embedding_provider import HashedTokenEmbedding
         from trpg_server.agents.knowledge_base import build_knowledge_chunks, index_knowledge_chunks
         from trpg_server.scenario_bundle import BundleError, build_narrative, normalize_bundle
         from trpg_server.scenario_import_ai import AICancelled, Checkpoint, analyze_script, build_ai_requester
+        from trpg_server.scenario_supplements import (
+            apply_supplement_narrative,
+            build_supplement_report_fields,
+            supplement_modules,
+            supplement_warnings,
+        )
+        from trpg_server.scenario_triggers import build_import_report
+
+        supplements = list(supplements or [])
+        # 补充材料本身已是「可写进剧本的正文」，不再走 AI 分模块：直接并进模块列表，
+        # 触发器阶段则把它们当作额外输入一起看（audience 由角色强制）。
+        supplement_mods = supplement_modules(supplements)
 
         metadata = job.get("metadata") or {}
         scenario_id = str(job.get("script_id"))
@@ -343,6 +358,7 @@ class ScenarioImportPipeline:
                 budget_seconds=budget,
                 checkpoint=Checkpoint(checkpoint_load, checkpoint_save),
                 cancelled=lambda: self._cancelled(job_id),
+                supplements=supplement_mods or None,
                 progress=lambda stage, done, total, message: self._ai_progress(
                     job_id, stage, done, total, message, started_at
                 ),
@@ -369,6 +385,9 @@ class ScenarioImportPipeline:
             fallback_title=title,
             default_scenario_id=scenario_id,
             default_version=scenario_version,
+            # AI 生成的触发器即使不合契约，也只丢那一条并记 warning：让整份剧本
+            # 因为一条线索失败，代价远大于收益。
+            strict_triggers=False,
         )
         if result.errors:
             raise BundleError(
@@ -376,6 +395,17 @@ class ScenarioImportPipeline:
                 result.errors,
             )
         scenario = result.data["scenario"]
+        if supplement_mods:
+            # 补充材料已经定好归属；这里只做确定性兜底：把由 KP 侧材料产出的触发器
+            # 收成 kp_only，避免模型把真相写成玩家可见线索。
+            forced = force_supplement_audiences(
+                result.data.get("triggers") or [], scenario.get("modules") or []
+            )
+            if forced:
+                (scenario.get("conversion") or {}).setdefault("warnings", []).append(
+                    f"补充材料把 {forced} 条触发器的受众收成了 KP 侧。"
+                )
+            stage_supplement_assets(self.store, job_id, supplements)
         try:
             player_count = int(str(metadata.get("playerCount") or "").strip() or "1")
         except ValueError:
@@ -402,7 +432,7 @@ class ScenarioImportPipeline:
                         "ai_calls": (result.data.get("analysis") or {}).get("ai_calls") or 0,
                     },
                     "warnings": result.warnings,
-                    "stages": ["review", "segment", "worldbook", "graph", "normalize", "embed"],
+                    "stages": ["review", "segment", "worldbook", "graph", "triggers", "normalize", "embed"],
                 },
             }
         )
@@ -434,6 +464,12 @@ class ScenarioImportPipeline:
         )
 
         narrative, repair, validation = build_narrative(result)
+        if supplement_mods:
+            # KP 侧地图材料里的「A — B」连接只在两端都对得上已有地点时才补边，
+            # 且一律 kp_only：玩家侧不该因此看到新出口。
+            added_edges = apply_supplement_narrative(narrative, supplements)
+            if added_edges:
+                logger.info("supplement_narrative.edges_added job=%s edges=%d", job_id, added_edges)
         if not narrative.nodes:
             raise BundleError("AI 生成的图谱没有任何节点")
         assets = [node for node in narrative.nodes if node.kind in {"npc", "item", "clue"}]
@@ -488,12 +524,24 @@ class ScenarioImportPipeline:
         scenario["global_summary"] = scenario.get("global_summary") or " ".join(
             str(item.get("summary") or "") for item in scenario.get("modules", [])[:6]
         )[:1000]
+        # 导入报告：告诉用户这次到底产出了什么（模块/触发器/资产/可见性），以及
+        # 「触发器 0 条」这种会让 KP 失去主动揭示手段的情况。存进 job.json，
+        # 任务查询接口按原样返回。
+        import_report = build_import_report(
+            scenario,
+            narrative=narrative.to_dict(),
+            triggers_failed=bool(result.data.get("triggers_failed")),
+            warnings=[*result.warnings, *supplement_warnings(supplements)],
+        )
+        import_report.update(build_supplement_report_fields(supplements))
+        scenario["import_report"] = import_report
         self.store.update(
             job_id,
             status="done",
             current_stage="done",
             progress=100,
             stage_progress=100,
+            import_report=import_report,
             stage_meta={"mode": "ai", "message": "导入完成，请审核后发布"},
         )
         self.store.save_intermediate(job_id, "preview", scenario)
@@ -524,10 +572,15 @@ class ScenarioImportPipeline:
                 stage_meta={"message": "正在读取文档并提取文本"},
             )
             parsed = parse_scenario_document(raw, job["source_filename"], ocr_provider=ocr)
+            supplements = prepare_supplements(
+                Path(self.store.root) / job_id,
+                job.get("metadata") or {},
+                ocr_provider=ocr,
+            ) if (job.get("metadata") or {}).get("supplements") else []
             self.store.save_intermediate(job_id, "parsed", {"filename": parsed.filename, "markdown": parsed.markdown, "page_count": parsed.page_count})
             mode = str((job.get("metadata") or {}).get("mode") or "direct").strip().lower()
             if mode == "ai":
-                return self._run_ai(job_id, job, parsed)
+                return self._run_ai(job_id, job, parsed, supplements)
 
             # 直接导入：按标题（Word/PDF 标题、Markdown #、第X章）切分为语义块，
             # 每个标题对应原文中的一个场景/章节，不再生成场景卡。
@@ -588,6 +641,29 @@ class ScenarioImportPipeline:
                 vector_store=self.config.get("VECTOR_STORE"),
                 embedding_provider=provider,
             )
+            # 补充材料在「直接导入」里不做 AI 处理，但同样要落成模块与知识块：
+            # 少这一步，用户上传的 KP 侧笔记/玩家 handout 会静默消失。
+            from trpg_server.scenario_supplements import (
+                build_supplement_chunks,
+                build_supplement_report_fields,
+                supplement_modules as _supplement_modules,
+                supplement_warnings as _supplement_warnings,
+            )
+            supplement_mods = _supplement_modules(supplements)
+            if supplement_mods:
+                extra_chunks = build_supplement_chunks(
+                    supplement_mods,
+                    scenario_id=scenario_id,
+                    scenario_version=scenario_version,
+                )
+                if extra_chunks:
+                    extra_chunks = index_knowledge_chunks(
+                        extra_chunks,
+                        vector_store=self.config.get("VECTOR_STORE"),
+                        embedding_provider=provider,
+                    )
+                    knowledge_chunks.extend(extra_chunks)
+                stage_supplement_assets(self.store, job_id, supplements)
             self.store.save_intermediate(job_id, "knowledge", [chunk.to_dict() for chunk in knowledge_chunks])
 
             metadata = job.get("metadata") or {}
@@ -603,8 +679,9 @@ class ScenarioImportPipeline:
                 "creator_username": metadata.get("creator") or "",
                 "playerCount": max(1, player_count),
                 "notes": metadata.get("description") or "",
-                # 直接导入不生成可编辑场景卡，知识以向量块形式保存。
-                "modules": [],
+                # 直接导入不生成可编辑场景卡，知识以向量块形式保存；
+                # 补充材料是例外：它们是已经定型的模块（kp_only / handout）。
+                "modules": [dict(item) for item in supplement_mods],
                 "import_mode": "direct",
                 "conversion": {"version": 4, "source_preserved": True, "document_import": True, "chunk_count": len(knowledge_chunks), "stages": ["parse", "chunk", "embed"]},
             }
@@ -663,6 +740,15 @@ class ScenarioImportPipeline:
                 logger.warning("scenario_import.direct_graph_failed job=%s error=%s", job_id, exc)
                 scenario["conversion"]["graph_error"] = str(exc)
 
+            from trpg_server.scenario_triggers import build_import_report
+
+            direct_report = build_import_report(
+                scenario,
+                narrative=scenario.get("narrative_summary"),
+                warnings=_supplement_warnings(supplements),
+            )
+            direct_report.update(build_supplement_report_fields(supplements))
+            scenario["import_report"] = direct_report
             self.store.save_intermediate(job_id, "preview", scenario)
             logger.info("scenario_import.direct_complete job=%s chunks=%d vectors=%d", job_id, total, len(knowledge_chunks))
             return self.store.update(
@@ -672,6 +758,7 @@ class ScenarioImportPipeline:
                 progress=100,
                 stage_progress=100,
                 stage_meta={"totalChunks": total, "processedChunks": total, "message": "导入完成，请审核后发布"},
+                import_report=direct_report,
                 preview=scenario,
             )
         except Exception as exc:

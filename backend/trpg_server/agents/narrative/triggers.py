@@ -26,6 +26,17 @@ ATTACHMENT_KINDS = {"image", "video", "audio", "richtext", "file"}
 TRIGGER_VISIBILITIES = {"player_visible", "kp_only"}
 ONCE_SCOPES = {"room", "pc"}
 
+# 硬条件种类（可由服务端事实直接判定并自动揭示）：
+#   enter=进入地点 / item=拿到物品 / check=检定成功。
+# 其余情况（自然语言条件、关键词、NPC 对话等）一律是软条件，只作为候选提示给 KP。
+AUTO_KINDS = ("enter", "item", "check")
+
+# 条件 DSL 里「纯服务端事实」的叶子键与原子类型。
+_HARD_LEAF_KEYS = ("item", "check", "visited", "visited_object")
+_HARD_ATOM_TYPES = {"location", "skill", "interaction_result"}
+# 出现任意一个即视为软条件：自然语言备注、线索、标记、时钟、NPC 态度、取反。
+_SOFT_LEAF_KEYS = ("note", "clue", "flag", "clock", "attitude", "not")
+
 _TRUE = {"1", "true", "yes", "on"}
 
 
@@ -186,6 +197,69 @@ def _normalize_condition(raw: Any) -> dict[str, Any] | None:
     return {"note": text}
 
 
+def _collect_hard_atoms(condition: Any, atoms: set[str]) -> bool:
+    """条件树是否完全由服务端事实求值；返回 False 表示含软成分。"""
+    if condition in (None, "", {}, []):
+        return True
+    if not isinstance(condition, Mapping):
+        return False
+    for key in ("all", "any"):
+        if key in condition:
+            children = condition.get(key)
+            for child in children if isinstance(children, (list, tuple)) else [children]:
+                if not _collect_hard_atoms(child, atoms):
+                    return False
+    if any(key in condition for key in _SOFT_LEAF_KEYS):
+        return False
+    atom_type = _text(condition.get("type")).lower()
+    if atom_type:
+        if atom_type not in _HARD_ATOM_TYPES:
+            return False
+        atoms.add(atom_type)
+    for key in _HARD_LEAF_KEYS:
+        if key in condition:
+            atoms.add(key)
+    return True
+
+
+def infer_auto_kind(binding: Mapping[str, Any] | None, condition: Any) -> str | None:
+    """从现有 binding/condition 推定硬条件种类，不改剧本 JSON schema。
+
+    只认三种服务端可判定的硬条件：``enter``（进入地点）、``item``（拿到物品）、
+    ``check``（检定成功）。抽不准或含语义成分（自然语言备注、关键词、线索、
+    时钟等）时返回 ``None``，交给 KP 自己判断。
+
+    刻意保守：docx 导入的旧触发器没有 ``type``，适配器只能把它们猜成
+    ``enter``，它们的 ``condition`` 是原文自然语言（如「玩家说服管家」）。
+    这种情况下条件里带 ``note``，判为软条件，避免「进场景就全揭示」。
+    """
+    data = binding if isinstance(binding, Mapping) else {}
+    kind = _text(data.get("kind")).lower()
+    if kind not in {"enter", "manual"}:
+        return None
+    if kind == "manual" and _text(data.get("keyword")):
+        # 关键词匹配是语义判断，工具与 KP 决定，服务端不猜。
+        return None
+    atoms: set[str] = set()
+    if not _collect_hard_atoms(condition, atoms):
+        return None
+    if "item" in atoms or "visited_object" in atoms:
+        return "item"
+    if "check" in atoms or "skill" in atoms or "interaction_result" in atoms:
+        return "check"
+    if kind == "enter":
+        return "enter"
+    if "location" in atoms or "visited" in atoms:
+        return "enter"
+    return None
+
+
+def _auto_fields(binding: Mapping[str, Any] | None, condition: Any) -> dict[str, Any]:
+    """`auto` / `auto_kind` 的唯一来源，旧适配与新归一化共用。"""
+    auto_kind = infer_auto_kind(binding, condition)
+    return {"auto": auto_kind is not None, "auto_kind": auto_kind}
+
+
 def _normalize_attachment(
     raw: Any,
     *,
@@ -253,11 +327,25 @@ def normalize_trigger_spec(
         for position, item in enumerate(raw.get("attachments") or [])
         if (normalized := _normalize_attachment(item, assets_by_id=assets_by_id, index=position))
     ]
+    condition = _normalize_condition(raw.get("condition"))
+    auto_fields = _auto_fields(binding, condition)
+    if raw.get("auto") is not None and not _bool(raw.get("auto"), False):
+        # 显式 auto=false 优先：作者可以在结构化数据里关掉自动揭示，只留目录提示。
+        auto_fields = {"auto": False, "auto_kind": None}
+    elif not auto_fields["auto"]:
+        # 作者也可以显式声明 auto_kind，把推不出来的硬条件补上。
+        declared = _text(raw.get("auto_kind")).lower()
+        auto_fields = {
+            "auto": declared in AUTO_KINDS,
+            "auto_kind": declared if declared in AUTO_KINDS else None,
+        }
     return {
         "id": trigger_id,
         "label": _text(raw.get("label") or raw.get("name")) or trigger_id,
         "binding": binding,
-        "condition": _normalize_condition(raw.get("condition")),
+        "condition": condition,
+        "auto": auto_fields["auto"],
+        "auto_kind": auto_fields["auto_kind"],
         "content": _text(raw.get("content")),
         "attachments": attachments,
         "group": _text(raw.get("group")),
@@ -391,17 +479,26 @@ def _legacy_trigger_spec(
     needs_review = not binding_ok or (content_mode not in {"text", "richtext", "image", "file"})
     if content_mode == "text" and not content:
         needs_review = True
+    # 旧数据里「条件」是原文自然语言。显式 type 已经表达了结构（scene_enter /
+    # clue_found / ...），这时自然语言只是描述；没有 type 的（docx 导入）才把它
+    # 保留成 note，让运行时与目录只当软条件用，绝不据此自动揭示。
+    explicit_type = _text(trigger.get("type") or trigger.get("trigger_type"))
+    natural_condition = _text(
+        trigger.get("condition") or trigger.get("requirement") or trigger.get("naturalLanguage")
+    )
+    condition = {"note": natural_condition} if natural_condition and not explicit_type else None
     return {
         "id": trigger_id,
         "label": label,
         "binding": binding,
-        "condition": None,
+        "condition": condition,
+        **_auto_fields(binding, condition),
         "content": content if content_mode == "text" else "",
         "attachments": attachments,
         "group": "",
         "visibility": "player_visible",
         "spoiler_level": 0,
-        "once": True,
+        "once": not _bool(trigger.get("repeatable"), False),
         "once_scope": "room",
         "cooldown": 0,
         "priority": 0,
@@ -462,17 +559,24 @@ def _legacy_card_spec(
         if attachment:
             attachments.append(attachment)
     visibility = _text(card.get("visibility") or "player_visible").lower()
+    repeatable = any(
+        _bool(item.get("repeatable"), False)
+        for item in card.get("attachments") or []
+        if isinstance(item, Mapping)
+    )
+    condition = {"all": conditions} if len(conditions) > 1 else conditions[0] if conditions else None
     return {
         "id": card_id,
         "label": _text(card.get("text")) or card_id,
         "binding": binding,
-        "condition": ({"all": conditions} if len(conditions) > 1 else conditions[0] if conditions else None),
+        "condition": condition,
+        **_auto_fields(binding, condition),
         "content": "",
         "attachments": attachments,
         "group": "",
         "visibility": visibility if visibility in TRIGGER_VISIBILITIES else "player_visible",
         "spoiler_level": max(0, min(5, _int(card.get("spoilerLevel"), 0))),
-        "once": True,
+        "once": not repeatable,
         "once_scope": "room",
         "cooldown": 0,
         "priority": 0,
@@ -566,11 +670,13 @@ def adapt_triggers(
 
 __all__ = [
     "ATTACHMENT_KINDS",
+    "AUTO_KINDS",
     "BINDING_KINDS",
     "ONCE_SCOPES",
     "TRIGGER_VISIBILITIES",
     "adapt_triggers",
     "asset_from_resource_ref",
+    "infer_auto_kind",
     "load_scenario_assets",
     "normalize_asset",
     "normalize_trigger_spec",

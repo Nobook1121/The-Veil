@@ -1,6 +1,11 @@
 import json
 from typing import Any
 
+from trpg_server.agents.kp_narration import (
+    SCENE_CONTENT_HEAD,
+    SCENE_CONTENT_LIMIT,
+    scene_content_truncation_note,
+)
 from trpg_server.agents.memory import read_room_memory, remember_room_fact
 from trpg_server.agents.narrative.redaction import (
     public_trigger_item,
@@ -151,6 +156,75 @@ def _find_module(scenario: dict[str, Any], module_id: str | None = None, module_
         if module_type and _module_type(module) == module_type:
             return module
     return None
+
+
+def scene_static_payload(
+    scenarios_dir: Any,
+    scenario_id: Any,
+    scenario_version: Any = None,
+    scene_id: Any = None,
+) -> dict[str, Any] | None:
+    """读取当前场景的静态层内容（摘要 + 原文），供 KP 提示词的静态前缀使用。
+
+    房间快照里的 ``scene_manifest`` 只有 id/type/title/summary/order，没有正文；
+    KP 要按剧本叙事就必须拿到原文。这里返回的字段与
+    ``agents/prompt_builder.py::_scene_static_content`` 对齐，因此调用方直接把
+    结果塞进 ``build_prompt_layers(scene=...)`` 就能带出正文。
+
+    正文超过 ``SCENE_CONTENT_LIMIT`` 时只保留前 ``SCENE_CONTENT_HEAD`` 字，并附一行
+    截断说明指向 ``room.get_scenario_module``：静态层每轮都会随提示词发送，不能
+    为了少数超长场景把整个请求撑爆。
+
+    Args:
+        scenarios_dir: 剧本根目录；为空时直接返回 ``None``。
+        scenario_id: 房间绑定的剧本 id。
+        scenario_version: 剧本版本；为空时读取当前版本。
+        scene_id: 当前场景 id（``scene_manifest`` 里那一项）；为空时返回 ``None``。
+
+    Returns:
+        形如 ``{id, module_id, type, title, summary, order, content, ...}`` 的字典；
+        剧本、场景或正文任一缺失时返回 ``None``（调用方静默退回摘要，不抛异常）。
+    """
+    if not scenarios_dir or scenario_id in (None, "") or scene_id in (None, ""):
+        return None
+    try:
+        scenario = _find_scenario(scenarios_dir, scenario_id, scenario_version)
+    except (OSError, ValueError):
+        return None
+    if not scenario:
+        return None
+
+    target = str(scene_id)
+    order = 0
+    matched_order = 0
+    module = None
+    # 序号与 ``_scene_manifest`` 一致：只数 scene/ending 模块，两者共用一套 order。
+    for candidate in _scenario_modules(scenario):
+        if _module_type(candidate) not in {"scene", "ending"}:
+            continue
+        order += 1
+        if module is None and str(candidate.get("scene_id") or candidate.get("id")) == target:
+            module = candidate
+            matched_order = order
+    if module is None:
+        return None
+
+    content = str(module.get("content") or "").strip()
+    total_chars = len(content)
+    truncated = total_chars > SCENE_CONTENT_LIMIT
+    if truncated:
+        content = content[:SCENE_CONTENT_HEAD] + "\n" + scene_content_truncation_note(total_chars)
+    return {
+        "id": target,
+        "module_id": str(module.get("id") or ""),
+        "type": _module_type(module),
+        "title": str(module.get("title") or ""),
+        "summary": str(module.get("summary") or module.get("marker") or "")[:120],
+        "order": module.get("source_order", matched_order),
+        "content": content,
+        "content_length": total_chars,
+        "content_truncated": truncated,
+    }
 
 
 def get_room_scenario_context(arguments: dict[str, Any], context: Any) -> dict[str, Any]:

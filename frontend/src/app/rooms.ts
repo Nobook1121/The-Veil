@@ -2102,31 +2102,183 @@ function renderRulesetHouseRules(payload: RoomHouseRulesPayload): void {
     });
 }
 
-function readRulesetHouseRuleValues(): Record<string, unknown> {
-    const values: Record<string, unknown> = {};
-    const container = document.getElementById("roomRulesetHouseRules");
-    if (!container) return values;
-    container.querySelectorAll<HTMLElement>("[data-house-rule-key]").forEach((element) => {
-        const key = element.dataset.houseRuleKey;
-        const spec = key ? activeRulesetHouseRules[key] : undefined;
-        if (!key || !spec) return;
-        if (element instanceof HTMLInputElement) {
-            if (spec.type === "boolean") {
-                values[key] = element.checked;
-            } else if (spec.type === "nullable_integer") {
-                const raw = element.value.trim();
-                values[key] = raw === "" ? null : Number(raw);
-            } else {
-                values[key] = element.value;
-            }
-        } else if (element instanceof HTMLSelectElement) {
-            const raw = element.value;
-            if (spec.type === "nullable_boolean") {
-                values[key] = raw === "" ? null : raw === "on";
-            } else {
-                values[key] = raw === "" ? null : raw;
-            }
+/** 房规弹窗里带 data-house-rule-key 控件的容器：AI 主持（核心）与规则集两组。 */
+const HOUSE_RULE_CONTROL_CONTAINERS = ["roomAiKeeperHouseRules", "roomRulesetHouseRules"];
+
+/** 「AI 主持」区块的核心房规 group 名（与后端 room_ops/constants.py 保持一致）。 */
+const AI_KEEPER_HOUSE_RULE_GROUP = "ai_kp";
+
+let activeAiKeeperHouseRules: Record<string, HouseRuleDefinitionSpec> = {};
+
+/** 最近一次取到的房间用量，只用于「上下文注入」的 token 提示。 */
+let aiKeeperUsage: RoomUsage | undefined;
+
+/** 上下文注入的取舍说明：数字取整；取不到房间用量时退回静态口径，不报错。 */
+function kpContextUsageText(mode: string, usage?: RoomUsage): string {
+    const english = houseRuleLocale().startsWith("en");
+    const requests = Number(usage?.requests) || 0;
+    const promptTokens = Number(usage?.prompt_tokens) || 0;
+    // 只做平均值取整，不推算缓存命中后省下的部分。
+    const average = requests > 0 && promptTokens > 0 ? Math.round(promptTokens / requests) : 0;
+    const lean = mode === "lean" || mode === "off";
+    const prefix = average > 0
+        ? (english
+            ? `This room averages about ${formatRoomTokenCount(average)} input tokens per turn. `
+            : `本房间最近平均每轮输入约 ${formatRoomTokenCount(average)} token。`)
+        : "";
+    if (lean) {
+        return prefix + (english
+            ? "Lean saves roughly 1.5–2k tokens per turn; the trade-off is that weaker models are likelier to invent content the scenario never wrote."
+            : "精简档每轮约省 1.5–2k token，代价是弱模型更容易自行补写剧本外内容。");
+    }
+    if (average > 0) {
+        return prefix + (english
+            ? "Full costs roughly 1.5–3k more input tokens per turn than lean (cheaper once the prompt cache hits)."
+            : "完整档相对精简档每轮约多 1.5–3k（缓存命中后计费更低）。");
+    }
+    return english
+        ? "Full costs roughly 1.5–3k extra input tokens per turn — about 8–12% of the prompt — and is cheaper once the prompt cache hits."
+        : "完整档每轮约多 1.5–3k 输入 token，约为提示词的 8–12%，缓存命中后计费更低。";
+}
+
+function syncKpContextUsageNote(select: HTMLSelectElement, note: HTMLElement): void {
+    note.textContent = kpContextUsageText(select.value, aiKeeperUsage);
+}
+
+/** 拉一次房间用量把 token 提示换成真实均值；失败则保留静态口径。 */
+async function refreshKpContextUsageNote(): Promise<void> {
+    const room = currentRoom;
+    const select = document.querySelector<HTMLSelectElement>(
+        "#roomAiKeeperHouseRules [data-house-rule-key='kp_context_injection']",
+    );
+    const note = document.querySelector<HTMLElement>("#roomAiKeeperHouseRules [data-kp-context-usage-note]");
+    if (!select || !note) return;
+    if (room?.id && canManageRoom(room)) {
+        try {
+            const response = await TrpgApi.get<ApiResponse<RoomUsage>>(`/api/rooms/${encodeURIComponent(room.id)}/usage`);
+            if (response.success && response.data) aiKeeperUsage = response.data;
+        } catch {
+            // 用量接口失败不影响房规面板：提示继续使用静态口径。
         }
+    }
+    // 弹窗可能已经关闭或重新渲染，旧节点不再插入文档时直接丢弃结果。
+    if (!note.isConnected || !select.isConnected) return;
+    syncKpContextUsageNote(select, note);
+}
+
+/**
+ * 核心房规里的「AI 主持」区块（group=ai_kp）：跨规则集存在，因此不能依赖
+ * 规则集插件的 scope 标记。每次打开弹窗都整体重建，避免重复插入。
+ */
+function renderAiKeeperHouseRules(payload: RoomHouseRulesPayload): void {
+    const container = document.getElementById("roomAiKeeperHouseRules");
+    if (!container) return;
+    const entries = Object.entries(payload.definitions || {}).filter(
+        ([, spec]) => spec && spec.group === AI_KEEPER_HOUSE_RULE_GROUP,
+    );
+    activeAiKeeperHouseRules = Object.fromEntries(entries);
+    container.replaceChildren();
+    // 没有 AI KP 的房间不展示这组开关（与沉浸规则 / 世界意志的降级矩阵一致）。
+    if (!entries.length || currentRoom?.ai_kp_enabled === false) {
+        container.hidden = true;
+        return;
+    }
+    container.hidden = false;
+    aiKeeperUsage = currentRoom?.usage;
+    const english = houseRuleLocale().startsWith("en");
+    const editable = Boolean(currentRoom && canManageRoom(currentRoom));
+    const title = document.createElement("h6");
+    const groupSpec = entries[0]?.[1];
+    title.textContent = houseRuleText(groupSpec?.group_label, groupSpec?.group_label_i18n) || "AI 主持";
+    container.appendChild(title);
+    const values = (payload.house_rules || {}) as Record<string, unknown>;
+    entries.forEach(([key, spec]) => {
+        const wrapper = document.createElement("div");
+        wrapper.className = "mb-3";
+        const label = document.createElement("label");
+        label.className = "form-label";
+        label.textContent = houseRuleText(spec.label, spec.label_i18n) || key;
+        wrapper.appendChild(label);
+        const select = document.createElement("select");
+        select.className = "form-select form-select-sm";
+        select.dataset.houseRuleKey = key;
+        // 非房管只读：与同页其它只读控件一致，禁用控件而不是隐藏。
+        select.disabled = !editable;
+        (spec.values || []).forEach((optionValue) => {
+            const option = document.createElement("option");
+            option.value = optionValue;
+            option.textContent =
+                houseRuleText(undefined, spec.option_labels?.[optionValue]) || optionValue;
+            select.appendChild(option);
+        });
+        const current = typeof values[key] === "string" ? String(values[key]) : String(spec.default ?? "");
+        if (current && Array.from(select.options).some((option) => option.value === current)) {
+            select.value = current;
+        }
+        wrapper.appendChild(select);
+        const descriptionText = houseRuleText(spec.description, spec.description_i18n);
+        if (descriptionText) {
+            const description = document.createElement("p");
+            description.className = "form-text small mb-0";
+            description.textContent = descriptionText;
+            wrapper.appendChild(description);
+        }
+        if (key === "kp_context_injection") {
+            // token 取舍说明：先按已有用量渲染，再异步换成 /usage 的真实均值。
+            const usageNote = document.createElement("p");
+            usageNote.className = "form-text small mt-1 mb-0";
+            usageNote.dataset.kpContextUsageNote = "1";
+            syncKpContextUsageNote(select, usageNote);
+            select.addEventListener("change", () => syncKpContextUsageNote(select, usageNote));
+            wrapper.appendChild(usageNote);
+        }
+        container.appendChild(wrapper);
+    });
+    if (!editable) {
+        const hint = document.createElement("p");
+        hint.className = "form-text small text-muted mb-0";
+        hint.textContent = english
+            ? "Only the room owner and room admins can change these."
+            : "仅房主与房间管理员可修改。";
+        container.appendChild(hint);
+    }
+    void refreshKpContextUsageNote();
+}
+
+/** 把一个房规控件读成扁平值：布尔 / 可空整数 / 可空三态布尔 / 枚举；不认识返回 undefined。 */
+function readHouseRuleControlValue(element: HTMLElement, spec: HouseRuleDefinitionSpec): unknown {
+    if (element instanceof HTMLInputElement) {
+        if (spec.type === "boolean") return element.checked;
+        if (spec.type === "nullable_integer") {
+            const raw = element.value.trim();
+            return raw === "" ? null : Number(raw);
+        }
+        return element.value;
+    }
+    if (element instanceof HTMLSelectElement) {
+        const raw = element.value;
+        if (spec.type === "nullable_boolean") return raw === "" ? null : raw === "on";
+        return raw === "" ? null : raw;
+    }
+    return undefined;
+}
+
+function readHouseRuleControlValues(): Record<string, unknown> {
+    const values: Record<string, unknown> = {};
+    const known: Record<string, HouseRuleDefinitionSpec> = {
+        ...activeAiKeeperHouseRules,
+        ...activeRulesetHouseRules,
+    };
+    HOUSE_RULE_CONTROL_CONTAINERS.forEach((containerId) => {
+        const container = document.getElementById(containerId);
+        if (!container) return;
+        container.querySelectorAll<HTMLElement>("[data-house-rule-key]").forEach((element) => {
+            const key = element.dataset.houseRuleKey;
+            const spec = key ? known[key] : undefined;
+            if (!key || !spec) return;
+            const value = readHouseRuleControlValue(element, spec);
+            if (value !== undefined) values[key] = value;
+        });
     });
     return values;
 }
@@ -2207,6 +2359,8 @@ async function switchDnd5ePositioning(target: string): Promise<void> {
         room.house_rules = response.data.house_rules;
         // 弹窗内的 5e 房规控件（含「距离与位置口径」下拉）同步新值。
         renderRulesetHouseRules(response.data);
+        // AI 主持区块每次都整体重建，避免换口径后与旧控件状态不同步。
+        renderAiKeeperHouseRules(response.data);
         // 房主一旦手动改过，推荐判定翻为 manual：横幅自动消失。
         await refreshDnd5eProfileBanner();
         showNotification(
@@ -2363,6 +2517,7 @@ async function openHouseRulesModal(): Promise<void> {
             animationHint.textContent = parts.join("；");
         }
         renderRulesetHouseRules(response.data);
+        renderAiKeeperHouseRules(response.data);
         // dnd5e 房规档案推荐横幅：auto/manual/disabled 三态由端点判定，非 dnd5e 或玩家端不拉接口。
         void refreshDnd5eProfileBanner();
         new bootstrap.Modal(modalElement).show();
@@ -2428,7 +2583,7 @@ async function saveHouseRules(): Promise<void> {
                 combat_dex_extra_action_threshold: readCombatDexExtraAction(),
                 // 即时症状收尾安全阀：留空沿用默认 60 分钟，0 表示关闭兜底。
                 coc7_sanity_bout_safety_minutes: readHouseRuleBoutSafety(),
-                ...readRulesetHouseRuleValues(),
+                ...readHouseRuleControlValues(),
             },
             visibility: visibilitySelect?.value || "private",
         });

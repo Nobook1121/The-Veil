@@ -47,6 +47,8 @@ EXPECTED_ROOMS_ROUTES = {
     ("/api/rooms/<room_id>/members/<user_id>/role", "rooms.update_room_member_role", "PUT"),
     ("/api/rooms/<room_id>/messages", "rooms.create_room_message", "POST"),
     ("/api/rooms/<room_id>/messages", "rooms.get_room_messages", "GET"),
+    ("/api/rooms/<room_id>/messages/<message_id>/feedback", "rooms.get_message_feedback", "GET"),
+    ("/api/rooms/<room_id>/messages/<message_id>/feedback", "rooms.rate_message_feedback", "POST"),
     ("/api/rooms/<room_id>/nodes", "rooms.create_room_node", "POST"),
     ("/api/rooms/<room_id>/nodes", "rooms.list_room_nodes", "GET"),
     ("/api/rooms/<room_id>/nodes/<node_filename>", "rooms.delete_room_node", "DELETE"),

@@ -98,6 +98,8 @@ def build_prompt_layers(
     ruleset_fragments: list[str] | None = None,
     cache_variant: str = "",
     area_brief: str | None = None,
+    feedback_directive: str | None = None,
+    trigger_directive: str | None = None,
 ) -> PromptLayers:
     scenario_static = _scenario_static_content(scenario)
     scene_static = _scene_static_content(scene)
@@ -200,6 +202,16 @@ def build_prompt_layers(
     if props_directive:
         dynamic_messages.append({"role": "system", "content": str(props_directive)})
         dynamic_segments.append("props")
+    # 玩家对最近几轮 KP 回复的反馈（太长/太短/跑题/正好）：属于动态层（每轮可能变），
+    # 不放进静态前缀，静态层与剧本卡的缓存命中不受影响；无反馈时零注入。
+    if feedback_directive:
+        dynamic_messages.append({"role": "system", "content": str(feedback_directive)})
+        dynamic_segments.append("feedback")
+    # 触发器目录：每轮随「哪些已揭示」变化，所以放动态层，静态前缀与场景卡不受影响。
+    # 没有触发器（老剧本）时调用方传空，这一段完全不出现，提示词逐字不变。
+    if trigger_directive:
+        dynamic_messages.append({"role": "system", "content": str(trigger_directive)})
+        dynamic_segments.append("trigger")
     # 安全/授权约束模块：同一槽位按模式热切换（普通防伪 / 直执行授权），
     # 位于易变内容之后，静态前缀与剧本卡不受影响；未启用时不产生任何注入。
     if system_directive:

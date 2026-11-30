@@ -25,6 +25,7 @@ from trpg_server.scenario_store import (
     scenario_descriptor_paths,
 )
 from trpg_server.scenario_package import restore_staged_assets
+from trpg_server.scenario_triggers import prepare_trigger_assets
 from trpg_server.settings import SCENARIOS_DIR
 
 logger = logging.getLogger(__name__)
@@ -81,6 +82,9 @@ def publish_import_job(
     # 这样 save_scenario_record 能按真实文件推导触发器的 asset_path。
     storage_dir = Path(root) / f"scenario-{script_id}"
     restored_assets = restore_staged_assets(store, job_id, storage_dir)
+    # 图片/文件型触发器的 asset 是包内相对路径；铺完包内资产后把它们复制进
+    # trigger-content/ 并写 asset_path，触发器附件才不会随插图改动一起消失。
+    trigger_assets = prepare_trigger_assets(storage_dir, scenario)
     descriptor = save_scenario_record(root, scenario)
     stored = load_scenario_record(descriptor, root)
     if restored_assets:
@@ -90,6 +94,20 @@ def publish_import_job(
             用户ID=user_id,
             剧本ID=script_id,
             资产数=restored_assets,
+        )
+    if trigger_assets.get("copied"):
+        log_user_action(
+            logger,
+            user_action_text(username, "复制了触发器附件"),
+            用户ID=user_id,
+            剧本ID=script_id,
+            附件数=trigger_assets["copied"],
+        )
+    if trigger_assets.get("missing"):
+        logger.warning(
+            "scenario_import.trigger_asset_missing job=%s paths=%s",
+            job_id,
+            trigger_assets["missing"],
         )
 
     vector_store = config.get("VECTOR_STORE")

@@ -300,13 +300,33 @@ def _normalize_custom_inputs(value: Any, include_content: bool = True) -> list[d
     return normalized
 
 
+def _trigger_id(value: Any) -> int | str:
+    """触发器 id 归一化：数字保持数字，非数字字符串原样保留（导入的稳定 id）。
+
+    历史编辑器只产出数字 id，行为不变；AI/剧本包导入用 ``trg_cellar_letter`` 这类
+    可读 id，强行转成数字会让所有导入触发器都变成 ``id=0`` 而互相覆盖。
+    """
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    text = str(value or "").strip()
+    if not text:
+        return 0
+    if text.lstrip("-").isdigit():
+        return int(text)
+    return text
+
+
 def normalize_trigger(trigger: dict[str, Any], storage_dir: Path | None = None, include_content: bool = True) -> dict[str, Any] | None:
     if not isinstance(trigger, dict):
         return None
 
-    trigger_id = _coerce_int(trigger.get("id") or trigger.get("trigger_id") or trigger.get("triggerId"), 0)
+    trigger_id = _trigger_id(trigger.get("id") or trigger.get("trigger_id") or trigger.get("triggerId"))
     keyword = str(trigger.get("keyword") or trigger.get("trigger_word") or trigger.get("triggerWord") or "").strip()
-    if trigger_id < 0 or not keyword:
+    if not trigger_id or (isinstance(trigger_id, int) and trigger_id < 0) or not keyword:
         return None
 
     content_mode = str(trigger.get("content_mode") or trigger.get("contentType") or trigger.get("content_type") or "text").strip().lower()
@@ -553,7 +573,29 @@ def _scenario_modules_from_payload(scenario: dict[str, Any], storage_dir: Path |
         )
         if normalized is not None:
             normalized_modules.append(normalized)
+    _uniquify_scene_ids(normalized_modules)
     return normalized_modules
+
+
+def _uniquify_scene_ids(modules: list[dict[str, Any]]) -> None:
+    """保证同一份剧本里每个场景模块的 ``scene_id`` 互不相同。
+
+    ``_normalize_module`` 给非数字 id 的场景模块用「当前毫秒」兜底，连续两个模块
+    常常落在同一毫秒里，于是两个场景共用一个场景号：按场景取触发器/场景卡时会
+    把别的场景的内容一起捞出来。这里就地顺延冲突的场景号，幂等且不改已有唯一值。
+    """
+    seen: set[int] = set()
+    for module in modules:
+        if not isinstance(module, dict) or _module_type(module.get("module_type")) != "scene":
+            continue
+        try:
+            scene_id = int(module.get("scene_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        while scene_id in seen:
+            scene_id += 1
+        module["scene_id"] = scene_id
+        seen.add(scene_id)
 
 
 def _scenario_legacy_fields_from_modules(modules: list[dict[str, Any]]) -> dict[str, Any]:

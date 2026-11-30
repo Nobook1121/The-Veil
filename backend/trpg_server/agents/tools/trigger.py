@@ -1,4 +1,5 @@
-from typing import Any
+import logging
+from typing import Any, Mapping
 
 from trpg_server.agents.narrative.redaction import (
     redact_map_text,
@@ -7,7 +8,14 @@ from trpg_server.agents.narrative.redaction import (
 )
 from trpg_server.agents.tools.base import AgentTool
 from trpg_server.agents.trigger_system import find_trigger_definition, validate_trigger
+from trpg_server.props import registry as props_registry
 from trpg_server.scenario_store import build_trigger_message, find_trigger_by_id, load_scenario_by_id
+
+logger = logging.getLogger(__name__)
+
+# 触发器正文没有显式声明字段时，按这些「长正文槽位」的顺序找落点；都没有就退到
+# 模板的第一个 textarea，再没有就用第一个字段。优先匹配，不猜语义。
+_CONTENT_FIELD_PREFERENCE = ("body", "col1", "terms", "description", "items", "line", "summary", "occasion")
 
 
 def _map_layer(context: Any) -> bool:
@@ -35,6 +43,125 @@ def _condition_requires_check(condition: str) -> bool:
         marker in text
         for marker in ("检定", "鉴定", "判定", "技能", "属性", "灵感", "check", "roll", "skill", "attribute")
     )
+
+
+def _trigger_prop_declaration(spec: Any) -> dict[str, Any] | None:
+    """读触发器 spec 上的「用某模板渲染」声明；没声明时返回 ``None``。
+
+    触发器 schema 由另一条线在改，这里刻意只做鸭子类型，不校验 schema：
+    两种写法都认——
+
+    - ``"template": "letter-1920"``（字段取触发器内的 ``template_fields``）；
+    - ``"template": {"id"|"template_id": ..., "fields": {...}, "title": ..., "wear": {...}}``。
+    """
+    if not isinstance(spec, Mapping):
+        return None
+    raw = spec.get("template")
+    declaration: dict[str, Any] = {}
+    if isinstance(raw, str):
+        declaration["template_id"] = raw.strip()
+    elif isinstance(raw, Mapping):
+        declaration["template_id"] = str(raw.get("template_id") or raw.get("id") or "").strip()
+        for key in ("title", "fields", "style", "wear", "redaction", "message"):
+            if raw.get(key) not in (None, "", {}, []):
+                declaration[key] = raw[key]
+    else:
+        return None
+    if not declaration.get("template_id"):
+        return None
+    # 扁平写法：模板声明写在触发器顶层（触发器 spec 还没定稿，两种都留口子）。
+    for source, target in (
+        ("template_fields", "fields"),
+        ("template_title", "title"),
+        ("template_wear", "wear"),
+    ):
+        if target not in declaration and spec.get(source) not in (None, "", {}, []):
+            declaration[target] = spec[source]
+    return declaration
+
+
+def _content_fields(manifest: Mapping[str, Any], content: str) -> dict[str, str]:
+    """把触发器正文填进模板的一个长文本字段。"""
+    fields = [item for item in manifest.get("fields") or [] if isinstance(item, Mapping) and item.get("key")]
+    if not fields or not content:
+        return {}
+    by_key = {str(item.get("key")): item for item in fields}
+    for key in _CONTENT_FIELD_PREFERENCE:
+        if key in by_key:
+            return {key: content}
+    textarea = next(
+        (item for item in fields if str(item.get("type") or "") == "textarea"),
+        fields[0],
+    )
+    return {str(textarea.get("key")): content}
+
+
+def _publish_trigger_prop(trigger_spec: Any, message: Any, context: Any) -> dict[str, Any] | None:
+    """触发器揭示时优先渲染成道具；取不到就返回 ``None`` 让调用方回退纯文本。
+
+    任何一步失败都只记日志（``fallback_reason=...``），不抛异常、不改触发器的
+    揭示结果——这条线只是「能做成实物就做成实物」的增强。
+    """
+    declaration = _trigger_prop_declaration(trigger_spec)
+    if declaration is None:
+        return None
+    template_id = str(declaration.get("template_id") or "")
+    trigger_id = str(
+        (trigger_spec.get("id") if isinstance(trigger_spec, Mapping) else "") or ""
+    )
+    try:
+        manifest = props_registry.get_template(template_id)
+    except Exception as exc:  # noqa: BLE001 - 模板不存在/坏了都走纯文本回退
+        logger.warning(
+            "trigger prop fallback trigger_id=%s template=%s fallback_reason=%s",
+            trigger_id,
+            template_id,
+            f"template_unavailable:{exc}",
+        )
+        return None
+
+    content = str((message or {}).get("content") or "").strip() if isinstance(message, Mapping) else ""
+    declared_fields = declaration.get("fields")
+    fields = dict(declared_fields) if isinstance(declared_fields, Mapping) else _content_fields(manifest, content)
+    arguments: dict[str, Any] = {
+        "template_id": template_id,
+        "title": str(declaration.get("title") or (message or {}).get("sender_name") or manifest.get("name") or template_id),
+        "fields": fields,
+        # 触发器的揭示面向整个房间；按收件人定向投递是道具工具自己的参数。
+        "to": "all",
+    }
+    for key in ("style", "wear", "redaction", "message"):
+        if declaration.get(key) not in (None, "", {}, []):
+            arguments[key] = declaration[key]
+
+    try:
+        from trpg_server.agents.tools.props import execute_publish_prop
+
+        result = execute_publish_prop(arguments, context)
+    except Exception as exc:  # noqa: BLE001 - 渲染失败不能打断触发器揭示
+        logger.warning(
+            "trigger prop render crashed trigger_id=%s template=%s fallback_reason=%s",
+            trigger_id,
+            template_id,
+            exc,
+            exc_info=True,
+        )
+        return None
+    if not result.get("ok"):
+        logger.warning(
+            "trigger prop fallback trigger_id=%s template=%s fallback_reason=%s",
+            trigger_id,
+            template_id,
+            result.get("error") or "publish_failed",
+        )
+        return None
+    logger.info(
+        "trigger prop rendered trigger_id=%s template=%s prop_id=%s",
+        trigger_id,
+        template_id,
+        result.get("prop_id"),
+    )
+    return result
 
 
 def _reveal_library_trigger(
@@ -94,6 +221,17 @@ def _reveal_library_trigger(
         },
         _map_layer(context),
     )
+    prop_result = _publish_trigger_prop(approved, message, context)
+    if prop_result is not None:
+        return {
+            "triggered": True,
+            "trigger_id": str(trigger_id),
+            "condition": attachments[0].get("condition") if attachments else None,
+            "rendered_as": "prop",
+            "prop_id": prop_result.get("prop_id"),
+            "template_id": prop_result.get("template_id"),
+            "message": prop_result.get("summary"),
+        }
     return {
         "triggered": True,
         "trigger_id": str(trigger_id),
@@ -179,6 +317,18 @@ def reveal_scenario_trigger(arguments: dict[str, Any], context: Any) -> dict[str
     if not message:
         return {"error": f"trigger {trigger_id} was not found"}
     message = _sanitize_message(message, _map_layer(context))
+
+    # 「线索是实体文件」时优先渲染成道具（声明了 template 才走这条）；取不到就回退纯文本。
+    prop_result = _publish_trigger_prop(trigger, message, context)
+    if prop_result is not None:
+        return {
+            "triggered": True,
+            "condition": condition,
+            "rendered_as": "prop",
+            "prop_id": prop_result.get("prop_id"),
+            "template_id": prop_result.get("template_id"),
+            "message": prop_result.get("summary"),
+        }
 
     return {
         "triggered": True,

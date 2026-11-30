@@ -1,7 +1,8 @@
-"""KP 道具工具：props.create / props.reveal / props.update（设计稿 §6.1）。
+"""KP 道具工具：props.create / props.reveal / props.update / props.publish（设计稿 §6.1）。
 
 工具只做「校验 + 调 props 包」，不抛异常：所有可预期失败都返回可读文本，
-让模型自行改用可用模板或换一种做法。创建默认 hidden，必须显式 reveal。
+让模型自行改用可用模板或换一种做法。创建默认 hidden，必须显式 reveal；
+``props.publish`` 把这两步合成一步，专治弱模型漏掉第二步。
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from typing import Any, Mapping
 
 from trpg_server.agents.tools.base import AgentTool
 from trpg_server.props import normalize, registry, store
+from trpg_server.props import props_enabled
 from trpg_server.props import props_settings
 from trpg_server.room_ops.storage import (
     _read_messages,
@@ -25,7 +27,8 @@ logger = logging.getLogger(__name__)
 TOOL_CREATE = "props.create"
 TOOL_REVEAL = "props.reveal"
 TOOL_UPDATE = "props.update"
-PROPS_TOOL_NAMES = {TOOL_CREATE, TOOL_REVEAL, TOOL_UPDATE}
+TOOL_PUBLISH = "props.publish"
+PROPS_TOOL_NAMES = {TOOL_CREATE, TOOL_REVEAL, TOOL_UPDATE, TOOL_PUBLISH}
 
 _WEAR_KEYS = ("stain", "fold", "burn", "tear")
 _MISSING_PROP_TEXT = "该道具不存在或不可见。"
@@ -39,6 +42,26 @@ def _is_kp_agent(context: Any) -> bool:
 
 def _settings(context: Any) -> dict[str, Any]:
     return props_settings(getattr(context, "config_dir", None))
+
+
+def _room_house_rules(context: Any) -> dict[str, Any]:
+    """房间房规扁平视图；不在房间或老房间缺这一项时返回空字典。"""
+    info = context.room_info() if callable(getattr(context, "room_info", None)) else {}
+    rules = info.get("house_rules") if isinstance(info, Mapping) else None
+    return dict(rules) if isinstance(rules, Mapping) else {}
+
+
+def _disabled_reason(context: Any, settings: Mapping[str, Any]) -> str:
+    """道具工坊不可用的原因；空串表示可用。
+
+    判定与 ``props.props_enabled`` 一致：全局总开关关掉时一定关，
+    全局开但房间开关 ``kp_props_enabled=off`` 时也关。
+    """
+    if props_enabled(settings, _room_house_rules(context)):
+        return ""
+    if not isinstance(settings, Mapping) or settings.get("enabled", True) is False:
+        return "道具工坊未启用，无法操作道具（管理员已关闭总开关）。"
+    return "本房间的 AI 主持已关闭道具工坊（房规 kp_props_enabled=off），无法操作道具。"
 
 
 def _room_dir(context: Any):
@@ -201,8 +224,9 @@ def execute_create_prop(arguments: dict[str, Any], context: Any) -> dict[str, An
     if not _is_kp_agent(context):
         return {"ok": False, "error": _KP_ONLY_TEXT}
     settings = _settings(context)
-    if not settings.get("enabled", True):
-        return {"ok": False, "error": "道具工坊未启用，无法创建道具。"}
+    blocked = _disabled_reason(context, settings)
+    if blocked:
+        return {"ok": False, "error": blocked}
 
     state = getattr(context, "tool_state", None)
     if not isinstance(state, dict):
@@ -317,8 +341,9 @@ def execute_reveal_prop(arguments: dict[str, Any], context: Any) -> dict[str, An
     if not _is_kp_agent(context):
         return {"ok": False, "error": _KP_ONLY_TEXT}
     settings = _settings(context)
-    if not settings.get("enabled", True):
-        return {"ok": False, "error": "道具工坊未启用，无法投递道具。"}
+    blocked = _disabled_reason(context, settings)
+    if blocked:
+        return {"ok": False, "error": blocked}
     room_dir = _room_dir(context)
     if room_dir is None:
         return {"ok": False, "error": _MISSING_ROOM_TEXT}
@@ -353,8 +378,9 @@ def execute_update_prop(arguments: dict[str, Any], context: Any) -> dict[str, An
     if not _is_kp_agent(context):
         return {"ok": False, "error": _KP_ONLY_TEXT}
     settings = _settings(context)
-    if not settings.get("enabled", True):
-        return {"ok": False, "error": "道具工坊未启用，无法修改道具。"}
+    blocked = _disabled_reason(context, settings)
+    if blocked:
+        return {"ok": False, "error": blocked}
     room_dir = _room_dir(context)
     if room_dir is None:
         return {"ok": False, "error": _MISSING_ROOM_TEXT}
@@ -425,6 +451,132 @@ def _clamp_redaction(spec: Mapping[str, Any], items: list[dict[str, Any]]) -> li
     return normalize.clamp_redaction(spec, items)
 
 
+# create 与 publish 共用的参数：publish = 这些 + 「发给谁」。集中一份，避免两处漂移。
+_CREATE_PROPERTIES: dict[str, Any] = {
+    "template_id": {"type": "string", "description": "Template id from the prop template list."},
+    "title": {"type": "string", "description": "Display title shown to the KP."},
+    "fields": {"type": "object", "description": "Template field keys mapped to text."},
+    "style": {
+        "type": "object",
+        "properties": {
+            "paper": {"type": "string"},
+            "ink": {"type": "string"},
+            "accent": {"type": "string"},
+        },
+    },
+    "wear": {
+        "type": "object",
+        "properties": {
+            "stain": {"type": "number", "minimum": 0, "maximum": 1},
+            "fold": {"type": "number", "minimum": 0, "maximum": 1},
+            "burn": {"type": "number", "minimum": 0, "maximum": 1},
+            "tear": {"type": "number", "minimum": 0, "maximum": 1},
+        },
+    },
+    "redaction": {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "field": {"type": "string"},
+                "start": {"type": "integer"},
+                "end": {"type": "integer"},
+                "mode": {"type": "string", "enum": ["burn", "ink"]},
+            },
+            "required": ["field", "start", "end"],
+        },
+    },
+}
+
+# reveal 的收件人参数（create 里叫 reveal_to，publish 里叫 to，接受 recipients 别名）。
+_RECIPIENTS_SCHEMA: dict[str, Any] = {
+    "oneOf": [
+        {"type": "array", "items": {"type": "integer"}},
+        {"type": "string", "enum": ["all"]},
+    ]
+}
+
+_MESSAGE_SCHEMA: dict[str, Any] = {
+    "description": "Optional line said while handing it over.",
+    "type": "string",
+}
+
+
+def execute_publish_prop(arguments: dict[str, Any], context: Any) -> dict[str, Any]:
+    """一步建成并投递：内部先 ``execute_create_prop`` 再 ``execute_reveal_prop``。
+
+    弱模型经常只做第一步就忘了 reveal，道具于是永远停在 hidden；这里把两步
+    合成一次调用。业务逻辑一行都不复制：创建走 create 的校验/限流/落盘，
+    投递走 reveal 的收件人过滤与消息广播。
+
+    返回值用 ``stage`` + ``created`` 区分失败发生在哪一步：
+    ``stage="create"`` 表示什么都没建；``stage="reveal"`` 表示道具已建好
+    但没发出去（``created=True`` 且 ``prop_id`` 有值，可再调 props.reveal 补发）。
+    """
+    if not _is_kp_agent(context):
+        return {"ok": False, "error": _KP_ONLY_TEXT}
+    settings = _settings(context)
+    blocked = _disabled_reason(context, settings)
+    if blocked:
+        return {"ok": False, "error": blocked}
+
+    # reveal 相关键不能透给 create：create 见到 reveal_to 会自己投递一次。
+    create_args = {
+        key: value
+        for key, value in arguments.items()
+        if key not in ("to", "recipients", "audience", "reveal_to", "message")
+    }
+    created = execute_create_prop(create_args, context)
+    if not created.get("ok"):
+        return {
+            "ok": False,
+            "stage": "create",
+            "created": False,
+            "error": str(created.get("error") or "道具创建失败。"),
+        }
+
+    prop_id = str(created.get("prop_id") or "")
+    title = str(created.get("title") or prop_id)
+    template_id = str(created.get("template_id") or "")
+    reveal_to = arguments.get("to", arguments.get("recipients", arguments.get("audience")))
+    revealed = execute_reveal_prop(
+        {"prop_id": prop_id, "to": reveal_to, "message": arguments.get("message")},
+        context,
+    )
+    if not revealed.get("ok"):
+        reason = str(revealed.get("error") or "投递失败")
+        return {
+            "ok": False,
+            "stage": "reveal",
+            "created": True,
+            "prop_id": prop_id,
+            "template_id": template_id,
+            "title": title,
+            "error": f"道具已创建（仅 KP 可见），但没有发出去：{reason}",
+            "summary": (
+                f"已创建《{title}》{prop_id}（模板 {template_id}，仅 KP 可见），投递失败：{reason}。"
+                "修好后可用 props.reveal 补发，不要重建道具。"
+            ),
+        }
+
+    target = "全体成员" if str(reveal_to).strip().lower() == "all" else "指定玩家"
+    summary = f"已创建《{title}》{prop_id}（模板 {template_id}）并发给{target}。"
+    notice = str(created.get("summary") or "")
+    if "截断" in notice:
+        summary += "\n" + notice.split("\n", 1)[-1]
+    return {
+        "ok": True,
+        "stage": "revealed",
+        "created": True,
+        "prop_id": prop_id,
+        "template_id": template_id,
+        "title": title,
+        "visibility": (revealed.get("visibility") or {}).get("mode", "revealed"),
+        "truncated": created.get("truncated") or {},
+        "summary": summary,
+    }
+
+
 CREATE_PROP_TOOL = AgentTool(
     name=TOOL_CREATE,
     description=(
@@ -435,51 +587,39 @@ CREATE_PROP_TOOL = AgentTool(
     parameters={
         "type": "object",
         "properties": {
-            "template_id": {"type": "string", "description": "Template id from the prop template list."},
-            "title": {"type": "string", "description": "Display title shown to the KP."},
-            "fields": {"type": "object", "description": "Template field keys mapped to text."},
-            "style": {
-                "type": "object",
-                "properties": {
-                    "paper": {"type": "string"},
-                    "ink": {"type": "string"},
-                    "accent": {"type": "string"},
-                },
-            },
-            "wear": {
-                "type": "object",
-                "properties": {
-                    "stain": {"type": "number", "minimum": 0, "maximum": 1},
-                    "fold": {"type": "number", "minimum": 0, "maximum": 1},
-                    "burn": {"type": "number", "minimum": 0, "maximum": 1},
-                    "tear": {"type": "number", "minimum": 0, "maximum": 1},
-                },
-            },
-            "redaction": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "field": {"type": "string"},
-                        "start": {"type": "integer"},
-                        "end": {"type": "integer"},
-                        "mode": {"type": "string", "enum": ["burn", "ink"]},
-                    },
-                    "required": ["field", "start", "end"],
-                },
-            },
+            **_CREATE_PROPERTIES,
             "reveal_to": {
                 "description": "Optional: array of player user ids, or the string 'all'.",
-                "oneOf": [
-                    {"type": "array", "items": {"type": "integer"}},
-                    {"type": "string", "enum": ["all"]},
-                ],
+                **_RECIPIENTS_SCHEMA,
             },
-            "message": {"type": "string", "description": "Optional line said while handing it over."},
+            "message": _MESSAGE_SCHEMA,
         },
         "required": ["template_id", "title", "fields"],
     },
     handler=execute_create_prop,
+)
+
+PUBLISH_PROP_TOOL = AgentTool(
+    name=TOOL_PUBLISH,
+    description=(
+        "Create a prop AND hand it to the players in one call (create + reveal merged). "
+        "Prefer this over props.create followed by props.reveal: fill template_id/fields from the "
+        "【道具】 template table and say who gets it with to='all' or an array of player user ids. "
+        "The prop is created under the per-turn limit, then posted into the room chat."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            **_CREATE_PROPERTIES,
+            "to": {
+                "description": "Who receives it: the string 'all', or an array of player user ids.",
+                **_RECIPIENTS_SCHEMA,
+            },
+            "message": _MESSAGE_SCHEMA,
+        },
+        "required": ["template_id", "title", "fields", "to"],
+    },
+    handler=execute_publish_prop,
 )
 
 REVEAL_PROP_TOOL = AgentTool(
@@ -536,16 +676,18 @@ UPDATE_PROP_TOOL = AgentTool(
     handler=execute_update_prop,
 )
 
-PROPS_TOOLS = [CREATE_PROP_TOOL, REVEAL_PROP_TOOL, UPDATE_PROP_TOOL]
+PROPS_TOOLS = [CREATE_PROP_TOOL, PUBLISH_PROP_TOOL, REVEAL_PROP_TOOL, UPDATE_PROP_TOOL]
 
 
 __all__ = [
     "CREATE_PROP_TOOL",
     "PROPS_TOOL_NAMES",
     "PROPS_TOOLS",
+    "PUBLISH_PROP_TOOL",
     "REVEAL_PROP_TOOL",
     "UPDATE_PROP_TOOL",
     "execute_create_prop",
+    "execute_publish_prop",
     "execute_reveal_prop",
     "execute_update_prop",
 ]

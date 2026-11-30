@@ -69,6 +69,7 @@ def _message(
     binding: Mapping[str, Any] | None,
     source: str,
     audience: str,
+    reasons: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     ordered = sorted(attachments, key=lambda item: _int(item.get("order"), 0))
     for index, attachment in enumerate(ordered):
@@ -76,24 +77,32 @@ def _message(
     first = specs[0]
     trigger_ids = [spec["id"] for spec in specs]
     spoiler = max((_int(spec.get("spoiler_level"), 0) for spec in specs), default=0)
+    metadata = {
+        "trigger_id": first["id"],
+        "trigger_name": first.get("label") or first["id"],
+        "trigger_group": _text(first.get("group")),
+        "trigger_ids": trigger_ids,
+        "visibility": _text(first.get("visibility")) or "player_visible",
+        "spoiler_level": spoiler,
+        "reveal_source": source,
+        "audience": audience,
+        "triggered_by": _triggered_by(binding),
+        "attachments": ordered,
+    }
+    # 自动揭示要能自证「因为什么命中哪一条」：把 id → reason 写进消息元数据，
+    # 事后看聊天记录就能复盘，不必翻服务端日志。人工/工具触发没有这一项。
+    if isinstance(reasons, Mapping):
+        matched = {trigger_id: _text(reasons.get(trigger_id)) for trigger_id in trigger_ids}
+        matched = {key: value for key, value in matched.items() if value}
+        if matched:
+            metadata["reveal_reasons"] = matched
     return {
         "type": "trigger",
         "sender_id": None,
         "sender_name": "KP",
         "avatar": "",
         "content": _message_content(specs, ordered) or "你注意到了一些资料。",
-        "metadata": {
-            "trigger_id": first["id"],
-            "trigger_name": first.get("label") or first["id"],
-            "trigger_group": _text(first.get("group")),
-            "trigger_ids": trigger_ids,
-            "visibility": _text(first.get("visibility")) or "player_visible",
-            "spoiler_level": spoiler,
-            "reveal_source": source,
-            "audience": audience,
-            "triggered_by": _triggered_by(binding),
-            "attachments": ordered,
-        },
+        "metadata": metadata,
     }
 
 
@@ -104,8 +113,13 @@ def publish_hits(
     source: str = "auto",
     audience: str = "player",
     max_messages: int = MAX_MESSAGES_PER_TURN,
+    reasons: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """按 priority 排序、同 group 合并，并折叠超过上限的资料卡。"""
+    """按 priority 排序、同 group 合并，并折叠超过上限的资料卡。
+
+    ``reasons``（可选）是 ``trigger_id → 命中原因``，自动揭示用它把「因为什么」
+    写进消息元数据；不传时消息结构与引入本参数之前逐字一致。
+    """
     if not hits:
         return []
     ordered = sorted(hits, key=lambda hit: (-hit.priority, hit.trigger_id))
@@ -134,6 +148,7 @@ def publish_hits(
                 binding=binding,
                 source=source,
                 audience=audience,
+                reasons=reasons,
             )
         )
 
@@ -143,6 +158,16 @@ def publish_hits(
     collapsed = messages[limit:]
     kept = messages[:limit]
     remaining = sum(len((item.get("metadata") or {}).get("trigger_ids") or []) for item in collapsed)
+    collapsed_ids = [
+        trigger_id
+        for item in collapsed
+        for trigger_id in (item.get("metadata") or {}).get("trigger_ids") or []
+    ]
+    collapsed_reasons = {
+        trigger_id: _text(reasons.get(trigger_id))
+        for trigger_id in collapsed_ids
+        if isinstance(reasons, Mapping) and _text(reasons.get(trigger_id))
+    }
     kept.append({
         "type": "trigger",
         "sender_id": None,
@@ -153,17 +178,14 @@ def publish_hits(
             "trigger_id": "",
             "trigger_name": "更多资料",
             "trigger_group": "",
-            "trigger_ids": [
-                trigger_id
-                for item in collapsed
-                for trigger_id in (item.get("metadata") or {}).get("trigger_ids") or []
-            ],
+            "trigger_ids": collapsed_ids,
             "visibility": "player_visible",
             "spoiler_level": 0,
             "reveal_source": source,
             "audience": audience,
             "collapsed_count": max(1, remaining),
             "attachments": [],
+            **({"reveal_reasons": collapsed_reasons} if collapsed_reasons else {}),
         },
     })
     return kept

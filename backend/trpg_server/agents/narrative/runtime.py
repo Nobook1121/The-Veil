@@ -181,6 +181,10 @@ class NarrativeRuntime:
             ruleset_id = str(self.scenario.get("ruleset_id") or "").strip()
         return projection_for_ruleset(ruleset_id)
 
+    def resolver(self) -> TriggerResolver:
+        """当前运行态的触发器求解器；触发器目录、自动揭示与工具入口共用同一份投影。"""
+        return TriggerResolver(self.bundle, self.narrative, projection=self._projection())
+
     @property
     def location_id(self) -> str | None:
         current = _text(self.narrative.get("location"))
@@ -762,7 +766,7 @@ class NarrativeRuntime:
         if self._at_ending() and not allow_at_ending:
             return {"triggers_fired": [], "trigger_denied": []}
         context = dict(context or {})
-        resolver = TriggerResolver(self.bundle, self.narrative, projection=self._projection())
+        resolver = self.resolver()
         hits, denied = resolver.evaluate(kind, context, pc=pc, audience=audience)
         if not hits:
             return {"triggers_fired": [], "trigger_denied": denied}
@@ -808,7 +812,7 @@ class NarrativeRuntime:
                 "trigger_id": _text(trigger_id),
                 "denied": [{"trigger_id": _text(trigger_id), "reason": "ending"}],
             }
-        resolver = TriggerResolver(self.bundle, self.narrative, projection=self._projection())
+        resolver = self.resolver()
         hits, denied = resolver.request(
             trigger_id,
             pc=pc,
@@ -854,7 +858,7 @@ class NarrativeRuntime:
         actor_id: str | None = None,
     ) -> dict[str, Any]:
         """房主/管理员手动触发：跳过条件求值，仍按可见性过滤附件。"""
-        resolver = TriggerResolver(self.bundle, self.narrative, projection=self._projection())
+        resolver = self.resolver()
         if resolver.trigger(trigger_id) is None:
             return {"triggered": False, "trigger_id": _text(trigger_id), "reason": "trigger_not_found"}
         hit = resolver.force_hit(trigger_id, audience=audience)
@@ -881,7 +885,7 @@ class NarrativeRuntime:
         }
 
     def list_available_triggers(self) -> dict[str, Any]:
-        resolver = TriggerResolver(self.bundle, self.narrative, projection=self._projection())
+        resolver = self.resolver()
         return {
             "location_id": self.location_id,
             "triggers": resolver.available(),

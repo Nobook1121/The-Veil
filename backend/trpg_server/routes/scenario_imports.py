@@ -24,6 +24,13 @@ from trpg_server.scenario_store import (
     load_scenario_record,
     scenario_descriptor_paths,
 )
+from trpg_server.scenario_supplements import (
+    ROLE_KP,
+    ROLE_PLAYER,
+    SupplementError,
+    collect_supplement_uploads,
+    stage_supplement_sources,
+)
 from trpg_server.settings import SCENARIOS_DIR
 from trpg_server.agents.knowledge_base import (
     KnowledgeBaseService,
@@ -91,6 +98,15 @@ def create_import():
     try: validate_scenario_upload(uploaded.filename or "script.txt", len(raw), current_app.config["SCENARIO_IMPORT_MAX_BYTES"])
     except ScenarioDocumentError as exc: return error_response(str(exc), 400, "Invalid script")
     filename = Path(uploaded.filename or "script.txt").name
+    # 补充材料（可选）：主剧本之外的笔记/时间线/地图照片/玩家 handout。
+    # 全部可选：字段缺席时行为与引入本功能之前一字不差。
+    try:
+        supplements = collect_supplement_uploads(
+            request.files.getlist("supplements"),
+            request.form.getlist("supplement_roles"),
+        )
+    except SupplementError as exc:
+        return error_response(str(exc), 400, "Invalid supplement")
     mode = (request.form.get("mode") or "direct").strip().lower()
     if mode not in {"direct", "ai"}:
         mode = "direct"
@@ -98,7 +114,22 @@ def create_import():
     metadata["mode"] = mode
     metadata["autoPublish"] = request.form.get("autoPublish", "")
     job = _store().create(owner_id=str(session["user_id"]), filename=filename, metadata=metadata)
-    source = Path(_store().root) / job["id"] / "source" / filename; source.parent.mkdir(parents=True, exist_ok=True); source.write_bytes(raw)
+    job_dir = Path(_store().root) / job["id"]
+    source = job_dir / "source" / filename; source.parent.mkdir(parents=True, exist_ok=True); source.write_bytes(raw)
+    if supplements:
+        # 落盘清单同时进 job metadata（预览/重试要能重建补充材料）与 stage_meta（前端提示）。
+        entries = stage_supplement_sources(job_dir, supplements)
+        metadata["supplements"] = entries
+        _store().update(
+            job["id"],
+            metadata=metadata,
+            stage_meta={
+                **dict((_store().get(job["id"]) or {}).get("stage_meta") or {}),
+                "supplements": len(entries),
+                "kp_supplements": sum(1 for item in entries if item.get("role") == ROLE_KP),
+                "player_supplements": sum(1 for item in entries if item.get("role") == ROLE_PLAYER),
+            },
+        )
     submit_import_job(current_app._get_current_object(), job["id"])
     return success_response({"jobId": job["id"], "scriptId": job["script_id"]}, "Import started", 202)
 
@@ -243,7 +274,7 @@ def import_bundle():
         "bundle_import": True,
         "warnings": result.warnings,
         "repair": repair.to_dict() if repair else {},
-        "stages": ["bundle", "normalize", "graph", "embed"],
+        "stages": ["bundle", "triggers", "normalize", "graph", "embed"],
     }
     scenario["narrative_summary"] = {
         "nodes": len(narrative.nodes),
@@ -261,10 +292,21 @@ def import_bundle():
         "bundle_format": result.data.get("format"),
         "exclusions": result.data.get("exclusions") or [],
     }
+    # 与 AI 全链路导入共用同一份「这次导入产出了什么」清单：剧本包带 triggers 时
+    # 逐条计数，不带时 triggers 为 0 并带一条 warning。
+    from trpg_server.scenario_triggers import build_import_report
+
+    import_report = build_import_report(
+        scenario,
+        narrative=narrative.to_dict(),
+        triggers_failed=bool(result.data.get("triggers_failed")),
+        warnings=result.warnings,
+    )
+    scenario["import_report"] = import_report
     _store().save_intermediate(job["id"], "bundle", result.payload())
     _store().save_intermediate(job["id"], "narrative", narrative.to_dict())
     _store().save_intermediate(job["id"], "preview", scenario)
-    _store().update(job["id"], status="done", current_stage="done", progress=100, stage_progress=100, preview=scenario, stage_meta={"mode": "bundle"})
+    _store().update(job["id"], status="done", current_stage="done", progress=100, stage_progress=100, preview=scenario, import_report=import_report, stage_meta={"mode": "bundle"})
     log_user_action(
         logger,
         user_action_text(session.get("username"), "导入了剧本包"),

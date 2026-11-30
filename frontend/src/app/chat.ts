@@ -645,6 +645,10 @@ async function sendToAI(chatInput: HTMLInputElement, sendButton: HTMLButtonEleme
                     true,
                 );
             }
+            // 发起端不渲染自己的广播消息，评价按钮要按落库后的消息 id 补挂到这条气泡上。
+            const feedbackElement = voiceElement
+                || document.querySelector<HTMLElement>(`#chatHistory .message[data-id="${String(persisted.id)}"]`);
+            attachMessageFeedbackBar(feedbackElement, { ...persisted, type: "kp" });
         }
 
         // Action suggestions returned by the KP tool are transient UI state: the
@@ -1689,6 +1693,158 @@ function renderKnowledgeUsage(usage?: KnowledgeUsage): string {
     });
 }
 
+// ---- 单条 KP 回复的评价（太长 / 太短 / 跑题 / 正好）----------------------------
+// 这是「给这条回复」打分的纠偏信号：不参与骰子、规则或角色卡结算，也不评价任何
+// 具体的人。只有 KP 的叙事回复会挂这排按钮，检定结果（骰点消息）、系统消息、
+// 玩家消息都不出现。服务端单独存 feedback.json，同一玩家对同一条回复只有一个评价。
+const MESSAGE_FEEDBACK_LABELS = ["too_long", "too_short", "off_script", "just_right"] as const;
+type MessageFeedbackLabel = (typeof MESSAGE_FEEDBACK_LABELS)[number];
+
+interface MessageFeedbackView {
+    message_id: string;
+    label: string;
+    counts: Record<string, number>;
+}
+
+// 历史回看时一屏可能有几十上百条 KP 回复：并发拉取评价会瞬间打满连接，
+// 这里用一个小队列把请求限到 3 条并发，且不影响渲染。
+const FEEDBACK_FETCH_CONCURRENCY = 3;
+let feedbackFetchActive = 0;
+const feedbackFetchPending: Array<() => void> = [];
+
+function scheduleFeedbackFetch(task: () => Promise<void>): void {
+    const start = (): void => {
+        feedbackFetchActive += 1;
+        void task().finally(() => {
+            feedbackFetchActive = Math.max(0, feedbackFetchActive - 1);
+            feedbackFetchPending.shift()?.();
+        });
+    };
+    if (feedbackFetchActive < FEEDBACK_FETCH_CONCURRENCY) start();
+    else feedbackFetchPending.push(start);
+}
+
+function feedbackLabelText(label: MessageFeedbackLabel): string {
+    const fallback: Record<MessageFeedbackLabel, string> = {
+        too_long: "太长",
+        too_short: "太短",
+        off_script: "跑题",
+        just_right: "正好",
+    };
+    return chatT(`chat.feedback.${label}`, fallback[label]);
+}
+
+function normalizeFeedbackCounts(view: MessageFeedbackView | null | undefined): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const label of MESSAGE_FEEDBACK_LABELS) {
+        const value = Number(view?.counts?.[label] ?? 0);
+        counts[label] = Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
+    }
+    return counts;
+}
+
+function renderFeedbackButtons(bar: HTMLElement, view: MessageFeedbackView): void {
+    const counts = normalizeFeedbackCounts(view);
+    bar.querySelectorAll<HTMLButtonElement>("button[data-feedback-label]").forEach((button) => {
+        const label = button.dataset.feedbackLabel as MessageFeedbackLabel;
+        const active = view.label === label;
+        const text = feedbackLabelText(label);
+        const count = counts[label] ?? 0;
+        button.textContent = text;
+        button.classList.toggle("is-active", active);
+        button.setAttribute("aria-pressed", active ? "true" : "false");
+        button.title = count > 0
+            ? chatT("chat.feedback.count", "{label}：{count} 人", { label: text, count })
+            : text;
+    });
+}
+
+/** 只在 KP 的叙事回复上挂评价按钮；返回是否真的挂上了。 */
+function attachMessageFeedbackBar(messageElement: HTMLElement | null, message: ChatMessage | null): void {
+    if (!messageElement || messageElement.dataset.feedbackBound === "1") return;
+    const messageId = String(message?.id ?? "");
+    if (!messageId || String(message?.type ?? "") !== "kp") return;
+    const room = getCurrentRoom();
+    if (!room || !room.id || room.invisible_view || chatReadOnly) return;
+    const roomId = room.id;
+    const container = messageElement.querySelector<HTMLElement>(".message-content-container");
+    if (!container) return;
+    messageElement.dataset.feedbackBound = "1";
+
+    let view: MessageFeedbackView = { message_id: messageId, label: "", counts: {} };
+    // 用户已经点过按钮就不要再让在途的 GET 覆盖本地判断（避免高亮闪回）。
+    let touched = false;
+
+    const bar = document.createElement("div");
+    bar.className = "message-feedback";
+    bar.setAttribute("role", "group");
+    bar.setAttribute("aria-label", chatT("chat.feedback.title", "这条回复怎么样？"));
+    for (const label of MESSAGE_FEEDBACK_LABELS) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "message-feedback-button";
+        button.dataset.feedbackLabel = label;
+        button.setAttribute("aria-pressed", "false");
+        button.textContent = feedbackLabelText(label);
+        button.addEventListener("click", () => void submitFeedback(label));
+        bar.appendChild(button);
+    }
+    (container.querySelector(".message-meta") || container).appendChild(bar);
+
+    const render = (): void => renderFeedbackButtons(bar, view);
+
+    // 点一下即提交：先乐观改高亮，失败回滚并提示；再点同一个 = 取消这次评价。
+    async function submitFeedback(label: MessageFeedbackLabel): Promise<void> {
+        touched = true;
+        const previous = view;
+        const nextLabel = previous.label === label ? "" : label;
+        const counts = normalizeFeedbackCounts(previous);
+        if (previous.label) counts[previous.label] = Math.max(0, (counts[previous.label] ?? 0) - 1);
+        if (nextLabel) counts[nextLabel] = (counts[nextLabel] ?? 0) + 1;
+        view = { message_id: messageId, label: nextLabel, counts };
+        render();
+        bar.classList.add("is-pending");
+        try {
+            const response = await TrpgApi.post<ApiResponse<MessageFeedbackView>>(
+                `/api/rooms/${roomId}/messages/${messageId}/feedback`,
+                { label: nextLabel },
+            );
+            if (!response.success || !response.data) throw new Error(response.message || "feedback failed");
+            view = {
+                message_id: messageId,
+                label: String(response.data.label ?? ""),
+                counts: normalizeFeedbackCounts(response.data),
+            };
+            render();
+        } catch (error) {
+            view = previous;
+            render();
+            showNotification(chatT("chat.feedback.failed", "评价提交失败，请稍后重试"), "error");
+            console.warn("提交回复评价失败", error);
+        } finally {
+            bar.classList.remove("is-pending");
+        }
+    }
+
+    render();
+    scheduleFeedbackFetch(async () => {
+        try {
+            const response = await TrpgApi.get<ApiResponse<MessageFeedbackView>>(
+                `/api/rooms/${room.id}/messages/${messageId}/feedback`,
+            );
+            if (!response.success || !response.data || touched) return;
+            view = {
+                message_id: messageId,
+                label: String(response.data.label ?? ""),
+                counts: normalizeFeedbackCounts(response.data),
+            };
+            render();
+        } catch (error) {
+            console.warn("读取回复评价失败", error);
+        }
+    });
+}
+
 function renderThinkingContent(label: string): string {
     return `<div class="thinking-content" aria-live="polite" data-thinking-content>`
         + `<span class="thinking-animation" aria-hidden="true"><span class="thinking-dot"></span><span class="thinking-dot"></span><span class="thinking-dot"></span></span>`
@@ -2034,6 +2190,8 @@ function renderRoomMessage(message: ChatMessage | null, animate = false): void {
         // KP 消息带语音片段时挂上小喇叭按钮；实时到达的消息按站点/个人设置自动播放。
         if (type === "kp") {
             window.TrpgVoice?.attachMessageButton(messageElement, displayMessage, animate);
+            // 只给 KP 叙事回复挂「太长/太短/跑题/正好」，其它消息一律没有这排按钮。
+            attachMessageFeedbackBar(messageElement, displayMessage);
         }
     }
     // 仅对实时到达的 KP 消息做渐进显现；历史记录一次性铺满，避免回看时跳动。

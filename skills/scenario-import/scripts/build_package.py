@@ -107,6 +107,37 @@ def ensure_graph(narrative: dict[str, Any], modules: list[dict[str, Any]]) -> di
     return narrative
 
 
+def prefix_trigger_assets(modules: list[dict[str, Any]]) -> int:
+    """给图片/文件型触发器的 ``asset`` 加 ``./`` 前缀，返回改动的条数。
+
+    站内包导入会把「包里真实存在的资源相对路径」整段重写成站内地址
+    （``scenario_package.rewrite_inbound_assets``），而发布阶段
+    ``scenario_triggers.prepare_trigger_assets`` 只认剧本目录内的相对路径：
+    ``asset: "assets/x.png"`` 会被改写成 ``/assets/scenarios/scenario-<id>/assets/x.png``，
+    ``safe_join`` 判为绝对路径，附件就复制不进 ``trigger-content/``，触发器落成空条目。
+
+    加一个前导 ``./`` 让它不再命中那条重写规则，``safe_join`` 仍然解析到同一个文件，
+    附件能正常进包并复制进 ``trigger-content/``。剧本包源 JSON 里照旧写
+    ``assets/x.png``（契约不变），前缀只在写包时加。
+    """
+    changed = 0
+    for module in modules:
+        triggers = module.get("triggers") if isinstance(module, dict) else None
+        if not isinstance(triggers, list):
+            continue
+        for trigger in triggers:
+            if not isinstance(trigger, dict):
+                continue
+            if _text(trigger.get("content_mode")) not in {"image", "file"}:
+                continue
+            asset = _text(trigger.get("asset"))
+            if not asset or asset.startswith("./"):
+                continue
+            trigger["asset"] = f"./{asset}"
+            changed += 1
+    return changed
+
+
 def collect_assets(assets_dir: Path | None, cover: Path | None) -> dict[str, bytes]:
     """收集包内资源：``--assets`` 目录整体进包，``--cover`` 额外放进 assets/ 根。"""
     files: dict[str, bytes] = {}
@@ -163,7 +194,8 @@ def readme_text(scenario: dict[str, Any], manifest: dict[str, Any], asset_count:
             "| 文件 | 说明 |",
             "| --- | --- |",
             f"| `{MANIFEST_NAME}` | 包格式（format={manifest['format']}，version={manifest['version']}） |",
-            f"| `{SCENARIO_NAME}` | 剧本本体：{len(scenario.get('modules') or [])} 个模块 |",
+            f"| `{SCENARIO_NAME}` | 剧本本体：{len(scenario.get('modules') or [])} 个模块、"
+            f"{manifest.get('trigger_count') or 0} 条触发器（挂在场景模块的 `triggers[]` 上） |",
             f"| `{NARRATIVE_NAME}` | 图谱：{len(narrative.get('nodes') or [])} 个节点、{len(narrative.get('edges') or [])} 条边 |",
             f"| `{ASSET_ROOT}/` | {asset_count} 个资源文件 |",
             "",
@@ -199,6 +231,10 @@ def main() -> int:
     modules = vb.normalize_modules(bundle)
     narrative = vb.normalize_narrative(narrative_raw, modules)
     ensure_graph(narrative, modules)
+    # 顶层 triggers[] 必须投影进场景模块再写包：包里的 scenario.json 只带模块，
+    # 站内 zip 导入不读顶层 triggers，漏了这一步整份触发器的线索全部丢失。
+    triggers = vb.apply_triggers(bundle, modules, narrative)
+    prefix_trigger_assets(modules)
     vb.quality_checks({"modules": modules, "narrative": narrative})
 
     errors = [item for item in vb.issues if item["level"] == "error"]
@@ -230,6 +266,7 @@ def main() -> int:
         "node_count": len(narrative["nodes"]),
         "edge_count": len(narrative["edges"]),
         "asset_count": len(assets),
+        "trigger_count": vb.trigger_stats(modules)["triggers"],
     }
 
     output = Path(args.output) if args.output else source.with_name(f"{source.stem}.veil-scenario.zip")
@@ -248,6 +285,7 @@ def main() -> int:
         "nodes": len(narrative["nodes"]),
         "edges": len(narrative["edges"]),
         "assets": len(assets),
+        "triggers": len(triggers),
         "errors": errors,
         "warnings": warns,
     }
@@ -255,7 +293,10 @@ def main() -> int:
         print(json.dumps(summary, ensure_ascii=False, indent=2))
     else:
         print(f"已写出：{output}")
-        print(f"模块 {len(modules)}，节点 {len(narrative['nodes'])}，边 {len(narrative['edges'])}，资源 {len(assets)}")
+        print(
+            f"模块 {len(modules)}，节点 {len(narrative['nodes'])}，"
+            f"边 {len(narrative['edges'])}，触发器 {len(triggers)}，资源 {len(assets)}"
+        )
         for item in errors + warns:
             print(f"[{item['level'].upper():5}] {item['where']}: {item['message']}")
         print(f"ERROR {len(errors)} / WARN {len(warns)}")

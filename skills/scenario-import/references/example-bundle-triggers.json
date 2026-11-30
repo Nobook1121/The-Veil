@@ -1,0 +1,107 @@
+{
+  "format": "the-veil-scenario-bundle",
+  "format_version": 1,
+  "scenario": {
+    "title": "旧宅的一夜",
+    "author": "示例作者",
+    "playerCount": 2,
+    "notes": "三场景最小样例：演示 triggers[] 的三种条件（enter / item / manual）与 KP 侧资料。",
+    "global_summary": "调查员受托进入荒废的旧宅，取回一封没有寄出的信。"
+  },
+  "modules": [
+    {
+      "id": "hall",
+      "title": "旧宅大厅",
+      "module_type": "scene",
+      "content": "调查员推开吱呀作响的大门。大厅中央的吊灯落满灰尘，壁炉上方摆着一把黄铜钥匙，管家站在楼梯口，双手交叠在身前。",
+      "summary": "旧宅的入口，管家在此迎接调查员，壁炉上有黄铜钥匙。",
+      "visibility": "public",
+      "keywords": ["旧宅", "大厅", "管家", "黄铜钥匙"]
+    },
+    {
+      "id": "cellar",
+      "title": "地窖",
+      "module_type": "scene",
+      "content": "楼梯尽头的地窖比大厅冷得多，酒架空了大半，木桌上摊着一本账本，纸页被水浸得发皱。",
+      "summary": "旧宅地窖，酒架多半空着，木桌上有一本被水浸过的账本。",
+      "visibility": "public",
+      "keywords": ["地窖", "酒架", "账本"]
+    },
+    {
+      "id": "gm_truth",
+      "title": "真相：管家与那封信",
+      "module_type": "background",
+      "content": "管家三十年前替老爷送过一封信，路上烧掉了它。此后每逢冬夜他都会梦见寄信人站在地窖里。他并不打算承认，除非被逼到无法回避。",
+      "summary": "管家隐瞒了三十年前烧信的事实，这是他留在旧宅的原因。",
+      "visibility": "kp_only",
+      "keywords": ["管家", "烧信", "三十年前"]
+    },
+    {
+      "id": "ending",
+      "title": "结局：熄灭的灯",
+      "module_type": "ending",
+      "content": "调查员若把账本与钥匙都带出旧宅，大厅的吊灯会自行熄灭，管家在黑暗里说出寄信人的名字。",
+      "summary": "带走账本与钥匙后，管家说出寄信人的名字，剧本收束。",
+      "visibility": "public",
+      "keywords": ["熄灭的吊灯", "寄信人"],
+      "tier": "core"
+    }
+  ],
+  "narrative": {
+    "topology": "hub",
+    "start": {"location_id": "hall"},
+    "nodes": [
+      {"id": "hall", "kind": "location", "title": "旧宅大厅", "summary": "旧宅入口，管家在此。", "parent": null},
+      {"id": "cellar", "kind": "location", "title": "地窖", "summary": "酒架与账本所在。", "parent": null},
+      {"id": "ending", "kind": "ending", "title": "结局：熄灭的灯", "scene_role": "ending", "parent": null},
+      {"id": "butler", "kind": "npc", "title": "管家", "summary": "沉默的老管家，隐瞒了烧信的事。", "parent": "hall"},
+      {"id": "brass_key", "kind": "item", "title": "黄铜钥匙", "summary": "壁炉上方的铜钥匙，刻着两个字母。", "parent": "hall"},
+      {"id": "ledger", "kind": "clue", "title": "账本", "summary": "地窖里的账本，记着三十年前的支出。", "parent": "cellar"}
+    ],
+    "edges": [
+      {"from": "hall", "to": "cellar", "type": "adjacent", "hard": false, "label": ""},
+      {"from": "hall", "to": "ending", "type": "adjacent", "hard": false, "label": ""},
+      {"from": "butler", "to": "hall", "type": "inhabits", "hard": false, "label": ""},
+      {"from": "hall", "to": "brass_key", "type": "contains", "hard": false, "label": ""},
+      {"from": "cellar", "to": "ledger", "type": "contains", "hard": false, "label": ""},
+      {"from": "butler", "to": "ledger", "type": "knows", "hard": false, "label": ""}
+    ]
+  },
+  "triggers": [
+    {
+      "id": "trg_cellar_frost",
+      "scene_id": "cellar",
+      "display_name": "地窖结霜的地面",
+      "condition": {"kind": "enter", "location": "cellar"},
+      "content_mode": "text",
+      "content": "地窖的地面上结着一层薄霜，霜纹像被人反复走过，一直延伸到酒架后面那道看不见的门。",
+      "audience": "player",
+      "once": true,
+      "spoiler_level": 0
+    },
+    {
+      "id": "trg_key_letters",
+      "scene_id": "hall",
+      "display_name": "黄铜钥匙上的刻字",
+      "condition": {"kind": "item", "item": "黄铜钥匙"},
+      "content_mode": "text",
+      "content": "钥匙柄背面刻着两个褪色的字母：A. W.。摸上去有明显的灼烧痕迹。",
+      "audience": "player",
+      "once": true,
+      "spoiler_level": 1
+    },
+    {
+      "id": "trg_unsent_letter",
+      "scene_id": "hall",
+      "display_name": "没有寄出的信",
+      "condition": {"kind": "manual", "note": "调查员向管家出示黄铜钥匙并追问 A. W. 是谁时揭示"},
+      "content_mode": "text",
+      "content": "（此信为残页，边角被烧焦）\nA.W.：\n灯灭之后不要回头。地窖的门我已经锁上，钥匙留在壁炉上面。\n——你忠实的仆人",
+      "template": "letter-1920",
+      "audience": "player",
+      "once": true,
+      "spoiler_level": 1
+    }
+  ],
+  "exclusions": []
+}

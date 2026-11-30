@@ -190,10 +190,20 @@ class ScenarioController {
             await this.onImportScenarioBundle(file);
             return;
         }
+        // 补充材料（可选）：主剧本文档已经在手，先问要不要一起传 KP 笔记 / 时间线 /
+        // 标注地图 / 玩家 handout，再决定 direct 还是 ai。取消即中止整条导入。
+        const supplementChoice = await this.view.showSupplementPicker(file);
+        if (supplementChoice === "cancel") return;
+        const supplements = supplementChoice === "skip" ? [] : supplementChoice.files;
+        const supplementRoles: ScenarioSupplementRole[] = supplementChoice === "skip" ? [] : supplementChoice.roles;
         const choice = await this.view.showImportChoice();
         if (choice === "cancel") return;
         // 直接导入 / AI 全链路导入前先让用户确认剧本基础信息，取消则中止本次导入。
         const needsJobImport = choice === "direct" || choice === "ai";
+        // 「生成审核草稿」只转换主文档（不创建导入任务），补充材料无处可挂：明确提示而不是静默丢弃。
+        if (!needsJobImport && supplements.length > 0) {
+            this.view.showMessage(`「生成审核草稿」不会处理补充材料，已忽略所选 ${supplements.length} 份文件`);
+        }
         const metadata = needsJobImport
             ? await this.view.showDirectImportMetadata({ title, creator: window.currentUser?.username || "" })
             : null;
@@ -234,7 +244,7 @@ class ScenarioController {
                 form.append("autoPublish", metadata.autoPublish ? "1" : "");
                 const started = await this.model.createImportJob(form, (value) => {
                     if (foreground.active) this.view.updateConversionProgress(0, "active", `已上传 ${Math.round(value)}%`);
-                });
+                }, supplements, supplementRoles);
                 jobId = started.jobId;
                 const finished = await this.model.waitForImportJob(started.jobId, (progress) => {
                     this.importJobStates.set(progress.id, progress.status);

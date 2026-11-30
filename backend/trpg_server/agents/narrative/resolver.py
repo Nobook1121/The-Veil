@@ -4,10 +4,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-from trpg_server.agents.narrative.conditions import evaluate_condition
+from trpg_server.agents.narrative.conditions import condition_atoms, evaluate_condition
 from trpg_server.agents.narrative.logger import log_event, log_warning
 from trpg_server.agents.narrative.model import NarrativeBundle
-from trpg_server.agents.narrative.triggers import normalize_trigger_spec
+from trpg_server.agents.narrative.triggers import AUTO_KINDS, normalize_trigger_spec
 from trpg_server.ruleset.narrative import NarrativeProjection, projection_for_ruleset
 
 
@@ -83,6 +83,8 @@ class TriggerHit:
     spec: dict[str, Any]
     attachments: list[dict[str, Any]]
     check_id: str | None = None
+    # 自动揭示时命中的服务端证据（地点 / 物品 / 检定结果）；人工与工具触发为空。
+    evidence: dict[str, Any] | None = None
 
     @property
     def trigger_id(self) -> str:
@@ -273,12 +275,22 @@ class TriggerResolver:
         return payloads, missing
 
     def _make_hit(
-        self, spec: Mapping[str, Any], *, audience: str, check_id: str | None = None
+        self,
+        spec: Mapping[str, Any],
+        *,
+        audience: str,
+        check_id: str | None = None,
+        evidence: Mapping[str, Any] | None = None,
     ) -> TriggerHit | None:
         attachments, missing = self._attachment_payloads(spec, audience=audience)
         if spec.get("attachments") and not attachments and not _text(spec.get("content")):
             return None
-        hit = TriggerHit(spec=dict(spec), attachments=attachments, check_id=check_id or None)
+        hit = TriggerHit(
+            spec=dict(spec),
+            attachments=attachments,
+            check_id=check_id or None,
+            evidence=dict(evidence) if isinstance(evidence, Mapping) else None,
+        )
         if missing:
             hit.spec = {**hit.spec, "missing_assets": missing}
             for asset_id in missing:
@@ -298,6 +310,121 @@ class TriggerResolver:
         if spec is None:
             return None
         return self._make_hit(spec, audience=audience, check_id=check_id)
+
+    def _auto_evidence(
+        self,
+        spec: Mapping[str, Any],
+        auto_kind: str,
+        *,
+        location: str,
+        first_time: bool | None,
+        pc: str | None,
+    ) -> dict[str, Any] | None:
+        """判定硬条件并把命中的事实整理成证据；不成立时返回 ``None``。
+
+        ``enter`` 用地点（可选 first_time）判定；``item`` / ``check`` 只用条件 DSL
+        在已落盘状态上求值——没有条件就没有服务端事实，不能自动揭示。
+        """
+        binding = spec.get("binding") if isinstance(spec.get("binding"), Mapping) else {}
+        condition = spec.get("condition")
+        if auto_kind == "enter":
+            expected = _text(binding.get("location_id"))
+            if expected and location and expected != location:
+                return None
+            if not expected and not location:
+                return None
+            if (
+                "first_time" in binding
+                and first_time is not None
+                and bool(binding.get("first_time")) != bool(first_time)
+            ):
+                return None
+            if condition not in (None, "", {}, []):
+                if not evaluate_condition(condition, self.narrative, pc=pc).ok:
+                    return None
+            return {
+                "auto_kind": "enter",
+                "location_id": expected or location,
+                "first_time": bool(first_time) if first_time is not None else None,
+            }
+        if auto_kind not in AUTO_KINDS or condition in (None, "", {}, []):
+            return None
+        if not evaluate_condition(condition, self.narrative, pc=pc).ok:
+            return None
+        evidence: dict[str, Any] = {
+            "auto_kind": auto_kind,
+            "condition": dict(condition) if isinstance(condition, Mapping) else condition,
+        }
+        for atom in condition_atoms(condition):
+            if auto_kind == "item" and ("item" in atom or "visited_object" in atom):
+                evidence.setdefault("item", _text(atom.get("item") or atom.get("visited_object")))
+            if auto_kind == "check":
+                spec_atom = atom.get("check")
+                if isinstance(spec_atom, Mapping):
+                    evidence.setdefault("skill", _text(spec_atom.get("skill")))
+                    evidence.setdefault("result", _text(spec_atom.get("result")) or "success")
+                elif _text(atom.get("type")) == "skill":
+                    evidence.setdefault("skill", _text(atom.get("name")))
+                elif _text(atom.get("type")) == "interaction_result":
+                    evidence.setdefault("skill", _text(atom.get("interaction_id")))
+                    evidence.setdefault("result", _text(atom.get("outcome")) or "success")
+        return evidence
+
+    def auto_hits(
+        self,
+        *,
+        location_id: str | None = None,
+        first_time: bool | None = None,
+        pc: str | None = None,
+        audience: str = "player",
+    ) -> tuple[list[TriggerHit], list[dict[str, Any]]]:
+        """按服务端事实求值的自动揭示（不依赖模型判断）。
+
+        只认 ``auto=True`` 且 ``auto_kind`` 属于 ``AUTO_KINDS`` 的触发器：
+        ``enter`` 比对当前地点，``item`` / ``check`` 由条件 DSL 在已落盘状态上求值。
+        一次性与冷却命中时静默跳过——自动求值每回合都跑，「已经揭示过」是常态，
+        不该刷成 ``trigger.denied``；真被挡下（禁用 / 可见性 / 附件缺失）才记录。
+
+        非一次性的 ``enter`` 触发器不在这里求值：自动揭示每回合都跑，队伍站在原地
+        也会「每次进入」，而移动钩子（``NarrativeRuntime.move``）知道真实的
+        ``first_time``，重入类触发器交给它。
+        """
+        location = _text(location_id) or _text(self.narrative.get("location"))
+        hits: list[TriggerHit] = []
+        denied: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for spec in self.triggers:
+            trigger_id = spec["id"]
+            if trigger_id in seen or not spec.get("auto"):
+                continue
+            auto_kind = _text(spec.get("auto_kind"))
+            if auto_kind not in AUTO_KINDS:
+                continue
+            if auto_kind == "enter" and not spec.get("once"):
+                # 重入类进入交给移动钩子：那里有真实的 first_time，这里只有「现在在哪」。
+                continue
+            evidence = self._auto_evidence(
+                spec, auto_kind, location=location, first_time=first_time, pc=pc
+            )
+            if evidence is None:
+                continue
+            seen.add(trigger_id)
+            if not spec.get("enabled", True):
+                denied.append({"trigger_id": trigger_id, "reason": "disabled"})
+                continue
+            if self._once_denied(spec, pc=pc) or self._cooldown_denied(spec):
+                continue
+            blocked, reason = self._visibility_denied(spec, audience=audience)
+            if blocked:
+                denied.append({"trigger_id": trigger_id, "reason": reason})
+                continue
+            hit = self._make_hit(spec, audience=audience, evidence=evidence)
+            if hit is None:
+                denied.append({"trigger_id": trigger_id, "reason": "attachment_unavailable"})
+                continue
+            hits.append(hit)
+        self._log_outcome("auto", hits, denied, audience=audience, pc=pc)
+        return hits, denied
 
     def evaluate(
         self,

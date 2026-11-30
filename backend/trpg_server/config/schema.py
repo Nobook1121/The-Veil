@@ -63,6 +63,15 @@ class AIRuntimeConfig:
     ai_request_timeout: int = 300
     # 连接被网络层中断（防火墙/NAT 空闲超时等）时，单次 AI 请求最多重试几次。
     ai_request_max_retries: int = 5
+    # AI 请求原文日志：与 5MB 轮转主日志分离，独立落在
+    # ``data/runtime/logs/ai-requests/YYYY-MM-DD.jsonl``，每次模型调用一行，
+    # 完整保存请求体与返回体（含玩家对话原文，仅本机保存）。
+    # 默认开启：主日志在非调试模式下看不到请求原文，排查问题时这段内容不可或缺。
+    ai_request_log_enabled: bool = True
+    # all = 每次调用都记；errors_only = 只记失败的那次。
+    ai_request_log_mode: str = "all"
+    # 保留天数（1-30）：进程内首次写入时清理更早的 *.jsonl。
+    ai_request_log_retention_days: int = 7
     # 所有平台的「最大输出 token」默认值。开启约束时，未在请求模板里自行声明的请求
     # 一律按此值下发 max_tokens；模板里显式写了 max_tokens 的则以模板为准。
     # 默认取一个足够宽裕的值，避免用压缩输出预算的方式省 token（那样容易截断回复或挤空
@@ -138,6 +147,12 @@ AI_SPECS: tuple[FieldSpec, ...] = (
     _ai("ai", "max_tool_rounds", ("max_tool_rounds",), clamped_int(minimum=1, maximum=30)),
     _ai("ai", "ai_request_timeout", ("ai_request_timeout",), clamped_int(minimum=30, maximum=1800)),
     _ai("ai", "ai_request_max_retries", ("ai_request_max_retries",), clamped_int(minimum=0, maximum=20)),
+    # AI 请求原文日志（独立于主日志）：开关、记录模式、保留天数。
+    _ai("ai", "ai_request_log_enabled", ("ai_request_log_enabled",), as_bool),
+    _ai("ai", "ai_request_log_mode", ("ai_request_log_mode",),
+        as_enum("ai_request_log_mode", frozenset({"all", "errors_only"}))),
+    _ai("ai", "ai_request_log_retention_days", ("ai_request_log_retention_days",),
+        clamped_int(minimum=1, maximum=30)),
     _ai("ai", "constrain_max_tokens", ("constrain_max_tokens",), as_bool),
     _ai("ai", "max_tokens", ("max_tokens",), clamped_int(minimum=1, maximum=200000)),
     _ai("ai", "record_prompt_segments", ("record_prompt_segments",), as_bool),

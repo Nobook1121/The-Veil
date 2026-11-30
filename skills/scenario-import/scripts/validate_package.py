@@ -9,6 +9,7 @@
     manifest.format == "veil-scenario-package"、version 不高于当前支持版本；
     narrative.json 存在时 schema_version 在 1–2 之间、至少有节点；
     图谱至少有地点节点与一条边（否则导入后建不出地图）；
+    触发器统计（模块 ``triggers[]``），图片/文件型触发器的附件在包内；
     条目路径安全（无绝对路径 / ``..``），解压体积与压缩比正常。
 
 退出码：0 无 ERROR；1 存在 ERROR；2 文件读取失败。
@@ -129,6 +130,31 @@ def main() -> int:
         cover = str(scenario.get("cover") or "")
         if cover and cover not in assets:
             issue("warn", SCENARIO_NAME, f"cover={cover} 不在包内")
+
+        # 触发器只从模块上读（站内目录按 scene 模块遍历）：模块上没有触发器，
+        # KP 就少了「按线索揭示 handout」这条路，图片/文件型还会缺附件。
+        modules = scenario.get("modules") if isinstance(scenario.get("modules"), list) else []
+        module_triggers = [
+            trigger
+            for module in modules
+            if isinstance(module, dict) and isinstance(module.get("triggers"), list)
+            for trigger in module["triggers"]
+            if isinstance(trigger, dict)
+        ]
+        print(f"触发器 {len(module_triggers)}")
+        if modules and not module_triggers:
+            issue("warn", SCENARIO_NAME, "模块里没有任何触发器；KP 无法按线索主动揭示 handout 与真相")
+        packaged = set(assets)
+        for index, trigger in enumerate(module_triggers, 1):
+            if str(trigger.get("content_mode") or "text") not in {"image", "file"}:
+                continue
+            asset = str(trigger.get("asset_path") or trigger.get("asset") or "")
+            if asset.startswith("./"):  # build_package 给触发器附件加了前导 ./，比对时忽略
+                asset = asset[2:]
+            if not asset:
+                issue("warn", f"{SCENARIO_NAME} triggers[{index}]", "image/file 型触发器没有 asset，导入后没有附件")
+            elif asset not in packaged:
+                issue("warn", f"{SCENARIO_NAME} triggers[{index}]", f"asset={asset} 不在包内，导入后这条触发器没有附件")
 
     errors = [item for item in issues if item["level"] == "error"]
     warns = [item for item in issues if item["level"] == "warn"]

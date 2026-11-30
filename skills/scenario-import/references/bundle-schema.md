@@ -16,6 +16,7 @@
   },
   "modules": [],
   "narrative": {},
+  "triggers": [],
   "exclusions": [],
   "worldbook": []
 }
@@ -53,6 +54,7 @@
 | `group` | string | 否 | 检索分组 |
 | `trigger_chunks` | boolean | 否 | 是否参与关键词触发，默认有 `keywords` 时为 `true` |
 | `source_ref` | object | 否 | `{"line_start": 12, "line_end": 30}` 便于回溯原文 |
+| `triggers` | object[] | 否 | 场景模块上的触发器（运行时触发器目录读这里）。手写剧本包时**不要**填这个字段，写在顶层 `triggers[]` 里，由脚本投影 |
 
 `worldbook` 是 `modules` 的另一种写法，适合不属于任何场景的纯设定条目；
 导入时会自动追加到 `modules`，`module_type` 默认 `background`。
@@ -104,6 +106,99 @@
 | `evidence` | object | 否 | `{"quote": "原文依据"}` |
 
 程序会丢弃端点不存在、类型未知、指向自身的边；`relationship` 只保留 NPC ↔ NPC。
+
+## triggers[]
+
+触发器是「KP 可以主动交付给玩家的线索与 handout」：一封信、一张图、一段写在剧本里
+要念出来的文字、KP 在某个条件成立后才能公开的真相。**没有触发器的剧本，KP 只能靠
+对话硬答，无法按线索揭示内容**，所以能提取就一定要提取。
+
+纯文本触发器（`content_mode: "text"`）：
+
+```json
+{
+  "id": "trg_cellar_letter",
+  "scene_id": "cellar",
+  "display_name": "地窖里的信",
+  "condition": {"kind": "enter", "location": "cellar"},
+  "content_mode": "text",
+  "content": "信中写着：灯灭之后不要回头。",
+  "audience": "player",
+  "once": true,
+  "spoiler_level": 0,
+  "template": "letter-1920"
+}
+```
+
+图片/文件型触发器（`content_mode: "image"` / `"file"`，附件必须真的在包里）：
+
+```json
+{
+  "id": "trg_cellar_photo",
+  "scene_id": "cellar",
+  "display_name": "地窖墙上的合影",
+  "condition": {"kind": "manual", "note": "调查员点亮地窖的灯后，KP 交付这张照片"},
+  "content_mode": "image",
+  "asset": "assets/cellar-photo.png",
+  "audience": "player",
+  "once": true,
+  "spoiler_level": 1
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `id` | string | 建议 | 全剧本唯一；建议 `trg_<场景>_<内容>`。缺省时用 `display_name` 生成 `trg_<序号>`；**重复 id 报错并丢弃该条** |
+| `scene_id` | string | 二选一 | 所属**场景**模块 id（`module_type: "scene"`）；与 `module_id` 同时给时以 `scene_id` 为准 |
+| `module_id` | string | 二选一 | 模块 id 的别名。挂在 `clue`/`handout`/`item` 模块上时会被改挂到场景（先看 `condition.location`，再退回第一个场景）并告警 |
+| `display_name` | string | 建议 | 玩家/KP 看到的名字；缺省用 `id`。**同名条目（忽略大小写）只保留第一条**并告警 |
+| `condition` | object | 否 | 见下方条件表；缺省按 `manual` |
+| `content_mode` | string | 否 | `text`（默认）/ `image` / `file`。省略时：有 `asset` 且无 `content` → `image`，否则 `text` |
+| `content` | string | text 必填 | 要发给玩家的正文（原文，可截取，不要改写）。`text` 模式缺正文报错；`image`/`file` 模式下 `content` 只作说明，不进消息 |
+| `asset` | string | image/file 必填 | 包内相对路径，如 `assets/letter.png`；该文件**必须在 `--assets` 目录里**，发布时复制进 `trigger-content/`。绝对路径或含 `..` 报错 |
+| `audience` | string | 否 | `player`（默认，落盘 `player_visible`）/ `kp_only`。亦接受别名 `public`/`player_visible`/`kp`/`gm_only` |
+| `once` | boolean | 否 | 是否一次性交付，默认 `true`；也接受 `"true"/"false"/1/0`，其它值按 `true` 并告警 |
+| `spoiler_level` | number | 否 | 0–5，默认 0；超出范围按上下限截断 |
+| `template` | string \| object | 否 | 道具模板声明。字符串写法是模板 id，也可写对象 `{"template_id"\|"id": ..., "title": ..., "fields": {...}}`。模板 id 参考站内道具模板：`newspaper` / `letter-1920` / `diary-page` / `note` / `telegram` / `invitation` / `dossier` / `evidence-tag` / `ticket-stub` / `receipt` / `photo` / `contract`；未启用的模板会回退成纯文本消息 |
+| `keyword` | string | 否 | 模块投影里的触发器关键词，不能为空（站内 `normalize_trigger` 会丢弃空 keyword 的条目）。省略时按条件自动生成（`item` 用物品名、`check` 用技能名，其余用 `display_name`） |
+
+### condition
+
+`condition.kind` 只认四个值；**只有与 `kind` 对应的字段会被读取，其余字段忽略**。
+
+| 字段 | 说明 |
+| --- | --- |
+| `kind` | `enter`（进入地点）/ `item`（拿到物品）/ `check`（检定成功）/ `manual`（其余全部） |
+| `location` | `enter` 用，写地点节点 id；缺省取 `scene_id`（也认 `location_id` / `scene_id` 键） |
+| `item` | `item` 用，写物品名 |
+| `check` | `check` 用，`{"skill": "侦查", "result": "success"}`；`result` 缺省 `success`，也接受 `hard`/`extreme`/`fail` |
+| `note` | 用原文写清「什么时候该揭示」；`manual` 与所有降级情形都用它。不写时模块里显示「KP 判断条件成立时揭示」 |
+
+只有 `enter` / `item` / `check` 会被服务端自动判定（进入地点、拿到物品、检定成功
+时自动发给玩家）；抽不出这三类时一律用 `manual` 并把条件写进 `note`，由 KP 判断。
+把抽不准的条件硬塞进前三类，后果是「一进场景就把不该说的真相说出去」。
+
+降级规则（全部只告警、不丢条目）：`kind` 无法识别 → `manual`；`enter` 没地点但
+`scene_id` 有值 → 用 `scene_id`；`item` 没物品名、`check` 没技能名 → `manual`。
+
+### 校验与落盘
+
+- 落盘位置是 `scenario.json` 的 `modules[<scene>].triggers[]`（运行时触发器目录与
+  `trigger.request` 读的就是这里），同时投影成 `narrative.json` 的 `triggers[]`
+  （自动揭示读这里），两处 id 一致。图片/文件型只投影到模块——自动揭示要把正文塞进消息，
+  而站内附件地址要等发布铺完文件才有。
+- **zip 包里只有模块**，站内包导入不读顶层 `triggers`。所以打包前必须投影一次：
+  `validate_bundle.py` 与 `build_package.py` 都会做（规则与
+  `backend/trpg_server/scenario_triggers.py` 一致），不要绕开脚本手写包。
+- 校验严格度：外部剧本包（`.veil-scenario.json`/zip）导入时，触发器 ERROR 直接让导入报错
+  （**不会静默丢**）；站内 AI 导入那条链路宽松，丢掉该条并记 warning。能用脚本先跑一遍
+  `validate_bundle.py` 就不要依赖导入端兜底。
+- 上限：一个剧本最多 200 条触发器，超出部分截断并告警。
+- 包内 `asset` 在发布时复制进 `trigger-content/` 并写 `asset_path`（触发器附件独立于插图，
+  删改插图不会带走它）。**已知坑**：站内包导入会把「包里真实存在的资源相对路径」
+  （如 `assets/x.png`）整段重写成站内地址，触发器 `asset` 因此变成绝对路径、复制失败、
+  附件丢失；`build_package.py` 写包时会给图片/文件型触发器的 `asset` 加一个 `./` 前缀避开
+  这条重写（源 JSON 里照旧写 `assets/x.png`）。
 
 ## exclusions[]
 
@@ -165,6 +260,10 @@
 }
 ```
 
+> 带触发器的可运行样例：同目录的 `example-bundle-triggers.json`（两个场景 + 结局 + KP 资料，
+> 一条 `enter`、一条 `item`、一条 `manual`），可以直接跑
+> `validate_bundle.py` 与 `build_package.py` 验证整条链路。
+
 ---
 
 ## 剧本包 zip 布局（最终交付物）
@@ -174,9 +273,9 @@
 
 ```
 manifest.json   # {"format":"veil-scenario-package","version":1,"exported_at":...,"app_version":...}
-scenario.json   # 剧本本体：标题/作者/人数/模块（含正文、可见性、关键词）
-narrative.json  # 世界树 + 图谱：nodes[] + edges[]（schema_version 1–2）
-assets/...      # 封面与插图，路径相对剧本目录
+scenario.json   # 剧本本体：标题/作者/人数/模块（含正文、可见性、关键词、模块上的 triggers[]）
+narrative.json  # 世界树 + 图谱：nodes[] + edges[]（schema_version 1–2），以及自动揭示用 triggers[]
+assets/...      # 封面、插图、地图与触发器附件，路径相对剧本目录
 README.md       # 可选的人类可读说明
 ```
 
@@ -185,6 +284,16 @@ README.md       # 可选的人类可读说明
 - `manifest.format` 必须是 `veil-scenario-package`，`version` 不高于 1；
 - `scenario.json` 必须有 `title` 与至少 1 个模块；
 - `narrative.json` 建议存在，且至少有地点节点与 1 条边（空图导入后建不出地图）；
+- 触发器必须在**模块**的 `triggers[]` 上（顶层 `triggers` 不进包）；图片/文件型触发器的
+  `asset` 指向的文件必须在包内；
 - 资源引用一律写包内相对路径（如 `assets/cover.png`），**不要**写 `/assets/scenarios/...`
   站内地址；站内导出时会把站内地址改写成相对路径，导入时再映射回新剧本目录；
 - 不要把 `versions/`、`knowledge-index/` 或运行时房间数据打进包。
+
+### ZIP 里为什么不写顶层 `triggers`
+
+zip 包是站内「导出剧本包」的格式，`scenario.json` 里存的是**落盘形态**：触发器挂在
+`modules[<scene>].triggers[]` 上，自动揭示规格挂在 `narrative.json` 的 `triggers[]` 上。
+顶层 `triggers[]` 是**导入契约**，只在 `.veil-scenario.json` 里生效。
+`build_package.py` 因此会先把顶层 `triggers[]` 投影进模块再写包；照着本文件手写 zip
+就必须自己做这一步，否则导入后触发器和它承载的线索会整份消失。

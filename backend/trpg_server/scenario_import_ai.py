@@ -1487,6 +1487,253 @@ def _dedupe_graph_edges(edges: Iterable[Mapping[str, Any]]) -> list[dict[str, An
 
 
 # --------------------------------------------------------------------------
+# 阶段 5：触发器与 handout 提取
+# --------------------------------------------------------------------------
+
+# 哪些模块可能承载「可交付线索」：场景正文里写着信/图，clue/handout/item 本身就是线索。
+_TRIGGER_MODULE_TYPES = {"scene", "ending", "clue", "handout", "item"}
+# 单批模块数与正文字符都收窄：触发器输出（正文一截）比图谱长，提示词太大容易截断。
+MAX_TRIGGER_MODULES = 6
+MAX_TRIGGER_CHARS = 9000
+MAX_TRIGGER_CALLS = 8
+TRIGGER_EXCERPT_CHARS = 1600
+
+_TRIGGER_TASK = (
+    "任务：从下面已经分好的剧本模块里，提取「KP 可以主动交付给玩家的线索与 handout」，"
+    "输出触发器数组。\n"
+    "只提取剧本明确写出来的可交付内容：一封写好的信/日记、一张能给玩家看的图或文件、"
+    "一段原文写定要念给玩家的文字、KP 在某条件成立后才能公开的真相。\n"
+    "硬规则：\n"
+    "1. 不要为氛围描写、场景概述、NPC 性格、作者说明造触发器；原文没写的不补写、不改写。\n"
+    "2. condition.kind 只能是 enter / item / check / manual：\n"
+    "   - enter：玩家进入某地点就会看到 → location 写该场景的 id；\n"
+    "   - item：玩家拿到某件物品后才会看到 → item 写物品名；\n"
+    "   - check：某项检定成功后才能看到 → check 写 {\"skill\": \"侦查\", \"result\": \"success\"}；\n"
+    "   - 判断不出以上三类时一律用 manual，把原文的触发条件写进 condition.note。\n"
+    "3. 同一条线索只造一个触发器：多个场景都提到同一封信时合并成一条，scene_id 写它首次可交付的场景。\n"
+    "4. scene_id 必须从下面给出的场景 id 里选；线索在哪个场景被发现就写哪个场景。\n"
+    "5. content_mode：纯文字用 text 并写 content（原文可交付的文字，可以截取但不要改写）；"
+    "原文标明是插图/图片/文件的用 image 或 file，并把包内相对路径写进 asset。\n"
+    "6. audience：玩家能看的写 player；只有 KP 该看的（真相、隐藏背景）写 kp_only。\n"
+    "7. once：一次性交付写 true。\n"
+    "8. 确实没有可交付线索时输出 {\"triggers\": []}，不要为了凑数造条目。"
+)
+
+_TRIGGER_CONTRACT = {
+    "triggers": [
+        {
+            "id": "trg_cellar_letter",
+            "scene_id": "cellar",
+            "display_name": "地窖里的信",
+            "condition": {
+                "kind": "enter|item|check|manual",
+                "location": "cellar",
+                "item": "铜钥匙",
+                "check": {"skill": "侦查", "result": "success"},
+                "note": "玩家追问船长的航向",
+            },
+            "content_mode": "text|image|file",
+            "content": "要发给玩家的正文",
+            "asset": "assets/letter.png",
+            "audience": "player|kp_only",
+            "once": True,
+            "spoiler_level": 0,
+        }
+    ]
+}
+
+
+def _trigger_batches(
+    modules: list[dict[str, Any]],
+    *,
+    extra_modules: list[dict[str, Any]] | None = None,
+) -> list[list[dict[str, Any]]]:
+    """按字符上限把「可能承载线索」的模块分批，行为与图谱补全一致。
+
+    ``extra_modules`` 是补充材料投影出来的模块：它们不参与模块类型白名单过滤
+    （一封 KP 侧的真相笔记照样可能承载可交付线索），只按正文字数并入同一批。
+    """
+    batches: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+    size = 0
+    ordered: list[tuple[dict[str, Any], bool]] = [(item, False) for item in modules]
+    ordered += [(item, True) for item in (extra_modules or [])]
+    for module, is_extra in ordered:
+        if not is_extra and str(module.get("module_type")) not in _TRIGGER_MODULE_TYPES:
+            continue
+        content = str(module.get("content") or "")
+        if not content.strip():
+            continue
+        if current and (size + len(content) > MAX_TRIGGER_CHARS or len(current) >= MAX_TRIGGER_MODULES):
+            batches.append(current)
+            current, size = [], 0
+        current.append(module)
+        size += len(content)
+    if current:
+        batches.append(current)
+    return batches
+
+
+def _trigger_prompt(
+    title: str,
+    scene_modules: list[dict[str, Any]],
+    batch: list[dict[str, Any]],
+    *,
+    index: int,
+    total: int,
+) -> str:
+    payload = [
+        {
+            "id": str(module.get("scene_id") or module.get("id")),
+            "module_type": module.get("module_type"),
+            "title": module.get("title"),
+            "summary": module.get("summary"),
+            "content": _clip(module.get("content"), TRIGGER_EXCERPT_CHARS),
+        }
+        for module in batch
+    ]
+    return (
+        f"剧本《{title or '未命名'}》\n"
+        f"{_TRIGGER_TASK}\n\n"
+        "可选的场景 id（scene_id 只能从这里取）：\n"
+        + json.dumps(scene_modules, ensure_ascii=False)
+        + f"\n\n待提取的模块正文（第 {index}/{total} 批）：\n"
+        + json.dumps(payload, ensure_ascii=False)
+        + _json_contract(_TRIGGER_CONTRACT)
+    )
+
+
+def _compact_trigger_prompt(
+    title: str,
+    scene_modules: list[dict[str, Any]],
+    batch: list[dict[str, Any]],
+) -> str:
+    """极简版：正文全部省略，最后几轮失败时靠它把输出格式掰回来。"""
+    payload = [
+        {"id": str(module.get("scene_id") or module.get("id")), "title": module.get("title")}
+        for module in batch
+    ]
+    return (
+        f"剧本《{title or '未命名'}》（极简模式：正文已省略）\n"
+        "任务：只为下面这些模块输出 {\"triggers\": []}（没有正文时不要臆造线索）。\n"
+        "场景 id 只能从这里取："
+        + json.dumps(scene_modules, ensure_ascii=False)
+        + "\n模块清单："
+        + json.dumps(payload, ensure_ascii=False)
+        + _json_contract(_TRIGGER_CONTRACT)
+    )
+
+
+def extract_triggers(
+    title: str,
+    modules: list[dict[str, Any]],
+    request: Requester,
+    report: AnalysisReport,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+    extra_modules: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """阶段 5：从已分好的模块里提取可交付线索，产出剧本包 ``triggers[]``。
+
+    这一阶段是「锦上添花」：没有触发器剧本照样能跑（KP 只是不能主动揭示线索），
+    因此**失败不抛异常**，只把 ``failed`` 交回调用方记录 ``triggers_failed``。
+
+    Args:
+        title: 剧本标题，只用于提示词。
+        modules: 已完成分模块的列表（含 ``scene_id`` / ``module_type`` / ``content``）。
+        request: AI 请求器。
+        report: 分析报告（写阶段文案与备注）。
+        cancelled: 取消检查。
+        extra_modules: 额外要一并喂给模型的正文（补充材料）。它们不参与模块类型
+            过滤：一封信可能来自 KP 的真相笔记，模型照样该认出它是可交付线索；
+            产出的触发器 ``audience`` 由补充材料的角色在流水线里强制改写。
+
+    Returns:
+        ``(triggers, failed)``；``failed`` 为 ``True`` 表示所有批次都没拿到可用 JSON。
+    """
+    report.progress("triggers", 0, 1, "正在提取可交付的线索与 handout")
+    scene_modules = [
+        {"id": str(module.get("scene_id") or module.get("id")), "title": module.get("title")}
+        for module in modules
+        if str(module.get("module_type")) == "scene"
+    ]
+    if not scene_modules:
+        # 运行时目录只遍历 scene 模块；没有场景就没有能挂触发器的地方。
+        report.note("triggers", "剧本没有场景模块，跳过触发器提取。", level="warn")
+        report.stages["triggers"] = "0 条（没有场景模块）"
+        return [], False
+    all_batches = _trigger_batches(modules, extra_modules=extra_modules)
+    batches = all_batches[:MAX_TRIGGER_CALLS]
+    if not batches:
+        report.stages["triggers"] = "0 条（没有可提取的模块正文）"
+        report.progress("triggers", 1, 1, "没有可提取线索的模块，触发器 0 条")
+        return [], False
+
+    collected: list[Mapping[str, Any]] = []
+    answered = 0
+    for index, batch in enumerate(batches, 1):
+        _not_cancelled(cancelled)
+        report.progress(
+            "triggers",
+            index - 1,
+            len(batches),
+            f"正在提取线索与 handout（第 {index}/{len(batches)} 批）",
+        )
+        data = _request_json(
+            request,
+            _trigger_prompt(title, scene_modules, batch, index=index, total=len(batches)),
+            report=report,
+            stage="triggers",
+            attempts=SCAN_MAX_ATTEMPTS,
+            cancelled=cancelled,
+            compact_prompt=_compact_trigger_prompt(title, scene_modules, batch),
+        )
+        if data is None:
+            report.note(
+                "triggers",
+                f"第 {index}/{len(batches)} 批模块没有拿到合法的触发器 JSON，已跳过这批。",
+                level="warn",
+            )
+            continue
+        answered += 1
+        items = data.get("triggers")
+        if isinstance(items, list):
+            collected.extend(item for item in items if isinstance(item, Mapping))
+    if len(all_batches) > MAX_TRIGGER_CALLS:
+        report.note("triggers", "触发器提取达到调用上限，剩余模块未提取。", level="warn")
+
+    triggers: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_names: set[str] = set()
+    for item in collected:
+        raw_id = _text(item.get("id"))
+        name = _text(item.get("display_name") or item.get("name") or item.get("title"))
+        key = raw_id or name
+        if key and key in seen_ids:
+            continue
+        if name and _normalize_title(name) in seen_names:
+            continue
+        if key:
+            seen_ids.add(key)
+        if name:
+            seen_names.add(_normalize_title(name))
+        triggers.append(dict(item))
+
+    failed = answered == 0
+    if failed:
+        report.note(
+            "triggers",
+            "触发器提取阶段没有得到任何可用结果；本次导入不带触发器，剧本其余内容照常保留。",
+            level="warn",
+        )
+        report.stages["triggers"] = "提取失败（剧本仍可导入）"
+    else:
+        report.stages["triggers"] = f"提取 {len(triggers)} 条触发器"
+    report.progress("triggers", 1, 1, f"触发器已提取：{len(triggers)} 条")
+    return triggers, failed
+
+
+# --------------------------------------------------------------------------
 # 大剧本：切块并行分析（模块 + 世界书 + 本块资产一次产出）
 # --------------------------------------------------------------------------
 
@@ -1832,8 +2079,13 @@ def analyze_script(
     budget_seconds: float | None = None,
     checkpoint: Checkpoint | None = None,
     cancelled: Callable[[], bool] | None = None,
+    supplements: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """执行四个 AI 阶段并返回一个待 ``normalize_bundle`` 的剧本包。
+    """执行五个 AI 阶段并返回一个待 ``normalize_bundle`` 的剧本包。
+
+    五个阶段依次是：通读剔除噪声 → 语义分模块 → 世界书 → 图谱 → 触发器与 handout。
+    前四个阶段缺产物就无法发布（图谱缺资产会抛 :class:`GraphGenerationError`）；
+    第五阶段只在剧本包上写 ``triggers``，失败时置 ``triggers_failed`` 并继续。
 
     ``progress`` 会按阶段回调，前端据此显示「正在通读/正在补全」等实时状态；
     ``budget_seconds`` 是整条 AI 链路的总预算，超过后抛 :class:`AIBudgetExceeded`，
@@ -1841,6 +2093,10 @@ def analyze_script(
 
     ``checkpoint`` 让每个窗口/块/阶段在完成时落盘：超时或失败后重试会跳过已完成
     的部分，已花出去的 token 不会白费。``cancelled`` 在阶段与窗口之间检查取消。
+
+    ``supplements`` 是补充材料投影出的模块（KP 侧笔记/地图、玩家 handout）。它们
+    追加进最终模块列表，并额外喂给触发器阶段——一封 KP 侧的真相笔记同样可能承载
+    可交付线索，触发器 ``audience`` 由调用方按材料角色强制改写。
     """
     report = AnalysisReport()
     report.on_progress = progress
@@ -1910,7 +2166,33 @@ def analyze_script(
             graph = build_graph(title, modules, cleaned, request, report)
             cp.set("graph", graph)
 
+    supplement_modules = [dict(item) for item in (supplements or []) if isinstance(item, Mapping)]
+    # 阶段 5：触发器与 handout。它依赖最终模块列表（含 scene_id），因此放在图谱之后；
+    # 失败只标记 triggers_failed，不让整条导入报废（与图谱阶段的硬失败不同）。
     _not_cancelled(cancelled)
+    saved_triggers = cp.get("triggers")
+    if isinstance(saved_triggers, Mapping) and isinstance(saved_triggers.get("triggers"), list):
+        triggers = [dict(item) for item in saved_triggers["triggers"] if isinstance(item, Mapping)]
+        triggers_failed = False
+        report.stages["triggers"] = f"复用上次提取：{len(triggers)} 条触发器"
+        report.progress("triggers", 1, 1, f"触发器已复用（{len(triggers)} 条）")
+    else:
+        triggers, triggers_failed = extract_triggers(
+            title,
+            modules,
+            request,
+            report,
+            cancelled=cancelled,
+            extra_modules=supplement_modules or None,
+        )
+        if not triggers_failed:
+            cp.set("triggers", {"triggers": triggers})
+
+    _not_cancelled(cancelled)
+    if supplement_modules:
+        # 补充材料已在归一化阶段定型（kp_only / handout），不再交给模型重写。
+        modules = [*modules, *supplement_modules]
+        report.stages["supplements"] = f"并入补充材料 {len(supplement_modules)} 份"
     bundle = {
         "format": BUNDLE_FORMAT,
         "format_version": BUNDLE_VERSION,
@@ -1922,6 +2204,8 @@ def analyze_script(
             "global_summary": _clip(" ".join(str(item.get("summary") or "") for item in modules[:6]), 1000),
         },
         "modules": modules,
+        "triggers": triggers,
+        "triggers_failed": triggers_failed,
         "narrative": {
             "topology": graph.get("topology"),
             "start": {"location_id": graph.get("start")} if graph.get("start") else {},

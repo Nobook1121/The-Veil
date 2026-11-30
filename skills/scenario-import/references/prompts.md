@@ -143,7 +143,41 @@
 
 ---
 
-## 阶段 5：自检
+## 阶段 5：触发器（可交付线索与 handout）
+
+每批 5–8 个有正文的场景模块发一次，与站内 AI 导入的触发器阶段一致：
+
+```text
+任务：从下面已经分好的剧本模块里，提取「KP 可以主动交付给玩家的线索与 handout」，输出触发器数组。
+只提取剧本明确写出来的可交付内容：一封写好的信/日记、一张能给玩家看的图或文件、
+一段原文写定要念给玩家的文字、KP 在某条件成立后才能公开的真相。
+硬规则：
+1. 不要为氛围描写、场景概述、NPC 性格、作者说明造触发器；原文没写的不补写、不改写。
+2. condition.kind 只能是 enter / item / check / manual：
+   - enter：玩家进入某地点就会看到 → location 写该场景的 id；
+   - item：玩家拿到某件物品后才会看到 → item 写物品名；
+   - check：某项检定成功后才能看到 → check 写 {"skill":"侦查","result":"success"}；
+   - 判断不出以上三类时一律 manual，把原文的触发条件写进 condition.note。
+3. 同一条线索只造一个触发器：多个场景都提到同一封信时合并成一条，scene_id 写它首次可交付的场景。
+4. scene_id 必须从下面给出的场景 id 里选；线索在哪个场景被发现就写哪个场景。
+5. content_mode：纯文字用 text 并写 content（原文可交付的文字，可以截取但不要改写）；
+   原文标明是插图/图片/文件的用 image 或 file，并把包内相对路径写进 asset。
+6. audience：玩家能看的写 player；只有 KP 该看的（真相、隐藏背景）写 kp_only。
+7. once：一次性交付写 true。
+8. 确实没有可交付线索时输出 {"triggers": []}，不要为了凑数造条目。
+只输出 JSON：
+{"triggers":[{"id":"trg_cellar_letter","scene_id":"cellar","display_name":"地窖里的信",
+"condition":{"kind":"enter","location":"cellar"},"content_mode":"text",
+"content":"要发给玩家的正文","audience":"player","once":true,"spoiler_level":0}]}
+
+可用场景 id：{{SCENE_IDS}}
+模块正文：
+{{MODULES_JSON}}
+```
+
+---
+
+## 阶段 6：自检
 
 ```text
 任务：检查下面这份剧本包是否满足导入要求。
@@ -157,6 +191,9 @@
 5. 每个场景模块是否列出了正文出现的 NPC、物品、线索；若整份剧本一个 npc/item/clue 节点都没有，判定为不合格。
 6. keywords 是否包含通用词或整句；summary 是否只是复制正文。
 7. exclusions 的行号是否落在原文范围。
+8. 每条触发器的 scene_id 是否为真实的场景模块 id；content_mode=text 是否有 content、
+   image/file 是否有包内相对路径的 asset；抽不准的条件是否已降级成 manual + note；
+   kp_only 内容是否漏进了玩家可见的模块或 audience=player 的触发器。
 
 剧本包：
 {{BUNDLE_JSON}}

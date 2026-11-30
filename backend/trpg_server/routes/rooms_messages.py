@@ -5,6 +5,11 @@ from trpg_server import room_interlude
 from trpg_server.agents.trigger_system import find_trigger_definition
 from trpg_server.agents.trigger_system import record_trigger
 from trpg_server.agents.trigger_system import validate_trigger
+from trpg_server.feedback_store import find_message
+from trpg_server.feedback_store import is_rateable
+from trpg_server.feedback_store import is_valid_label
+from trpg_server.feedback_store import message_feedback_view
+from trpg_server.feedback_store import set_message_feedback
 from trpg_server.json_store import read_json
 from trpg_server.json_store import write_json_atomic
 from trpg_server.logging_config import user_action_text
@@ -137,6 +142,65 @@ def create_room_message(room_id):
         内容长度=len(content),
     )
     return success_response(message, "Room message saved successfully", 201)
+
+@bp.route("/api/rooms/<room_id>/messages/<message_id>/feedback", methods=["GET"])
+def get_message_feedback(room_id, message_id):
+    """读取当前玩家对这条 KP 回复的评价 + 四个标签的聚合计数。"""
+    login_error = _require_login()
+    if login_error:
+        return login_error
+
+    room_dir, info = _find_room(room_id)
+    if not room_dir:
+        return error_response("Room not found", 404, "Room not found")
+    if not _can_access(info):
+        return _denied(room_id)
+
+    message_error = _rateable_message_error(room_dir, message_id)
+    if message_error:
+        return message_error
+    return success_response(
+        message_feedback_view(room_dir, message_id, session.get("user_id")),
+        "Message feedback loaded successfully",
+    )
+
+
+@bp.route("/api/rooms/<room_id>/messages/<message_id>/feedback", methods=["POST"])
+def rate_message_feedback(room_id, message_id):
+    """给单条 KP 回复打分：``label`` 为空表示取消自己的评价（后写覆盖）。"""
+    login_error = _require_login()
+    if login_error:
+        return login_error
+
+    room_dir, info = _find_room(room_id)
+    if not room_dir:
+        return error_response("Room not found", 404, "Room not found")
+    if not _can_access(info):
+        return _denied(room_id)
+
+    data = request.get_json(silent=True) or {}
+    label = data.get("label")
+    if label not in (None, "") and not is_valid_label(label):
+        return error_response("Invalid feedback label", 400, "Invalid label")
+
+    message_error = _rateable_message_error(room_dir, message_id)
+    if message_error:
+        return message_error
+    view = set_message_feedback(room_dir, message_id, session.get("user_id"), label)
+    return success_response(view, "Message feedback saved successfully")
+
+
+def _rateable_message_error(room_dir, message_id):
+    """校验消息属于本房间且是可评价的 KP 回复；合法时返回 ``None``。"""
+    message = find_message(room_dir, message_id)
+    if not message:
+        return error_response("Message not found", 404, "Message not found")
+    if not is_rateable(message):
+        return error_response(
+            "Only KP replies can be rated", 400, "Message not rateable"
+        )
+    return None
+
 
 @bp.route("/api/rooms/<room_id>/triggers", methods=["POST"])
 def trigger_room_scenario(room_id):

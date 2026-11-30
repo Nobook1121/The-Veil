@@ -29,6 +29,11 @@ from trpg_server.agents.narrative.model import (
 )
 from trpg_server.agents.narrative.repair import RepairReport, repair_bundle
 from trpg_server.agents.narrative.validate import ValidationReport, validate_bundle
+from trpg_server.scenario_triggers import (
+    apply_module_triggers,
+    build_narrative_triggers,
+    normalize_triggers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -305,8 +310,19 @@ def normalize_bundle(
     fallback_title: str = "",
     default_scenario_id: str = "",
     default_version: str = "1.0.0",
+    strict_triggers: bool = True,
 ) -> BundleResult:
-    """校验并归一化剧本包；结构性错误尽量修复并记录，无法修复的进 ``errors``。"""
+    """校验并归一化剧本包；结构性错误尽量修复并记录，无法修复的进 ``errors``。
+
+    Args:
+        payload: 剧本包 JSON。
+        fallback_title: 剧本包没写标题时用它的文件名。
+        default_scenario_id: 包内没写 id 时的默认剧本 id。
+        default_version: 包内没写版本时的默认版本。
+        strict_triggers: 触发器非法时是否算致命错误。外部剧本包导入用 ``True``
+            （明确拒绝，不静默丢线索）；AI 全链路导入用 ``False``——那一条触发器
+            被丢掉，用户仍应拿到剧本，降级成 warning 说明原因。
+    """
     errors: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     if not isinstance(payload, Mapping):
@@ -580,6 +596,26 @@ def normalize_bundle(
     if topology not in {"linear", "hub", "sandbox", "hybrid"}:
         topology = "hybrid"
 
+    # 触发器：顶层 ``triggers[]`` 是剧本包契约的一部分。旧包没有该字段时一律当空数组，
+    # 行为与引入触发器之前完全一致（模块上不会多出一个空的 triggers 键）。
+    triggers, trigger_issues = normalize_triggers(payload.get("triggers"), modules=modules)
+    for issue in trigger_issues:
+        if issue.get("level") == "error":
+            if strict_triggers:
+                errors.append(issue)
+            else:
+                warnings.append(
+                    {
+                        **issue,
+                        "level": "warn",
+                        "message": f"{issue.get('message')}（该条触发器已丢弃，剧本其余内容照常导入）",
+                    }
+                )
+        else:
+            warnings.append(issue)
+    if triggers:
+        apply_module_triggers(modules, triggers)
+
     narrative = {
         "scenario_id": _text(scenario_raw.get("id") or payload.get("scenario_id")) or default_scenario_id,
         "scenario_version": _text(scenario_raw.get("scenario_version") or payload.get("scenario_version")) or default_version,
@@ -603,6 +639,15 @@ def normalize_bundle(
         value = narrative_raw.get(key)
         if isinstance(value, list):
             narrative[key] = [dict(item) for item in value if isinstance(item, Mapping)]
+    # 同一份触发器也投影成 narrative 规格：自动揭示（进入地点/拿到物品/检定成功）
+    # 只读 narrative.json，目录与手动请求读 scenario.json，两处 id 必须一致。
+    projected = build_narrative_triggers(triggers)
+    if projected:
+        existing_triggers = narrative.get("triggers") if isinstance(narrative.get("triggers"), list) else []
+        known_ids = {_text(item.get("id")) for item in existing_triggers if isinstance(item, Mapping)}
+        narrative["triggers"] = list(existing_triggers) + [
+            item for item in projected if _text(item.get("id")) not in known_ids
+        ]
 
     scenario = {
         "id": narrative["scenario_id"],
@@ -623,6 +668,8 @@ def normalize_bundle(
         "scenario": scenario,
         "modules": modules,
         "narrative": narrative,
+        "triggers": triggers,
+        "triggers_failed": bool(payload.get("triggers_failed")),
         "exclusions": _normalize_exclusions(payload.get("exclusions")),
         "analysis": dict(payload.get("analysis")) if isinstance(payload.get("analysis"), Mapping) else {},
     }

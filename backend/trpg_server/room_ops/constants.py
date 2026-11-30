@@ -72,6 +72,120 @@ HOUSE_RULE_DEFINITIONS = {
     "narrative_enabled": {"type": "nullable_boolean", "default": None, "ai_prompt": False},
     "narrative_profile": {"type": "nullable_enum", "default": None, "values": ["graph", "degraded"], "ai_prompt": False},
     "narrative_guard": {"type": "nullable_enum", "default": None, "values": ["off", "shadow", "enforce"], "ai_prompt": False},
+    # KP 上下文注入：full=静态层注入当前场景原文（摘要只当索引）；lean=只注入摘要（旧行为）；
+    # off=连叙述指令都不注入，完全回到旧提示词。默认 full，老房间无需重新保存即生效。
+    # 三个 KP 开关是核心房规（不带 scope），前端按 group=ai_kp 单独渲染成「AI 主持」区块。
+    "kp_context_injection": {
+        "type": "enum",
+        "default": "full",
+        "values": ["full", "lean", "off"],
+        "ai_prompt": False,
+        "group": "ai_kp",
+        "group_label": "AI 主持",
+        "group_label_i18n": {"zh-CN": "AI 主持", "en-US": "AI Keeper"},
+        "label": "上下文注入",
+        "label_i18n": {"zh-CN": "上下文注入", "en-US": "Context Injection"},
+        "description": "完整＝KP 每轮看到当前场景原文、本场景触发器与线索；精简＝只给摘要和触发器名字；关闭＝回到旧行为，用于对比排查。",
+        "description_i18n": {
+            "zh-CN": "完整＝KP 每轮看到当前场景原文、本场景触发器与线索；精简＝只给摘要和触发器名字；关闭＝回到旧行为，用于对比排查。",
+            "en-US": "Full: the Keeper sees the current scene text, its triggers and clues every turn. Lean: only the summary and trigger names. Off: back to the old behaviour, for comparison and debugging.",
+        },
+        "option_labels": {
+            "full": {"zh-CN": "完整", "en-US": "Full"},
+            "lean": {"zh-CN": "精简", "en-US": "Lean"},
+            "off": {"zh-CN": "关闭", "en-US": "Off"},
+        },
+    },
+    # KP 自动揭示：on=进入地点/拿到物品/检定成功这三类硬条件由系统直接揭示触发器资料；
+    # off=只把触发器列进目录，由 KP 自己用 trigger.request 取。软条件（自然语言、关键词、
+    # 线索、时钟…）永远只进目录，不受本项影响。「上下文注入=off」时本项不生效。
+    "kp_trigger_auto": {
+        "type": "enum",
+        "default": "on",
+        "values": ["on", "off"],
+        "ai_prompt": False,
+        "group": "ai_kp",
+        "group_label": "AI 主持",
+        "group_label_i18n": {"zh-CN": "AI 主持", "en-US": "AI Keeper"},
+        "label": "自动揭示",
+        "label_i18n": {"zh-CN": "自动揭示", "en-US": "Auto Reveal"},
+        "description": "开启＝进入地点、拿到物品、检定成功时由系统直接发出对应资料，不靠 AI 自觉；关闭＝只把触发器列给 AI，由它自己用工具取。关闭「上下文注入」时本项不生效。",
+        "description_i18n": {
+            "zh-CN": "开启＝进入地点、拿到物品、检定成功时由系统直接发出对应资料，不靠 AI 自觉；关闭＝只把触发器列给 AI，由它自己用工具取。关闭「上下文注入」时本项不生效。",
+            "en-US": "On: the server reveals the matching handouts when the party enters a location, gains an item or succeeds on a check, instead of relying on the AI to remember. Off: the AI only gets the trigger list and fetches them with tools itself. Has no effect while Context Injection is off.",
+        },
+        "option_labels": {
+            "on": {"zh-CN": "开启", "en-US": "On"},
+            "off": {"zh-CN": "关闭", "en-US": "Off"},
+        },
+    },
+    # KP 叙述忠实度：strict/balanced/loose/free，决定能动多少剧本没写的东西。
+    "kp_narration_fidelity": {
+        "type": "enum",
+        "default": "balanced",
+        "values": ["strict", "balanced", "loose", "free"],
+        "ai_prompt": False,
+        "group": "ai_kp",
+        "group_label": "AI 主持",
+        "group_label_i18n": {"zh-CN": "AI 主持", "en-US": "AI Keeper"},
+        "label": "剧本忠实度",
+        "label_i18n": {"zh-CN": "剧本忠实度", "en-US": "Scenario Fidelity"},
+        "description": "严格＝只写剧本写过的；平衡＝可以写氛围，但不能编剧本没写的线索与地点；宽松＝允许补无关紧要的细节；自由＝不受剧本约束。",
+        "description_i18n": {
+            "zh-CN": "严格＝只写剧本写过的；平衡＝可以写氛围，但不能编剧本没写的线索与地点；宽松＝允许补无关紧要的细节；自由＝不受剧本约束。",
+            "en-US": "Strict: only what the scenario states. Balanced: atmosphere is fine, but no clues or locations the scenario never wrote. Loose: harmless invented details are allowed. Free: not bound by the scenario.",
+        },
+        "option_labels": {
+            "strict": {"zh-CN": "严格", "en-US": "Strict"},
+            "balanced": {"zh-CN": "平衡", "en-US": "Balanced"},
+            "loose": {"zh-CN": "宽松", "en-US": "Loose"},
+            "free": {"zh-CN": "自由", "en-US": "Free"},
+        },
+    },
+    # KP 叙述浓度：concise/standard/immersive，决定旁白块数与句数上限。
+    "kp_narration_verbosity": {
+        "type": "enum",
+        "default": "standard",
+        "values": ["concise", "standard", "immersive"],
+        "ai_prompt": False,
+        "group": "ai_kp",
+        "group_label": "AI 主持",
+        "group_label_i18n": {"zh-CN": "AI 主持", "en-US": "AI Keeper"},
+        "label": "叙述浓度",
+        "label_i18n": {"zh-CN": "叙述浓度", "en-US": "Narration Density"},
+        "description": "只影响篇幅，不影响信息量：简洁＝旁白更短，标准＝默认，沉浸＝更多环境与感官描写。",
+        "description_i18n": {
+            "zh-CN": "只影响篇幅，不影响信息量：简洁＝旁白更短，标准＝默认，沉浸＝更多环境与感官描写。",
+            "en-US": "Affects length only, never how much information is conveyed: concise is shorter, immersive adds more sensory detail.",
+        },
+        "option_labels": {
+            "concise": {"zh-CN": "简洁", "en-US": "Concise"},
+            "standard": {"zh-CN": "标准", "en-US": "Standard"},
+            "immersive": {"zh-CN": "沉浸", "en-US": "Immersive"},
+        },
+    },
+    # 道具工坊：房间级开关，只做「关」，不能越过管理员的总开关重开。
+    # 总开关（config [props] enabled）关掉时本项无效；开启时道具工具与【道具】指令才下发。
+    "kp_props_enabled": {
+        "type": "enum",
+        "default": "on",
+        "values": ["on", "off"],
+        "ai_prompt": False,
+        "group": "ai_kp",
+        "group_label": "AI 主持",
+        "group_label_i18n": {"zh-CN": "AI 主持", "en-US": "AI Keeper"},
+        "label": "道具工坊",
+        "label_i18n": {"zh-CN": "道具工坊", "en-US": "Prop Workshop"},
+        "description": "开启＝KP 可以把线索做成报纸、信件等实物道具发给玩家（受管理员总开关约束）；关闭＝本房间不下发道具工具、不注入道具指令，线索只写进正文。",
+        "description_i18n": {
+            "zh-CN": "开启＝KP 可以把线索做成报纸、信件等实物道具发给玩家（受管理员总开关约束）；关闭＝本房间不下发道具工具、不注入道具指令，线索只写进正文。",
+            "en-US": "On: the Keeper can hand out clues as physical props (newspapers, letters and so on), subject to the admin-level toggle. Off: no prop tools and no prop directive in this room; clues stay in the narration.",
+        },
+        "option_labels": {
+            "on": {"zh-CN": "开启", "en-US": "On"},
+            "off": {"zh-CN": "关闭", "en-US": "Off"},
+        },
+    },
     # 世界意志直执行：房间级开关、成员白名单与限流。与规则集无关。
     "world_override_enabled": {"type": "boolean", "default": True, "ai_prompt": False},
     "world_override_user_ids": {"type": "user_ids", "default": [], "max_items": 50, "ai_prompt": False},

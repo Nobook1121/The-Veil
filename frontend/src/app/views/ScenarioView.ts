@@ -458,6 +458,121 @@ class ScenarioView {
         });
     }
 
+    /**
+     * 补充材料弹窗：主剧本之外再挂几份笔记 / 时间线 / 标注地图 / 玩家 handout。
+     *
+     * 返回 `"skip"` 表示不传补充材料（与旧流程完全一致），`"cancel"` 表示中止整条导入；
+     * 点「开始导入」时返回文件列表与逐份角色。角色默认值按与后端
+     * `infer_supplement_role` 相同的规则在前端先推断一遍，用户可逐行改。
+     */
+    showSupplementPicker(mainFile: File): Promise<{ files: File[]; roles: ScenarioSupplementRole[] } | "skip" | "cancel"> {
+        return new Promise((resolve) => {
+            const entries: Array<{ file: File; role: ScenarioSupplementRole }> = [];
+            const modal = document.createElement("div");
+            modal.className = "modal fade";
+            modal.innerHTML = `<div class="modal-dialog modal-dialog-centered modal-dialog-scrollable"><div class="modal-content"><div class="modal-header"><h5 class="modal-title">补充材料（可选）</h5></div><div class="modal-body">
+                <p class="mb-2"><b>主剧本文档</b>：<span class="text-muted" data-supplement-main>${scenarioEscapeHtml(mainFile.name)}</span></p>
+                <p class="scenario-import-meta-hint">剧本之外的笔记、时间线、标注地图、玩家 handout 都可以一起传。标注错了会导致剧透，请确认每一份是给谁看的。</p>
+                <p class="scenario-import-meta-hint">支持 txt / md / csv / json / doc / docx / pdf 与图片（png / jpg / webp / bmp / gif），最多 ${SCENARIO_SUPPLEMENT_MAX_FILES} 份、单份 ${SCENARIO_SUPPLEMENT_MAX_BYTES / 1024 / 1024} MB、合计 ${SCENARIO_SUPPLEMENT_TOTAL_BYTES / 1024 / 1024} MB。</p>
+                <input type="file" class="form-control" multiple data-supplement-input>
+                <div class="text-danger mt-2" data-supplement-error hidden></div>
+                <div class="mt-3" data-supplement-list></div>
+                <p class="scenario-import-meta-hint" data-supplement-empty>还没有选择补充材料，直接点「开始导入」即等同跳过。</p>
+            </div><div class="modal-footer">
+                <button class="btn btn-secondary" data-supplement-action="cancel">取消</button>
+                <button class="btn btn-outline-secondary" data-supplement-action="skip">跳过</button>
+                <button class="btn btn-primary" data-supplement-action="start">开始导入</button>
+            </div></div></div>`;
+            document.body.appendChild(modal);
+            const instance = new bootstrap.Modal(modal, { backdrop: "static" });
+            let settled = false;
+            const errorEl = modal.querySelector<HTMLElement>("[data-supplement-error]");
+            const listEl = modal.querySelector<HTMLElement>("[data-supplement-list]");
+            if (!listEl) throw new Error("missing supplement list container");
+            const emptyEl = modal.querySelector<HTMLElement>("[data-supplement-empty]");
+            const inputEl = modal.querySelector<HTMLInputElement>("[data-supplement-input]");
+            const showError = (message: string) => {
+                if (!errorEl) return;
+                errorEl.hidden = !message;
+                errorEl.textContent = message;
+            };
+            const totalBytes = () => entries.reduce((sum, entry) => sum + entry.file.size, 0);
+            const renderRows = () => {
+                listEl.innerHTML = entries.map((entry, index) => `<div class="d-flex align-items-center gap-2 mb-2" data-supplement-index="${index}">
+                    <span class="text-truncate flex-grow-1" title="${scenarioEscapeHtml(entry.file.name)}">${scenarioEscapeHtml(entry.file.name)}</span>
+                    <div class="btn-group btn-group-sm" role="group">
+                        <button type="button" class="btn ${entry.role === "kp" ? "btn-primary" : "btn-outline-secondary"}" data-supplement-role="kp">给 KP</button>
+                        <button type="button" class="btn ${entry.role === "player" ? "btn-primary" : "btn-outline-secondary"}" data-supplement-role="player">给玩家</button>
+                    </div>
+                    <button type="button" class="btn btn-sm btn-outline-danger" data-supplement-remove>移除</button>
+                </div>`).join("");
+                if (emptyEl) emptyEl.hidden = entries.length > 0;
+            };
+            const finish = (value: { files: File[]; roles: ScenarioSupplementRole[] } | "skip" | "cancel") => {
+                if (settled) return;
+                settled = true;
+                instance.hide();
+                resolve(value);
+            };
+            // 选文件：逐份追加并按文件名推断角色，同时按后端同一套上限提前拦一次，
+            // 免得用户传完几百 MB 才收到 400。
+            inputEl?.addEventListener("change", () => {
+                const picked = Array.from(inputEl.files || []);
+                inputEl.value = "";
+                showError("");
+                const rejected: string[] = [];
+                for (const file of picked) {
+                    if (!file.name) continue;
+                    if (entries.some((entry) => entry.file.name === file.name && entry.file.size === file.size)) continue;
+                    if (entries.length >= SCENARIO_SUPPLEMENT_MAX_FILES) {
+                        rejected.push(`补充材料最多 ${SCENARIO_SUPPLEMENT_MAX_FILES} 份，「${file.name}」未加入`);
+                        continue;
+                    }
+                    if (file.size > SCENARIO_SUPPLEMENT_MAX_BYTES) {
+                        rejected.push(`「${file.name}」超过 ${SCENARIO_SUPPLEMENT_MAX_BYTES / 1024 / 1024} MB，未加入`);
+                        continue;
+                    }
+                    if (totalBytes() + file.size > SCENARIO_SUPPLEMENT_TOTAL_BYTES) {
+                        rejected.push(`补充材料总大小不能超过 ${SCENARIO_SUPPLEMENT_TOTAL_BYTES / 1024 / 1024} MB，「${file.name}」未加入`);
+                        continue;
+                    }
+                    entries.push({ file, role: scenarioSupplementRoleFromName(file.name) });
+                }
+                renderRows();
+                if (rejected.length) showError(rejected.join("；"));
+            });
+            // 行内操作：切换可见对象 / 移除该份材料（用事件委托，重渲染后仍然有效）。
+            listEl.addEventListener("click", (event) => {
+                const target = event.target as HTMLElement;
+                const row = target.closest<HTMLElement>("[data-supplement-index]");
+                if (!row) return;
+                const index = Number.parseInt(row.dataset.supplementIndex || "", 10);
+                const entry = entries[index];
+                if (!entry) return;
+                const roleButton = target.closest<HTMLButtonElement>("[data-supplement-role]");
+                if (roleButton) {
+                    entry.role = roleButton.dataset.supplementRole === "kp" ? "kp" : "player";
+                    renderRows();
+                    return;
+                }
+                if (target.closest<HTMLElement>("[data-supplement-remove]")) {
+                    entries.splice(index, 1);
+                    renderRows();
+                }
+            });
+            modal.querySelectorAll<HTMLElement>("[data-supplement-action]").forEach((button) => button.addEventListener("click", () => {
+                const action = button.dataset.supplementAction;
+                // 没选文件时「开始导入」与「跳过」完全等价：不往请求里加任何补充材料字段。
+                if (action === "cancel") finish("cancel");
+                else if (action === "skip" || entries.length === 0) finish("skip");
+                else finish({ files: entries.map((entry) => entry.file), roles: entries.map((entry) => entry.role) });
+            }));
+            modal.addEventListener("hidden.bs.modal", () => { modal.remove(); if (!settled) resolve("cancel"); });
+            renderRows();
+            instance.show();
+        });
+    }
+
     showImportChoice(): Promise<"edit" | "direct" | "ai" | "cancel"> {
         return new Promise((resolve) => {
             const modal = document.createElement("div");

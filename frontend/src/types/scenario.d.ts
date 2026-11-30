@@ -1,6 +1,10 @@
 type ScenarioTriggerContentMode = "text" | "richtext" | "image" | "file";
 type TriggerResourceType = "image" | "video" | "audio" | "richtext" | "file";
 type TriggerVisibility = "kp_only" | "player_visible";
+/** 补充材料的可见对象：给 KP（含剧透）还是给玩家（handout）。 */
+type ScenarioSupplementRole = "kp" | "player";
+/** 补充材料的选择结果：跳过、取消，或逐份文件与实际角色。 */
+type ScenarioSupplementSelection = { files: File[]; roles: ScenarioSupplementRole[] } | "skip" | "cancel";
 
 interface ResourceRef {
     type: TriggerResourceType;
@@ -233,7 +237,7 @@ interface ScenarioModel {
     convertScript(text: string, title?: string): Promise<ScenarioInput>;
     convertScriptFile(file: File, title?: string): Promise<ScenarioInput>;
     getKnowledgeStats(id: number): Promise<{ scenario_id: number; version: string; vector_count: number; path: string; backend: string }>;
-    createImportJob(formData: FormData, onProgress?: (value: number) => void): Promise<ScenarioImportStart>;
+    createImportJob(formData: FormData, onProgress?: (value: number) => void, supplements?: File[], supplementRoles?: ScenarioSupplementRole[]): Promise<ScenarioImportStart>;
     importBundle(file: File): Promise<ScenarioImportStart & { preview: ScenarioInput }>;
     /** 下载剧本包 zip（剧本 + 图谱 + 资产）；返回 blob 与建议文件名。 */
     downloadScenarioPackage(id: number | string): Promise<{ blob: Blob; filename: string }>;
@@ -309,6 +313,8 @@ interface ScenarioView {
     previewScenario(scenario: Scenario, knowledge?: { vector_count?: number; path?: string; backend?: string }): void;
     showImportEntryChoice(): Promise<"document" | "bundle" | "world" | "cancel">;
     showImportChoice(): Promise<"edit" | "direct" | "ai" | "cancel">;
+    /** 补充材料弹窗：主剧本 + 若干补充文件，逐份选择「给 KP / 给玩家」。 */
+    showSupplementPicker(mainFile: File): Promise<ScenarioSupplementSelection>;
     showDirectImportMetadata(defaults: { title: string; creator: string }): Promise<{ title: string; author: string; creator: string; playerCount: number; description: string; autoPublish: boolean } | null>;
     showImportReview(preview: ScenarioInput, job: ScenarioImportJob): Promise<{ title: string; author: string; playerCount: number; notes: string } | null>;
     getFormData(): ScenarioInput;

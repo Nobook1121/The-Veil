@@ -302,6 +302,45 @@ h1, h2, h3, h4, h5, h6 {
     margin-right: 12px;
 }
 
+/* 单条 KP 回复的评价按钮：小号胶囊，默认低干扰，选中后高亮（复用主题强调色） */
+.message-feedback {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+}
+
+.message-feedback-button {
+    appearance: none;
+    border: 1px solid var(--theme-border-subtle);
+    background: transparent;
+    color: var(--theme-text-muted);
+    font-family: inherit;
+    font-size: var(--theme-font-size-xs);
+    line-height: 1.5;
+    padding: 1px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.message-feedback-button:hover,
+.message-feedback-button:focus-visible {
+    color: var(--theme-text-primary);
+    border-color: var(--theme-accent-primary);
+}
+
+.message-feedback-button.is-active {
+    background: var(--theme-accent-primary);
+    border-color: var(--theme-accent-primary);
+    color: var(--theme-text-inverse);
+}
+
+.message-feedback.is-pending {
+    opacity: 0.65;
+}
+
 .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4, .markdown-body h5, .markdown-body h6 {
     margin-top: 0.6em;
     margin-bottom: 0.3em;
