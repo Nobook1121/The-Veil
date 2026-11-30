@@ -57,6 +57,11 @@ class Dnd5ePlugin:
         self.combat.effects = self.effects
         # KP 提示词片段与（当前为空的）专属工具声明；核心只负责拼接。
         self.tools = Dnd5eTools()
+        # 角色卡导入能力：先只登记「站内角色卡 JSON」占位——5e 卡解析器（Foundry
+        # dnd5e JSON / 官方角色卡 PDF 等）后续批次实现，接口与发现链路先通。
+        from dnd5e_plugin.character_import import declaration as _character_import
+
+        self.character_import = _character_import()
         # 骰型声明：前端骰桌按此渲染 d20，并高亮自然 1/20。
         self.dice = {
             "type": "d20",
