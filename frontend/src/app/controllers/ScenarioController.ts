@@ -7,6 +7,8 @@ class ScenarioController {
     private readonly importJobStates = new Map<string, string>();
     /** 正在打开审核弹窗的任务，防止前台轮询与后台轮询重复弹窗。 */
     private readonly reviewingJobs = new Set<string>();
+    /** 导入剧本包前选定的规则集；null 表示还没选过（下次上传前要补弹选择框）。 */
+    private pendingBundleRuleset: string | null = null;
 
     constructor() {
         this.model = new ScenarioModel();
@@ -75,6 +77,7 @@ class ScenarioController {
             onImportScenarioDocumentClick: () => this.onImportScenarioDocumentClick(),
             onImportScenarioDocument: (file) => this.onImportScenarioDocumentV2(file),
             onImportScenarioBundle: (file) => this.onImportScenarioBundle(file),
+            onImportScenarioArchive: (file) => this.onImportScenarioArchive(file),
             onSaveScenario: () => this.onSaveScenario(),
             onSaveDraft: () => this.onSaveDraft(),
             onDiscardDraft: () => this.onDiscardDraft(),
@@ -134,32 +137,220 @@ class ScenarioController {
             await this.onImportScenarioDocumentClick();
             return;
         }
+        if (choice === "archive") {
+            await this.onImportScenarioArchiveClick();
+            return;
+        }
+        // 剧本包：先选规则集，再选文件（顺序不能反——房间靠选中的规则集挑插件）。
+        const selection = await this.pickBundleRuleset();
+        if (!selection) return;
+        this.pendingBundleRuleset = selection.ruleset;
         inputElement("importScenarioFile")?.click();
     }
 
+    /** 弹「导入剧本包」的规则集选择框；null 表示用户取消。 */
+    private pickBundleRuleset(): Promise<ScenarioBundleImportSelection | null> {
+        return this.view.showBundleImportRulesetChoice(() => this.model.listScenarioImportRulesets());
+    }
+
     private async onImportScenarioDocumentClick(): Promise<void> {
+        if (!(await this.prepareDocumentImport("请先完成或舍弃当前草稿，再导入新的剧本文档"))) return;
+        inputElement("importScenarioDocumentFile")?.click();
+    }
+
+    /** 素材包（zip/7z）与单文档导入共用同一套前置检查：没有冲突草稿才可以往下走。 */
+    private async onImportScenarioArchiveClick(): Promise<void> {
+        if (!(await this.prepareDocumentImport("请先完成或舍弃当前草稿，再导入新的素材包"))) return;
+        inputElement("importScenarioArchiveFile")?.click();
+    }
+
+    /**
+     * 文档 / 素材包导入共用的前置检查：确认没有会冲突的编辑器草稿，并退出编辑态。
+     *
+     * 返回 `false` 表示不要继续（用户取消，或得先去处理草稿）。
+     */
+    private async prepareDocumentImport(conflictMessage: string): Promise<boolean> {
         window.setCurrentEditingScenarioId?.(null);
         try {
             const draft = await this.model.loadDraft();
             if (draft) {
                 const draftAction = await this.view.showDraftPrompt();
-                if (draftAction === "cancel") return;
+                if (draftAction === "cancel") return false;
                 if (draftAction === "continue") {
                     this.view.openCreateModal();
                     this.view.fillDraftData?.(draft);
-                    this.view.showMessage("请先完成或舍弃当前草稿，再导入新的剧本文档");
-                    return;
+                    this.view.showMessage(conflictMessage);
+                    return false;
                 }
                 await this.model.discardDraft();
             }
         } catch (error) {
             console.warn("加载剧本草稿失败", error);
         }
-        inputElement("importScenarioDocumentFile")?.click();
+        return true;
+    }
+
+    /**
+     * 导入素材包（zip/7z）：站内解压 → 认主剧本 → 其余文件按类型归位 → 走既有导入链路。
+     *
+     * 分两次请求，但压缩包只上传一次：第一次带 `select=1`，只解压并拿回主文档候选与
+     * 文件清单；第二次带同一个 `job` 提交 `main` + 补充材料清单 + 模式与剧本信息。
+     * 几百 MB 的原始模组包因此不会被「先选后传」传两遍，解压结果也留在任务目录里。
+     */
+    private async onImportScenarioArchive(file: File): Promise<void> {
+        const lower = file.name.toLowerCase();
+        if (!lower.endsWith(".zip") && !lower.endsWith(".7z")) {
+            this.view.showMessage("素材包仅支持 .zip 与 .7z；单份文档请用「导入剧本文档」", true);
+            return;
+        }
+        const fallbackTitle = file.name.replace(/\.[^.]+$/, "") || "Imported scenario";
+        this.view.showConversionProgress(file.name, true);
+        this.view.setImportProgressHandlers(null);
+        this.view.updateConversionProgress(0, "active", "正在解压素材包");
+
+        let selection: ScenarioArchiveSelection;
+        try {
+            const selecting = new FormData();
+            selecting.append("file", file, file.name);
+            selecting.append("select", "1");
+            selection = await this.model.selectArchivePackage(selecting, (value) => {
+                this.view.updateConversionProgress(0, "active", `已上传 ${Math.round(value)}%`);
+            });
+        } catch (error) {
+            this.view.updateConversionProgress(1, "error", scenarioErrorMessage(error));
+            await new Promise((resolve) => window.setTimeout(resolve, 500));
+            this.view.closeConversionProgress();
+            this.view.showMessage(`素材包解压失败：${scenarioErrorMessage(error)}`, true);
+            return;
+        }
+        this.view.updateConversionProgress(0, "complete", "解压完成");
+
+        let main = selection.candidates[0]?.path || "";
+        if (!main) {
+            this.view.closeConversionProgress();
+            this.view.showMessage("素材包里没有找到主剧本文档", true);
+            return;
+        }
+        if (selection.candidates.length > 1) {
+            const picked = await this.view.showArchiveMainPicker(selection.candidates);
+            if (!picked) {
+                this.view.closeConversionProgress();
+                this.view.showMessage("已取消：解压结果留在后台任务里，重新上传同一个包即可继续");
+                return;
+            }
+            main = picked;
+        }
+
+        const remaining = selection.files.filter((entry) => entry.path !== main);
+        const supplementChoice = await this.view.showArchiveSupplementPicker(remaining);
+        if (supplementChoice === "cancel") {
+            this.view.closeConversionProgress();
+            this.view.showMessage("已取消：解压结果留在后台任务里，重新上传同一个包即可继续");
+            return;
+        }
+
+        const choice = await this.view.showImportChoice();
+        if (choice === "cancel") {
+            this.view.closeConversionProgress();
+            return;
+        }
+        if (choice === "edit") {
+            // 素材包会产出补充材料与预设人物卡，而审核草稿流程只转换单份文档，挂不了它们。
+            this.view.closeConversionProgress();
+            this.view.showMessage("「生成审核草稿」只处理单份文档；素材包请选择直接导入或 AI 全链路导入", true);
+            return;
+        }
+        const suggestedTitle = main.split("/").pop()?.replace(/\.[^.]+$/, "") || fallbackTitle;
+        const metadata = await this.view.showDirectImportMetadata({
+            title: suggestedTitle,
+            creator: window.currentUser?.username || "",
+        });
+        if (!metadata) {
+            this.view.closeConversionProgress();
+            return;
+        }
+
+        const foreground = { active: true };
+        let jobId = selection.jobId;
+        this.view.setImportProgressHandlers({
+            onBackground: () => {
+                foreground.active = false;
+                this.view.closeConversionProgress();
+                this.view.setImportProgressHandlers(null);
+                this.view.showMessage("导入已转入后台，可继续使用其它页面；完成后会在剧本页提示你");
+                void this.refreshImportJobs();
+            },
+            onCancel: async () => {
+                foreground.active = false;
+                try {
+                    if (jobId) await this.model.cancelImportJob(jobId);
+                } catch (error) {
+                    this.view.showMessage(`取消导入失败：${scenarioErrorMessage(error)}`, true);
+                }
+                this.view.closeConversionProgress();
+                this.view.setImportProgressHandlers(null);
+                this.view.showMessage("已请求取消导入；已完成的阶段会保留，重试时可复用");
+                void this.refreshImportJobs();
+            },
+        });
+        try {
+            this.view.updateConversionProgress(1, "active", choice === "ai" ? "正在通读剧本" : "正在整理素材");
+            const submitting = new FormData();
+            submitting.append("job", selection.jobId);
+            submitting.append("main", main);
+            submitting.append("mode", choice);
+            submitting.append("vision", supplementChoice.vision ? "on" : "off");
+            submitting.append("supplements", JSON.stringify(supplementChoice.supplements));
+            submitting.append("supplement_roles", JSON.stringify(supplementChoice.roles));
+            submitting.append("title", metadata.title);
+            submitting.append("author", metadata.author);
+            submitting.append("creator", metadata.creator);
+            submitting.append("playerCount", String(metadata.playerCount));
+            submitting.append("description", metadata.description);
+            submitting.append("autoPublish", metadata.autoPublish ? "1" : "");
+            const started = await this.model.startArchiveImport(submitting);
+            jobId = started.jobId;
+            const finished = await this.model.waitForImportJob(started.jobId, (progress) => {
+                this.importJobStates.set(progress.id, progress.status);
+                if (foreground.active) this.view.updateImportJobProgress(progress);
+            });
+            this.view.setImportProgressHandlers(null);
+            if (foreground.active) {
+                this.view.updateConversionProgress(3, "complete", "知识库与图谱已就绪");
+                this.view.closeConversionProgress();
+            }
+            await this.refreshImportJobs();
+            if (finished.status === "published") {
+                await this.model.loadScenarios();
+                this.renderScenarioList();
+                this.view.showMessage(`素材包已导入并自动发布：${finished.metadata?.title || metadata.title}`);
+            } else if (foreground.active) {
+                await this.reviewImportJob(finished);
+            } else {
+                this.view.showMessage(`后台导入完成：${finished.metadata?.title || metadata.title}，可在剧本页顶部审核并发布`);
+            }
+        } catch (error) {
+            this.view.setImportProgressHandlers(null);
+            foreground.active = false;
+            this.view.updateConversionProgress(1, "error", scenarioErrorMessage(error));
+            await new Promise((resolve) => window.setTimeout(resolve, 500));
+            this.view.closeConversionProgress();
+            this.view.showMessage(`素材包导入失败：${scenarioErrorMessage(error)}`, true);
+            void this.refreshImportJobs();
+        }
     }
 
     /** 导入剧本包（zip 或 JSON）：不调用 AI，校验、还原后直接发布。 */
     private async onImportScenarioBundle(file: File): Promise<void> {
+        // 规则集只对紧接着的这一次上传生效；从「导入剧本文档」入口拖进来的 .zip/.json
+        // 没走过入口弹窗，这里补一次选择——取消即中止，不让它悄悄落到默认规则集。
+        let ruleset = this.pendingBundleRuleset;
+        this.pendingBundleRuleset = null;
+        if (ruleset === null) {
+            const selection = await this.pickBundleRuleset();
+            if (!selection) return;
+            ruleset = selection.ruleset;
+        }
         if (file.name.toLowerCase().endsWith(".zip")) {
             this.view.showMessage("已识别为剧本包，直接导入（不经过 AI 分析）");
         }
@@ -167,7 +358,7 @@ class ScenarioController {
         this.view.setImportProgressHandlers(null);
         this.view.updateConversionProgress(0, "active", "正在校验剧本包");
         try {
-            const started = await this.model.importBundle(file);
+            const started = await this.model.importBundle(file, ruleset);
             const finished = await this.model.waitForImportJob(started.jobId, (progress) => this.view.updateImportJobProgress(progress));
             const scenario = await this.model.publishImport(started.scriptId || finished.script_id, started.jobId);
             this.view.updateConversionProgress(3, "complete", "剧本包已导入并发布");

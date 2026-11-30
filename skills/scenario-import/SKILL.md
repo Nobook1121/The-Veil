@@ -145,7 +145,11 @@ python scripts/build_package.py 剧本名.veil-scenario.json \
 
 ### 阶段 4：KP 侧资料怎么落盘
 
-- **带标注的地图**：识图输出「有哪些房间/区域、互相怎么连」，然后**同时**做两件事：
+> **先判断这份材料到底给谁。** 默认是**给玩家**（`public` / `audience: player` + 触发器）；
+> 只有文件名或内容明确写着 KP/主持人/答案/真相/带标注，才按下面这套 KP 侧规则处理。
+> 一张「玩家版地图」应该被做成 handout + 触发器，而不是 kp_only 模块。
+
+- **带标注的地图（确认为 KP 侧）**：识图输出「有哪些房间/区域、互相怎么连」，然后**同时**做两件事：
   1. 写进 `narrative` 图谱：每个房间/区域一个 `location`（或 `area`）节点，连通用 `adjacent`，
      隐藏通道/暗门用 `portal` 并写 `condition`；
   2. 生成一条 `visibility: "kp_only"` 的说明模块（`module_type: "background"` 或 `"custom"`），

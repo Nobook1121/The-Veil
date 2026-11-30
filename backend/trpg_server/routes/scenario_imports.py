@@ -6,16 +6,21 @@ from pathlib import Path
 from flask import Blueprint, Response, current_app, request, session
 from trpg_server.logging_config import log_access_denied, log_user_action, user_action_text
 from trpg_server.responses import error_response, success_response
+from trpg_server.ruleset import RulesetSelectionError, builtin_registry
 from trpg_server.scenario_import_jobs import public_job_payload, submit_import_job
 from trpg_server.scenario_documents import validate_scenario_upload, ScenarioDocumentError
 from trpg_server.scenario_bundle import BundleError, build_narrative, normalize_bundle, scenario_from_result
 from trpg_server.scenario_import_publish import publish_import_job
 from trpg_server.scenario_package import (
+    RULESET_MISMATCH_CODE,
     PackageError,
+    RulesetMismatchError,
     is_scenario_package,
     next_available_script_id,
     parse_scenario_package,
     prepare_package_scenario,
+    resolve_import_ruleset,
+    scenario_ruleset_id,
     stage_package_assets,
 )
 from trpg_server.scenario_store import (
@@ -76,6 +81,65 @@ def _script_chunks(descriptor, record):
     version = record.get("scenario_version") or "1.0.0"
     chunks = load_knowledge_index(descriptor, version)
     return version, chunks or build_knowledge_chunks(record)
+
+
+@bp.get("/api/scenario-import/rulesets")
+def list_scenario_import_rulesets():
+    """剧本包导入可选的规则集（轻量版，只给 id / 显示名 / 是否可用）。
+
+    角色卡导入另有一套「规则集 + 格式」的声明接口（``/api/character-import/formats``）；
+    剧本包本身只关心规则集归属，多一个格式维度只会让弹窗白填两列。
+    """
+    if (e := _login()): return e
+    registry = builtin_registry()
+    items = []
+    for ruleset_id in registry.ids():
+        plugin = registry.get(ruleset_id)
+        items.append(
+            {
+                "id": ruleset_id,
+                "label": str(getattr(plugin, "display_name", "") or ruleset_id),
+                "available": plugin is not None,
+            }
+        )
+    return success_response(items, "Scenario import rulesets loaded")
+
+
+def _requested_ruleset() -> tuple[str, Response | None]:
+    """本次导入选择的规则集 id；空串表示「不指定」。
+
+    表单（multipart 上传）与 JSON body 都接受 ``ruleset``（也兼容 ``ruleset_id``）。
+    选择了未注册 / 不可用的规则集直接 400，原因原样返回——不在导入过程中静默换成默认。
+    """
+    raw = ""
+    # 只在真是表单请求时读 form：JSON 请求体要留给后面的 get_json，不必冒险读两次。
+    if request.mimetype in {"multipart/form-data", "application/x-www-form-urlencoded"}:
+        raw = str(request.form.get("ruleset") or request.form.get("ruleset_id") or "").strip()
+    if not raw:
+        payload = request.get_json(silent=True)
+        if isinstance(payload, dict):
+            raw = str(payload.get("ruleset") or payload.get("ruleset_id") or "").strip()
+    if not raw:
+        return "", None
+    try:
+        builtin_registry().assert_selectable(raw)
+    except RulesetSelectionError as exc:
+        return "", error_response(
+            exc.message or f"规则集不可用：{raw}",
+            400,
+            exc.reason_code or "ruleset_unavailable",
+        )
+    return raw.lower(), None
+
+
+def _resolve_package_ruleset(packaged: str, selected: str):
+    """包内声明 / 用户所选 / 站点默认三者的裁决；失败时返回 ``(None, 错误响应)``。"""
+    try:
+        return resolve_import_ruleset(packaged, selected), None
+    except RulesetMismatchError as exc:
+        return None, error_response(str(exc), 400, RULESET_MISMATCH_CODE)
+    except RuntimeError as exc:  # 没有任何可用规则集插件：部署问题，给可读 400
+        return None, error_response(str(exc), 400, "ruleset_unavailable")
 
 @bp.post("/api/scripts/import")
 def create_import():
@@ -153,16 +217,25 @@ def list_imports():
         jobs.append(payload)
     return success_response(jobs)
 
-def _import_scenario_package(raw: bytes, filename: str):
+def _import_scenario_package(raw: bytes, filename: str, selected_ruleset: str = ""):
     """导入 ``.veil-scenario.zip`` 剧本包：还原剧本/图谱/资产，不调用 AI。
 
     与普通导入一样落成一个「已完成」的导入任务，再由现有的发布接口落盘；
     这样前端不需要为剧本包单独实现一条发布链路。
+
+    ``selected_ruleset`` 是前端先选好的规则集：包内声明的规则集与它冲突时直接
+    400（不静默覆盖），包内没声明时用它写入，两边都没有才落到站点默认规则集。
     """
     try:
         package = parse_scenario_package(raw)
     except PackageError as exc:
         return error_response(str(exc), 400, "Invalid scenario package")
+    decision, ruleset_error = _resolve_package_ruleset(
+        scenario_ruleset_id(package.scenario),
+        selected_ruleset,
+    )
+    if ruleset_error is not None:
+        return ruleset_error
     root = _scenarios_root()
     script_id = next_available_script_id(root, int(time.time() * 1000))
     scenario, narrative = prepare_package_scenario(
@@ -170,7 +243,17 @@ def _import_scenario_package(raw: bytes, filename: str):
         script_id=script_id,
         username=str(session.get("username") or ""),
         owner_id=session.get("user_id"),
+        ruleset_id=decision.ruleset_id,
     )
+    # 剧本包分支以前不生成导入报告，用户看不到「这次导入了什么」；这里与其它导入
+    # 通道共用同一份报告，并把规则集的来源写进去（含落到默认规则集时的说明）。
+    from trpg_server.scenario_triggers import build_import_report
+
+    import_report = build_import_report(scenario, narrative=narrative)
+    if decision.note:
+        import_report["notes"] = [*import_report["notes"], decision.note]
+    import_report["ruleset"] = decision.to_dict()
+    scenario["import_report"] = import_report
     store = _store()
     metadata = {
         "title": str(scenario.get("title") or Path(filename).stem),
@@ -179,6 +262,7 @@ def _import_scenario_package(raw: bytes, filename: str):
         "playerCount": str(scenario.get("playerCount") or 1),
         "description": str(scenario.get("notes") or scenario.get("description") or ""),
         "mode": "package",
+        "ruleset_id": decision.ruleset_id,
     }
     job = store.create(owner_id=str(session["user_id"]), filename=filename, metadata=metadata)
     store.update(
@@ -188,10 +272,13 @@ def _import_scenario_package(raw: bytes, filename: str):
         current_stage="done",
         progress=100,
         stage_progress=100,
+        import_report=import_report,
         stage_meta={
             "mode": "package",
             "package_version": package.manifest.get("version"),
             "asset_count": len(package.assets),
+            "ruleset_id": decision.ruleset_id,
+            "ruleset_source": decision.source,
         },
     )
     store.save_intermediate(job["id"], "preview", scenario)
@@ -204,12 +291,33 @@ def _import_scenario_package(raw: bytes, filename: str):
         用户ID=session.get("user_id"),
         剧本ID=script_id,
         资产数=len(package.assets),
+        规则集=decision.ruleset_id,
     )
     return success_response(
         {"jobId": job["id"], "scriptId": script_id, "preview": scenario},
         "Scenario package imported",
         201,
     )
+
+
+def _bundle_asset_references(bundle: dict) -> int:
+    """数一遍这份纯 JSON 剧本包里有几处 `asset` 引用。
+
+    `.veil-scenario.json` 只能带路径、带不了文件本身；如果它引用了素材却没有随包的
+    zip，触发器附件会在发布时丢失。数出来是为了在导入时明确提醒改用 zip。
+    """
+    def _count(value):
+        if isinstance(value, dict):
+            return (1 if value.get("asset") else 0) + sum(_count(item) for item in value.values())
+        if isinstance(value, list):
+            return sum(_count(item) for item in value)
+        return 0
+
+    total = 0
+    for module in bundle.get("modules") or []:
+        total += _count(module)
+    total += _count(bundle.get("triggers") or [])
+    return total
 
 
 @bp.post("/api/scripts/import/bundle")
@@ -221,8 +329,14 @@ def import_bundle():
     - ``.veil-scenario.zip`` 剧本包（含 manifest/scenario/narrative/assets）：
       走「包导入」分支，不经过 AI，只做校验、id 分配与资产还原；
     - ``.veil-scenario.json`` 剧本包 JSON：不重新调用 AI，只做校验与修复。
+
+    可选字段 ``ruleset``（规则集 id，缺省表示不指定）：包内 ``scenario.ruleset_id``
+    与它冲突时返回 400 并说明双方；包内缺失时用它写入；两边都没有才用站点默认
+    规则集，并在导入报告里留一条 note。
     """
     if (e := _login()): return e
+    selected_ruleset, ruleset_error = _requested_ruleset()
+    if ruleset_error is not None: return ruleset_error
     uploaded = request.files.get("file")
     payload = request.get_json(silent=True)
     if uploaded:
@@ -234,7 +348,7 @@ def import_bundle():
         # 以 PK 魔数判断（而不是只看扩展名）：不是剧本包的 zip 也要给出「缺 manifest」
         # 这类可读错误，而不是含糊的 JSON 解析失败。
         if is_scenario_package(raw) or raw.startswith(b"PK"):
-            return _import_scenario_package(raw, filename)
+            return _import_scenario_package(raw, filename, selected_ruleset)
         try:
             payload = json.loads(raw.decode("utf-8-sig"))
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -259,6 +373,12 @@ def import_bundle():
         )
     if narrative is None or not narrative.nodes:
         return error_response("剧本包没有任何图谱节点", 400, "Empty nodes")
+    # 归一化会重建 scenario 字段，包里的 ruleset_id 在 result.data 里已经没了，
+    # 必须从原始 bundle 读，才能和包内声明的规则集做一致性校验。
+    bundle_scenario = bundle.get("scenario") if isinstance(bundle.get("scenario"), dict) else {}
+    decision, ruleset_error = _resolve_package_ruleset(scenario_ruleset_id(bundle_scenario), selected_ruleset)
+    if ruleset_error is not None:
+        return ruleset_error
     metadata = {
         "title": title or result.data["scenario"].get("title") or Path(filename).stem,
         "author": str(result.data["scenario"].get("author") or ""),
@@ -266,19 +386,32 @@ def import_bundle():
         "playerCount": str(result.data["scenario"].get("playerCount") or 1),
         "description": str(result.data["scenario"].get("notes") or ""),
         "mode": "bundle",
+        "ruleset_id": decision.ruleset_id,
     }
     job = _store().create(owner_id=str(session["user_id"]), filename=filename, metadata=metadata)
     scenario = scenario_from_result(result)
     scenario["id"] = job["script_id"]
     scenario["scenario_version"] = "1.0.0"
     scenario["import_mode"] = "ai"
+    # 与包导入同一条规则：包内声明 > 用户所选 > 站点默认。归一化会把 ruleset_id
+    # 从 scenario 里丢掉，所以最终值在这里显式写回。
+    scenario.pop("rulesetId", None)
+    scenario["ruleset_id"] = decision.ruleset_id
     scenario["import_exclusions"] = result.data.get("exclusions") or []
     scenario["conversion"] = {
         "version": 5,
         "source_preserved": True,
         "document_import": True,
         "bundle_import": True,
-        "warnings": result.warnings,
+        "warnings": [
+            *result.warnings,
+            *(
+                [f"这份 JSON 剧本包引用了 {_bundle_asset_references(bundle)} 处素材文件，"
+                 "但 JSON 带不了文件本身，触发器附件会在发布时缺失；请改用 .veil-scenario.zip 交付。"]
+                if _bundle_asset_references(bundle)
+                else []
+            ),
+        ],
         "repair": repair.to_dict() if repair else {},
         "stages": ["bundle", "triggers", "normalize", "graph", "embed"],
     }
@@ -308,16 +441,29 @@ def import_bundle():
         triggers_failed=bool(result.data.get("triggers_failed")),
         warnings=result.warnings,
     )
+    if decision.note:
+        import_report["notes"] = [*import_report["notes"], decision.note]
+    import_report["ruleset"] = decision.to_dict()
     scenario["import_report"] = import_report
     _store().save_intermediate(job["id"], "bundle", result.payload())
     _store().save_intermediate(job["id"], "narrative", narrative.to_dict())
     _store().save_intermediate(job["id"], "preview", scenario)
-    _store().update(job["id"], status="done", current_stage="done", progress=100, stage_progress=100, preview=scenario, import_report=import_report, stage_meta={"mode": "bundle"})
+    _store().update(
+        job["id"],
+        status="done",
+        current_stage="done",
+        progress=100,
+        stage_progress=100,
+        preview=scenario,
+        import_report=import_report,
+        stage_meta={"mode": "bundle", "ruleset_id": decision.ruleset_id, "ruleset_source": decision.source},
+    )
     log_user_action(
         logger,
         user_action_text(session.get("username"), "导入了剧本包"),
         用户ID=session.get("user_id"),
         剧本ID=job["script_id"],
+        规则集=decision.ruleset_id,
     )
     return success_response({"jobId": job["id"], "scriptId": job["script_id"], "preview": scenario}, "Bundle imported", 201)
 

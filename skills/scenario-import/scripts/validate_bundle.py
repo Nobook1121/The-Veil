@@ -623,7 +623,7 @@ def _normalize_trigger(
             issue(
                 "error",
                 where,
-                f"引用的 scene_id/module_id「{declared}」不存在（剧本里没有这个模块），这条已丢弃",
+                f"引用的 scene_id/module_id「{declared}」不存在（这里要填**模块 id**，不是模块的 scene_id 字段），这条已丢弃",
             )
             return None
         raw_condition = raw.get("condition") if isinstance(raw.get("condition"), dict) else {}

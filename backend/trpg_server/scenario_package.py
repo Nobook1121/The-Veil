@@ -77,6 +77,104 @@ class PackageError(ValueError):
     """剧本包无法导出/导入；``message`` 直接展示给用户。"""
 
 
+# 包内规则集与所选规则集冲突时的错误码（路由层转成 400）。
+RULESET_MISMATCH_CODE = "scenario_ruleset_mismatch"
+
+
+class RulesetMismatchError(PackageError):
+    """剧本包声明的规则集与本次导入选择的规则集不一致。
+
+    这里刻意不「安静地用所选覆盖」：房间是按 ``scenario.ruleset_id`` 选插件的，
+    覆盖会让人以为剧本按所选规则书跑，实际内容/人物卡/检定却属于另一套规则。
+    拒绝并同时报出「包里是什么」与「你选的是什么」，由用户改选或换包。
+    """
+
+    def __init__(self, packaged_id: str, selected_id: str) -> None:
+        self.packaged_id = packaged_id
+        self.selected_id = selected_id
+        self.packaged_label = ruleset_label(packaged_id)
+        self.selected_label = ruleset_label(selected_id)
+        super().__init__(
+            f"剧本包声明的规则集是「{self.packaged_label}」（{packaged_id}），"
+            f"本次导入选择的却是「{self.selected_label}」（{selected_id}）；"
+            "两者不一致，已拒绝导入。请改选与剧本包一致的规则集后重新导入。"
+        )
+
+
+@dataclass(frozen=True)
+class RulesetDecision:
+    """本次包导入最终采用的规则集与它来自哪里。"""
+
+    ruleset_id: str
+    label: str
+    # package：沿用包内声明；selected：包内没声明，用用户所选；default：两边都没有。
+    source: str
+    # 需要写进导入报告的说明（只在水位落到默认规则集时非空）。
+    note: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.ruleset_id, "label": self.label, "source": self.source}
+
+
+def normalize_ruleset_id(value: Any) -> str:
+    """规则集 id 统一成小写去空白，比较时不吃大小写/空格差异。"""
+    return str(value or "").strip().lower()
+
+
+def ruleset_label(ruleset_id: str) -> str:
+    """规则集显示名；注册表查不到（外部包写了自造 id）时退回 id 本身。"""
+    key = normalize_ruleset_id(ruleset_id)
+    if not key:
+        return ""
+    from trpg_server.ruleset import builtin_registry
+
+    plugin = builtin_registry().get(key)
+    return str(getattr(plugin, "display_name", "") or key)
+
+
+def scenario_ruleset_id(scenario: Mapping[str, Any] | None) -> str:
+    """剧本记录里的规则集（兼容旧的 camelCase 写法）。"""
+    data = scenario if isinstance(scenario, Mapping) else {}
+    return normalize_ruleset_id(data.get("ruleset_id") or data.get("rulesetId"))
+
+
+def resolve_import_ruleset(
+    packaged_ruleset_id: Any = "",
+    selected_ruleset_id: Any = "",
+) -> RulesetDecision:
+    """决定包导入用哪个规则集：包内声明 > 用户所选 > 站点默认。
+
+    - 包内有声明且与所选不一致 → :class:`RulesetMismatchError`（不静默覆盖）；
+    - 只有包内有 → 用包内；
+    - 只有所选有 → 用所选；
+    - 两者都没有 → 站点默认规则集，并给一条可核对的 note。
+
+    没有任何可用规则集插件时 ``default_ruleset_id`` 抛 ``RuntimeError``，由路由
+    转成可读 400；本函数不吞掉它——那属于部署问题，不该伪装成成功导入。
+    """
+    packaged = normalize_ruleset_id(packaged_ruleset_id)
+    selected = normalize_ruleset_id(selected_ruleset_id)
+    if packaged and selected and packaged != selected:
+        raise RulesetMismatchError(packaged, selected)
+    if packaged:
+        return RulesetDecision(packaged, ruleset_label(packaged), "package")
+    if selected:
+        return RulesetDecision(selected, ruleset_label(selected), "selected")
+    from trpg_server.ruleset import default_ruleset_id
+
+    default_id = default_ruleset_id()
+    label = ruleset_label(default_id)
+    return RulesetDecision(
+        default_id,
+        label,
+        "default",
+        note=(
+            f"剧本包里没有声明规则集，已按站点默认规则集「{label}」导入；"
+            "如果这个剧本其实属于别的规则书，请在剧本设置里改 ruleset_id 后再开房。"
+        ),
+    )
+
+
 @dataclass
 class ScenarioPackage:
     """解析后的剧本包内容（全部在内存里，不落临时文件）。"""
@@ -225,6 +323,20 @@ def build_scenario_package(
         raw_narrative = loaded
 
     scenario = rewrite_outbound_assets(raw_scenario, storage_name)
+    # 规则集归属必须进包：房间靠 ``scenario.ruleset_id`` 选插件，包里丢了这个字段
+    # 导回去只能落到站点默认规则集，规则书不对房间就跑不起来。历史剧本缺该字段
+    # （或写成 camelCase）时，导出即按注册表默认值补齐。
+    existing_ruleset = scenario_ruleset_id(raw_scenario)
+    if not existing_ruleset:
+        try:
+            from trpg_server.ruleset import default_ruleset_id
+
+            existing_ruleset = normalize_ruleset_id(default_ruleset_id())
+        except RuntimeError:  # 没有任何可用规则集插件时不阻断导出
+            existing_ruleset = ""
+    scenario.pop("rulesetId", None)
+    if existing_ruleset:
+        scenario["ruleset_id"] = existing_ruleset
     narrative = rewrite_outbound_assets(raw_narrative, storage_name) if raw_narrative is not None else None
     asset_files = _collect_asset_files(storage_dir)
 
@@ -237,6 +349,8 @@ def build_scenario_package(
         "scenario_id": str(raw_scenario.get("id") or storage_name),
         "scenario_title": str(raw_scenario.get("title") or ""),
         "scenario_version": str(raw_scenario.get("scenario_version") or ""),
+        # 让人在解包前就能看出这个包属于哪套规则书。
+        "ruleset_id": str(existing_ruleset or ""),
         "node_count": len((narrative or {}).get("nodes") or []),
         "edge_count": len((narrative or {}).get("edges") or []),
         "asset_count": len(asset_files),
@@ -394,11 +508,15 @@ def prepare_package_scenario(
     script_id: int,
     username: str = "",
     owner_id: Any = None,
+    ruleset_id: str = "",
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """把包内容转成可直接落盘的 ``(scenario, narrative)``。
 
     资产引用按新剧本 id 拼回站内地址；图谱过一遍 ``NarrativeBundle`` 与
     ``repair_bundle``（纯结构修复，不调用 AI），保证节点/边端点可靠。
+
+    ``ruleset_id`` 是本次导入最终采用的规则集（见 :func:`resolve_import_ruleset`），
+    传了就写进剧本记录——房间靠它选插件，缺了就只能在默认规则集下开房。
     """
     storage_name = f"scenario-{script_id}"
     path_list = package.asset_paths
@@ -408,6 +526,10 @@ def prepare_package_scenario(
         scenario.get("scenario_version") or package.manifest.get("scenario_version") or "1.0.0"
     )
     scenario["import_mode"] = "package"
+    chosen_ruleset = normalize_ruleset_id(ruleset_id)
+    if chosen_ruleset:
+        scenario.pop("rulesetId", None)
+        scenario["ruleset_id"] = chosen_ruleset
     if username and not str(scenario.get("creator_username") or "").strip():
         scenario["creator_username"] = username
     if owner_id not in (None, ""):
@@ -479,17 +601,24 @@ __all__ = [
     "PACKAGE_FORMAT",
     "PACKAGE_SUFFIX",
     "PACKAGE_VERSION",
+    "RULESET_MISMATCH_CODE",
     "PackageError",
     "README_NAME",
+    "RulesetDecision",
+    "RulesetMismatchError",
     "SCENARIO_NAME",
     "ScenarioPackage",
     "build_scenario_package",
     "is_scenario_package",
     "next_available_script_id",
+    "normalize_ruleset_id",
     "parse_scenario_package",
     "prepare_package_scenario",
+    "resolve_import_ruleset",
     "restore_staged_assets",
     "rewrite_inbound_assets",
     "rewrite_outbound_assets",
+    "ruleset_label",
+    "scenario_ruleset_id",
     "stage_package_assets",
 ]

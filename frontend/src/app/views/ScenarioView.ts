@@ -433,27 +433,232 @@ class ScenarioView {
         }
     }
 
-    /** 剧本页唯一的导入入口：先让用户选择是原始文档、剧本包，还是 FVTT 世界包。 */
-    showImportEntryChoice(): Promise<"document" | "bundle" | "world" | "cancel"> {
+    /** 剧本页唯一的导入入口：先让用户选择是原始文档、素材包、剧本包，还是 FVTT 世界包。 */
+    showImportEntryChoice(): Promise<"document" | "bundle" | "archive" | "world" | "cancel"> {
         return new Promise((resolve) => {
             const modal = document.createElement("div");
             modal.className = "modal fade";
             modal.innerHTML = `<div class="modal-dialog modal-dialog-centered"><div class="modal-content"><div class="modal-header"><h5 class="modal-title">选择导入方式</h5></div><div class="modal-body">
                 <p class="mb-2"><b>导入剧本文档</b>：支持 .doc / .docx / .pdf / .txt / .md。上传后可选择直接导入、AI 全链路导入或生成审核草稿。</p>
-                <p class="mb-2"><b>导入剧本包</b>：选择站内导出的 .zip 剧本包（含剧本、世界树/图谱与资产），或用剧本创作 Skill 生成的 .veil-scenario.json。不再调用 AI 转换，识别为剧本包后直接导入并发布。</p>
+                <p class="mb-2"><b>导入素材包</b>：拿到手的原始模组包（.zip / .7z，主剧本 + 附件图片 + 预设人物卡 Excel）。站内自己解压、认出主剧本，其余文件按类型归位后再走导入。</p>
+                <p class="mb-2"><b>导入剧本包</b>：选择站内导出的 .zip 剧本包（含剧本、世界树/图谱与资产），或用剧本创作 Skill 生成的 .veil-scenario.json。先选规则集再选文件，不再调用 AI 转换，识别为剧本包后直接导入并发布。</p>
                 <p class="mb-0"><b>导入世界包</b>：Foundry VTT v10+ 世界包 zip。先审计预览，再自动建剧本（journal → 场景文本 + 世界树；同包重导原位升版），并可一键开团。</p>
             </div><div class="modal-footer">
                 <button class="btn btn-secondary" data-import-entry="cancel">取消</button>
                 <button class="btn btn-outline-primary" data-import-entry="document">导入剧本文档</button>
+                <button class="btn btn-outline-primary" data-import-entry="archive">导入素材包（zip/7z）</button>
                 <button class="btn btn-outline-primary" data-import-entry="world">导入世界包</button>
                 <button class="btn btn-primary" data-import-entry="bundle">导入剧本包</button>
             </div></div></div>`;
             document.body.appendChild(modal);
             const instance = new bootstrap.Modal(modal, { backdrop: "static" });
             let settled = false;
-            const finish = (choice: "document" | "bundle" | "world" | "cancel") => { if (settled) return; settled = true; instance.hide(); resolve(choice); };
-            modal.querySelectorAll<HTMLElement>("[data-import-entry]").forEach((button) => button.addEventListener("click", () => finish((button.dataset.importEntry || "cancel") as "document" | "bundle" | "world" | "cancel")));
+            const finish = (choice: "document" | "bundle" | "archive" | "world" | "cancel") => { if (settled) return; settled = true; instance.hide(); resolve(choice); };
+            modal.querySelectorAll<HTMLElement>("[data-import-entry]").forEach((button) => button.addEventListener("click", () => finish((button.dataset.importEntry || "cancel") as "document" | "bundle" | "archive" | "world" | "cancel")));
             modal.addEventListener("hidden.bs.modal", () => { modal.remove(); if (!settled) resolve("cancel"); });
+            instance.show();
+        });
+    }
+
+    /**
+     * 素材包主剧本文档选择。
+     *
+     * 包里出现两份以上 PDF/DOCX 时（正文 + 附录、或作者另附的「简化版」），哪一份是要
+     * 导入的主剧本只有用户知道，所以后端不猜、这里也不预选：默认停在体积最大的那份
+     * 只是「通常如此」的排序，用户随时可以改。返回所选相对路径，取消返回 `null`。
+     */
+    showArchiveMainPicker(candidates: Array<{ path: string; name: string; size: number }>): Promise<string | null> {
+        return new Promise((resolve) => {
+            const sizeText = (value: number) => (value >= 1024 * 1024
+                ? `${(value / 1024 / 1024).toFixed(1)} MB`
+                : `${Math.max(1, Math.round(value / 1024))} KB`);
+            const modal = document.createElement("div");
+            modal.className = "modal fade";
+            modal.innerHTML = `<div class="modal-dialog modal-dialog-centered modal-dialog-scrollable"><div class="modal-content"><div class="modal-header"><h5 class="modal-title">选择主剧本文档</h5></div><div class="modal-body">
+                <p class="mb-2">素材包里有 ${candidates.length} 份文档。<b>主剧本</b>会被解析成知识库与图谱，其余文档按类型归到补充材料，稍后还能调整。</p>
+                <div class="list-group">${candidates.map((item, index) => `<label class="list-group-item d-flex align-items-center gap-2">
+                    <input class="form-check-input mt-0" type="radio" name="scenarioArchiveMain" value="${scenarioEscapeHtml(item.path)}"${index === 0 ? " checked" : ""}>
+                    <span class="text-truncate flex-grow-1" title="${scenarioEscapeHtml(item.path)}">${scenarioEscapeHtml(item.path)}</span>
+                    <span class="text-muted small text-nowrap">${sizeText(item.size)}</span>
+                </label>`).join("")}</div>
+            </div><div class="modal-footer">
+                <button class="btn btn-secondary" data-archive-main-action="cancel">取消</button>
+                <button class="btn btn-primary" data-archive-main-action="confirm">用这份做剧本</button>
+            </div></div></div>`;
+            document.body.appendChild(modal);
+            const instance = new bootstrap.Modal(modal, { backdrop: "static" });
+            let settled = false;
+            const finish = (value: string | null) => { if (settled) return; settled = true; instance.hide(); resolve(value); };
+            const picked = () => modal.querySelector<HTMLInputElement>('input[name="scenarioArchiveMain"]:checked')?.value || "";
+            modal.querySelector<HTMLElement>('[data-archive-main-action="confirm"]')?.addEventListener("click", () => finish(picked() || null));
+            modal.querySelector<HTMLElement>('[data-archive-main-action="cancel"]')?.addEventListener("click", () => finish(null));
+            modal.addEventListener("hidden.bs.modal", () => { modal.remove(); if (!settled) resolve(null); });
+            instance.show();
+        });
+    }
+
+    /**
+     * 素材包补充材料清单：**默认全选**，逐份可取消勾选或改成「给 KP」。
+     *
+     * 归类与默认角色由后端按扩展名推断（图片 → 图片材料、xlsx → 预设人物卡、md/txt/csv/json
+     * → 文本、其它 → 记一条 warning），这里只让用户覆盖。识图开关与单文档导入共用同一个
+     * 复选框语义：不勾 = 启用识图。
+     */
+    showArchiveSupplementPicker(files: ScenarioArchiveFile[]): Promise<ScenarioArchiveSupplementSelection> {
+        return new Promise((resolve) => {
+            const kindLabel: Record<ScenarioArchiveFile["kind"], string> = {
+                image: "图片",
+                character_card: "预设人物卡",
+                text: "文本",
+                document: "文档",
+                other: "其它（会记为警告）",
+            };
+            const sizeText = (value: number) => (value >= 1024 * 1024
+                ? `${(value / 1024 / 1024).toFixed(1)} MB`
+                : `${Math.max(1, Math.round(value / 1024))} KB`);
+            const entries = files.map((file) => ({ ...file, include: true, role: file.role }));
+            const modal = document.createElement("div");
+            modal.className = "modal fade";
+            modal.innerHTML = `<div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg"><div class="modal-content"><div class="modal-header"><h5 class="modal-title">素材包里的其它文件</h5></div><div class="modal-body">
+                <p class="mb-2">主剧本之外的 ${entries.length} 份文件默认都会作为<b>补充材料</b>导入。取消勾选即忽略该文件；「给 KP」的材料只 KP 可见，「给玩家」的会变成 handout 与线索触发器。</p>
+                <div data-archive-file-list></div>
+                <div class="form-check mt-3"><input class="form-check-input" type="checkbox" id="scenarioArchiveVisionOff" data-archive-vision-off><label class="form-check-label" for="scenarioArchiveVisionOff">本次导入不启用识图（更快、更省 token）</label></div>
+                <p class="scenario-import-meta-hint">默认会把线索图 / 地图交给视觉模型写一段内容概述；勾选后图片只做 OCR。</p>
+                <p class="scenario-import-meta-hint" data-archive-empty hidden>这个包里没有其它文件，直接继续即可。</p>
+            </div><div class="modal-footer">
+                <button class="btn btn-secondary" data-archive-file-action="cancel">取消</button>
+                <button class="btn btn-primary" data-archive-file-action="confirm">开始导入</button>
+            </div></div></div>`;
+            document.body.appendChild(modal);
+            const instance = new bootstrap.Modal(modal, { backdrop: "static" });
+            const listEl = modal.querySelector<HTMLElement>("[data-archive-file-list]");
+            if (!listEl) throw new Error("missing archive file list container");
+            const emptyEl = modal.querySelector<HTMLElement>("[data-archive-empty]");
+            const visionOffEl = modal.querySelector<HTMLInputElement>("[data-archive-vision-off]");
+            let settled = false;
+            const renderRows = () => {
+                listEl.innerHTML = entries.map((entry, index) => `<div class="d-flex align-items-center gap-2 mb-2" data-archive-index="${index}">
+                    <input class="form-check-input mt-0" type="checkbox" data-archive-include${entry.include ? " checked" : ""}>
+                    <span class="text-truncate flex-grow-1" title="${scenarioEscapeHtml(entry.path)}">${scenarioEscapeHtml(entry.path)}</span>
+                    <span class="badge text-bg-light text-nowrap">${scenarioEscapeHtml(kindLabel[entry.kind] || "其它")}</span>
+                    <span class="text-muted small text-nowrap">${sizeText(entry.size)}</span>
+                    <div class="btn-group btn-group-sm" role="group">
+                        <button type="button" class="btn ${entry.role === "kp" ? "btn-primary" : "btn-outline-secondary"}" data-archive-role="kp"${entry.include ? "" : " disabled"}>给 KP</button>
+                        <button type="button" class="btn ${entry.role === "player" ? "btn-primary" : "btn-outline-secondary"}" data-archive-role="player"${entry.include ? "" : " disabled"}>给玩家</button>
+                    </div>
+                </div>`).join("");
+                if (emptyEl) emptyEl.hidden = entries.length > 0;
+            };
+            const finish = (value: ScenarioArchiveSupplementSelection) => { if (settled) return; settled = true; instance.hide(); resolve(value); };
+            listEl.addEventListener("click", (event) => {
+                const target = event.target as HTMLElement;
+                const row = target.closest<HTMLElement>("[data-archive-index]");
+                if (!row) return;
+                const entry = entries[Number.parseInt(row.dataset.archiveIndex || "", 10)];
+                if (!entry) return;
+                const roleButton = target.closest<HTMLButtonElement>("[data-archive-role]");
+                if (roleButton) {
+                    entry.role = roleButton.dataset.archiveRole === "kp" ? "kp" : "player";
+                    renderRows();
+                    return;
+                }
+                if (target instanceof HTMLInputElement && target.hasAttribute("data-archive-include")) {
+                    entry.include = target.checked;
+                    renderRows();
+                }
+            });
+            modal.querySelector<HTMLElement>('[data-archive-file-action="confirm"]')?.addEventListener("click", () => {
+                const chosen = entries.filter((entry) => entry.include);
+                finish({
+                    supplements: chosen.map((entry) => entry.path),
+                    roles: chosen.map((entry) => entry.role),
+                    vision: !visionOffEl?.checked,
+                });
+            });
+            modal.querySelector<HTMLElement>('[data-archive-file-action="cancel"]')?.addEventListener("click", () => finish("cancel"));
+            modal.addEventListener("hidden.bs.modal", () => { modal.remove(); if (!settled) resolve("cancel"); });
+            renderRows();
+            instance.show();
+        });
+    }
+
+    /**
+     * 导入剧本包前先选规则集（与角色卡导入弹窗同一套样式：先选规则集，再选文件）。
+     *
+     * 剧本包本身带着剧本、图谱与角色卡，房间完全靠 `scenario.ruleset_id` 挑规则书
+     * 插件；导入时不确认规则集，导完才会发现房间跑不起来。这里不改包内容，只是
+     * 把「这个包属于哪套规则书」在导入前问清楚，包内声明与之不一致时后端会拒绝。
+     *
+     * 规则集清单由调用方注入（`loadRulesets`），弹窗只负责渲染与选择——接口访问留在
+     * model 里，视图不直接认识这个端点。
+     *
+     * 返回 `null` 表示用户取消（调用方不要再弹文件选择框）。
+     */
+    showBundleImportRulesetChoice(
+        loadRulesets: () => Promise<ScenarioImportRuleset[]>
+    ): Promise<ScenarioBundleImportSelection | null> {
+        return new Promise((resolve) => {
+            const modal = document.createElement("div");
+            modal.className = "modal fade";
+            modal.innerHTML = `<div class="modal-dialog modal-dialog-centered"><div class="modal-content"><div class="modal-header">
+                <h5 class="modal-title">导入剧本包</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div><div class="modal-body">
+                <p class="mb-2">先选这个剧本包使用的<b>规则集</b>，再选剧本包文件。导入后开房时，房间按它挑规则书插件，角色卡、检定与战斗都跟着它走。</p>
+                <div class="alert alert-warning" data-bundle-ruleset-error hidden></div>
+                <label class="form-label" for="scenarioBundleImportRuleset">规则集</label>
+                <select class="form-select" id="scenarioBundleImportRuleset" data-bundle-ruleset disabled></select>
+                <p class="scenario-import-meta-hint mt-2 mb-0" data-bundle-ruleset-hint>正在读取可用的规则集…</p>
+            </div><div class="modal-footer">
+                <button class="btn btn-secondary" data-bundle-action="cancel">取消</button>
+                <button class="btn btn-primary" data-bundle-action="pick" disabled>选择剧本包文件</button>
+            </div></div></div>`;
+            document.body.appendChild(modal);
+            const instance = new bootstrap.Modal(modal, { backdrop: "static" });
+            let settled = false;
+            const select = modal.querySelector<HTMLSelectElement>("[data-bundle-ruleset]");
+            const hint = modal.querySelector<HTMLElement>("[data-bundle-ruleset-hint]");
+            const errorBox = modal.querySelector<HTMLElement>("[data-bundle-ruleset-error]");
+            const pickButton = modal.querySelector<HTMLButtonElement>('[data-bundle-action="pick"]');
+            const finish = (selection: ScenarioBundleImportSelection | null) => {
+                if (settled) return;
+                settled = true;
+                instance.hide();
+                resolve(selection);
+            };
+            const showError = (message: string) => {
+                if (!errorBox) return;
+                errorBox.hidden = false;
+                errorBox.textContent = message;
+            };
+            modal.querySelectorAll<HTMLElement>("[data-bundle-action]").forEach((button) => {
+                button.addEventListener("click", () => finish(button.dataset.bundleAction === "pick" ? { ruleset: select?.value || "" } : null));
+            });
+            modal.addEventListener("hidden.bs.modal", () => { modal.remove(); if (!settled) resolve(null); });
+            void loadRulesets()
+                .then((loaded) => {
+                    const items = loaded.filter((entry) => entry && entry.id && entry.available !== false);
+                    if (!items.length) {
+                        showError("服务端没有可用的规则集，无法导入剧本包。");
+                        if (hint) hint.textContent = "请先在管理端的规则书设置里启用一套规则集。";
+                        return;
+                    }
+                    if (errorBox) errorBox.hidden = true;
+                    if (select) {
+                        select.innerHTML = items
+                            .map((entry) => `<option value="${scenarioEscapeHtml(entry.id)}">${scenarioEscapeHtml(entry.label || entry.id)}</option>`)
+                            .join("");
+                        select.disabled = false;
+                    }
+                    if (pickButton) pickButton.disabled = false;
+                    if (hint) {
+                        hint.textContent = "剧本包里已经声明了规则集：与这里选择不一致时会被拒绝导入，并告诉你包里是什么。";
+                    }
+                })
+                .catch((error: unknown) => {
+                    showError(`无法读取可用的规则集：${scenarioViewErrorMessage(error)}`);
+                    if (hint) hint.textContent = "网络或服务异常时可稍后重试。";
+                });
             instance.show();
         });
     }
@@ -825,6 +1030,15 @@ class ScenarioView {
             const file = target.files?.[0];
             target.value = "";
             if (file) await this.handlers?.onImportScenarioBundle?.(file);
+        });
+
+        // 素材包（zip/7z）：解压、选主剧本、归类其余文件都在 onImportScenarioArchive 里，
+        // 视图只负责把选中的文件交出去。
+        input("importScenarioArchiveFile").addEventListener("change", async (event) => {
+            const target = event.target as HTMLInputElement;
+            const file = target.files?.[0];
+            target.value = "";
+            if (file) await this.handlers?.onImportScenarioArchive?.(file);
         });
 
         document.getElementById("saveScenario")?.addEventListener("click", this.saveScenarioHandler);

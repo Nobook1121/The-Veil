@@ -197,9 +197,75 @@ class ScenarioModel {
         const result = await new Promise<{ jobId: string; scriptId: number }>((resolve, reject) => { xhr.open("POST", "/api/scripts/import"); xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress?.(e.loaded / e.total * 100); }; xhr.onload = () => { try { const data = JSON.parse(xhr.responseText); if (xhr.status >= 200 && xhr.status < 300 && data.success && data.data?.jobId) resolve(data.data); else reject(new Error(data.message || "导入失败")); } catch { reject(new Error("导入响应无效")); } }; xhr.onerror = () => reject(new Error("导入请求失败")); xhr.send(formData); });
         return result;
     }
-    async importBundle(file: File): Promise<ScenarioImportStart & { preview: ScenarioInput }> {
+    /**
+     * 素材包（zip/7z）导入。两步共用同一段 XHR，只是提交的内容不同：
+     *
+     * 1. `selectArchivePackage`：带 `select=1` 只解压并回候选，**不**开始导入；
+     * 2. `startArchiveImport`：带 `job` + `main` + 补充材料清单，复用同一个任务提交。
+     *
+     * 之所以要两步而不是先传文件再选：主文档候选只有解压后才知道，而模式/标题等
+     * 参数又必须在提交流水线前定下来；`job` 让几百 MB 的压缩包只上传一次。
+     */
+    private postArchiveForm(formData: FormData, onProgress?: (value: number) => void): Promise<ScenarioArchiveSelection> {
+        const xhr = new XMLHttpRequest();
+        xhr.onreadystatechange = () => {
+            if (xhr.readyState === XMLHttpRequest.OPENED) {
+                xhr.setRequestHeader("Accept", "application/json");
+                const csrf = window.currentUser?.csrf_token;
+                if (csrf) xhr.setRequestHeader("X-CSRF-Token", csrf);
+            }
+        };
+        return new Promise<ScenarioArchiveSelection>((resolve, reject) => {
+            xhr.open("POST", "/api/scripts/import/archive");
+            xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress?.(e.loaded / e.total * 100); };
+            xhr.onload = () => {
+                try {
+                    const data = JSON.parse(xhr.responseText) as ApiResponse<ScenarioArchiveSelection>;
+                    const payload = data.data;
+                    if (xhr.status >= 200 && xhr.status < 300 && data.success && payload?.jobId) resolve(payload);
+                    else reject(new Error(data.message || "素材包导入失败"));
+                } catch {
+                    reject(new Error("导入响应无效"));
+                }
+            };
+            xhr.onerror = () => reject(new Error("导入请求失败"));
+            xhr.send(formData);
+        });
+    }
+
+    async selectArchivePackage(formData: FormData, onProgress?: (value: number) => void): Promise<ScenarioArchiveSelection> {
+        return this.postArchiveForm(formData, onProgress);
+    }
+
+    async startArchiveImport(formData: FormData, onProgress?: (value: number) => void): Promise<ScenarioArchiveSelection> {
+        return this.postArchiveForm(formData, onProgress);
+    }
+    /**
+     * 剧本包导入可选的规则集：只需要「规则集」，不像角色卡导入还要选格式。
+     * 后端只列已注册的插件，前端不硬编码任何规则集 id。
+     */
+    async listScenarioImportRulesets(): Promise<ScenarioImportRuleset[]> {
+        const { response, data } = await TrpgApi.requestWithResponse<ApiResponse<ScenarioImportRuleset[]>>("/api/scenario-import/rulesets");
+        if (!response.ok || !data.success || !Array.isArray(data.data)) {
+            throw new Error(data.message || data.error || "无法读取可用的规则集");
+        }
+        return data.data
+            .filter((entry) => entry && entry.id)
+            .map((entry) => ({
+                id: String(entry.id),
+                label: String(entry.label || entry.id),
+                available: entry.available !== false,
+            }));
+    }
+
+    /**
+     * 导入剧本包。`ruleset` 是导入前选定的规则集：包里声明的规则集与它冲突时
+     * 后端返回 400 并说明双方，这里把原因原样抛给调用方显示。
+     */
+    async importBundle(file: File, ruleset = ""): Promise<ScenarioImportStart & { preview: ScenarioInput }> {
         const formData = new FormData();
         formData.append("file", file, file.name);
+        if (ruleset) formData.append("ruleset", ruleset);
         const { response, data } = await TrpgApi.requestWithResponse<ApiResponse<ScenarioImportStart & { preview: ScenarioInput }>>(
             "/api/scripts/import/bundle",
             { method: "POST", body: formData },

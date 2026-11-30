@@ -10,6 +10,9 @@ logger = logging.getLogger(__name__)
 
 IMPORT_STAGES = ("parsing", "chunking", "extracting", "merging", "carding", "summarizing", "embedding")
 TERMINAL = {"done", "failed", "cancelled", "published"}
+# 「等用户选主文档」的任务已经解压完但还没开始导入：它既不占后台线程，也不该把
+# 该用户后续的导入挡在门外（否则打开一次素材包弹层就再也导不进东西）。
+AWAITING_INPUT = {"needs_main"}
 
 class ImportJobStore:
     def __init__(self, root: Path):
@@ -47,10 +50,15 @@ class ImportJobStore:
             jobs.append(job)
         return sorted(jobs, key=lambda item: float(item.get("created_at") or 0), reverse=True)
     def active_for_owner(self, owner_id: str) -> dict[str, Any] | None:
-        """返回该用户当前仍在跑的导入任务；用于「每人同时只能导入一个剧本」守卫。"""
+        """返回该用户当前仍在跑的导入任务；用于「每人同时只能导入一个剧本」守卫。
+
+        「等你选主文档」的素材包任务不算正在跑：它停在解压完成、尚未提交流水线的位置，
+        没有占用后台线程，把它算进来只会让用户在选文档的半路上发现新的导入被拒。
+        """
         for job in self.list_by_owner(owner_id):
-            if job.get("status") not in TERMINAL:
-                return job
+            if job.get("status") in TERMINAL or job.get("status") in AWAITING_INPUT:
+                continue
+            return job
         return None
     def recover_interrupted(self) -> int:
         count = 0
