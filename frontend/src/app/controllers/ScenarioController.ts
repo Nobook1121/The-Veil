@@ -11,6 +11,8 @@ class ScenarioController {
     private pendingBundleRuleset: string | null = null;
     /** 素材包导入前选定的规则集，只对紧接着的那一次上传生效。 */
     private pendingArchiveRuleset: string | null = null;
+    /** 文档导入前选定的规则集，同样只对紧接着的那一次上传生效。 */
+    private pendingDocumentRuleset: string | null = null;
 
     constructor() {
         this.model = new ScenarioModel();
@@ -76,7 +78,6 @@ class ScenarioController {
         this.view.setEventHandlers({
             onCreateScenarioClick: () => this.onCreateScenarioClick(),
             onImportScenarioEntryClick: () => this.onImportScenarioEntryClick(),
-            onImportScenarioDocumentClick: () => this.onImportScenarioDocumentClick(),
             onImportScenarioDocument: (file) => this.onImportScenarioDocumentV2(file),
             onImportScenarioBundle: (file) => this.onImportScenarioBundle(file),
             onImportScenarioArchive: (file) => this.onImportScenarioArchive(file),
@@ -125,63 +126,53 @@ class ScenarioController {
         this.view.openCreateModal();
     }
 
-    /** 统一导入入口：先选原始文档、剧本包还是 FVTT 世界包，再打开对应文件选择框。 */
+    /**
+     * 统一导入入口：规则集与导入类型在同一个弹窗里选，选完就按类型走既有流程。
+     *
+     * 取消弹窗即什么都不发生（不弹文件框、不碰草稿）。三条流程的行为一字未改：
+     * 文档仍有草稿前置检查与补充材料 / 识图开关，素材包仍是「解压选主文档 → 补充
+     * 材料」两阶段，剧本包仍是校验后直接发布——这里只是把规则集**带过去**。
+     */
     private async onImportScenarioEntryClick(): Promise<void> {
-        const choice = await this.view.showImportEntryChoice();
-        if (choice === "cancel") return;
-        if (choice === "world") {
+        // 上一次弹了文件框却没选文件时，这里的残留值不该影响这一次导入。
+        this.pendingDocumentRuleset = null;
+        this.pendingBundleRuleset = null;
+        this.pendingArchiveRuleset = null;
+        const selection = await this.view.openScenarioImportDialog(() => this.model.listScenarioImportRulesets());
+        if (!selection) return;
+        if (selection.kind === "world") {
             // FVTT 世界包走插件弹层：inspect 预览 → scenario/import 自动建剧本
             // → 「用此剧本开团」跳现有建房表单；弹层内部自行刷新剧本列表。
             window.TrpgWorldImport?.importWorldPackageAsScenario();
             return;
         }
-        if (choice === "document") {
-            await this.onImportScenarioDocumentClick();
+        // 文档 / 素材包沿用原有前置检查：有会冲突的编辑器草稿就先处理掉，取消即中止。
+        if (selection.kind === "document") {
+            if (!(await this.prepareDocumentImport("请先完成或舍弃当前草稿，再导入新的剧本文档"))) return;
+            this.pendingDocumentRuleset = selection.ruleset;
+            this.view.openScenarioImportFilePicker("document");
             return;
         }
-        if (choice === "archive") {
-            await this.onImportScenarioArchiveClick();
+        if (selection.kind === "archive") {
+            if (!(await this.prepareDocumentImport("请先完成或舍弃当前草稿，再导入新的素材包"))) return;
+            this.pendingArchiveRuleset = selection.ruleset;
+            this.view.openScenarioImportFilePicker("archive");
             return;
         }
-        // 剧本包：先选规则集，再选文件（顺序不能反——房间靠选中的规则集挑插件）。
-        const selection = await this.pickBundleRuleset();
-        if (!selection) return;
+        // 剧本包：规则集已经在弹窗里选好，直接弹文件框（房间靠它挑规则书插件）。
         this.pendingBundleRuleset = selection.ruleset;
-        inputElement("importScenarioFile")?.click();
-    }
-
-    /** 弹「导入剧本包」的规则集选择框；null 表示用户取消。 */
-    private pickBundleRuleset(): Promise<ScenarioBundleImportSelection | null> {
-        return this.view.showBundleImportRulesetChoice(() => this.model.listScenarioImportRulesets());
-    }
-
-    private async onImportScenarioDocumentClick(): Promise<void> {
-        if (!(await this.prepareDocumentImport("请先完成或舍弃当前草稿，再导入新的剧本文档"))) return;
-        inputElement("importScenarioDocumentFile")?.click();
+        this.view.openScenarioImportFilePicker("bundle");
     }
 
     /**
-     * 导入素材包（zip/7z）的入口：先选规则集，再弹文件选择框。
+     * 弹「导入剧本包」的规则集选择框；null 表示用户取消。
      *
-     * 素材包里没有剧本包的 `scenario.ruleset_id` 声明，但导入后会产出剧本、世界书与
-     * 预设人物卡，房间仍然按规则集挑插件——所以和剧本包一样，选文件之前先把规则集
-     * 问清楚。取消规则集选择即中止整条流程，不再弹文件框。
+     * 统一导入弹窗已经问过规则集，这里只服务兜底路径：编辑器里的「替换文档」直接
+     * 挑到 .zip / .json 时没走过弹窗，规则集还是空的，得补问一次（取消即中止，
+     * 不让它悄悄落到默认规则集）。
      */
-    private async onImportScenarioArchiveClick(): Promise<void> {
-        if (!(await this.prepareDocumentImport("请先完成或舍弃当前草稿，再导入新的素材包"))) return;
-        const selection = await this.view.showBundleImportRulesetChoice(
-            () => this.model.listScenarioImportRulesets(),
-            {
-                title: "导入素材包",
-                intro: "先选这个素材包使用的<b>规则集</b>，再选素材包文件（.zip / .7z）。导入后开房时，房间按它挑规则书插件，角色卡、检定与战斗都跟着它走。",
-                pickLabel: "选择素材包文件",
-                hint: "素材包里没有规则集声明，这里选的就是最终结果；选错了可以在导入前取消。",
-                emptyError: "服务端没有可用的规则集，无法导入素材包。",
-            }
-        );
-        if (!selection) return;
-        this.pendingArchiveRuleset = selection.ruleset;
-        inputElement("importScenarioArchiveFile")?.click();
+    private pickBundleRuleset(): Promise<ScenarioBundleImportSelection | null> {
+        return this.view.showBundleImportRulesetChoice(() => this.model.listScenarioImportRulesets());
     }
 
     /**
@@ -400,10 +391,17 @@ class ScenarioController {
     }
 
     private async onImportScenarioDocumentV2(file: File): Promise<void> {
+        // 规则集只对紧接着的这一次上传生效（与剧本包 / 素材包同一口径）：入口弹窗选过
+        // 就用它，用完即清，避免下一次导入悄悄沿用上一次的选择。
+        const ruleset = this.pendingDocumentRuleset || "";
+        this.pendingDocumentRuleset = null;
         const title = file.name.replace(/\.[^.]+$/, "") || "Imported scenario";
         const lowerName = file.name.toLowerCase();
         // 剧本包（zip / JSON）自带剧本与图谱，直接走包导入，不要进入文档解析或 AI 分析。
         if (lowerName.endsWith(".json") || lowerName.endsWith(".zip")) {
+            // 类型选的是文档、实际给的是包：别让弹窗里选的规则集白选，带进剧本包流程，
+            // 也就不会多弹一次规则集选择。
+            if (ruleset) this.pendingBundleRuleset = ruleset;
             await this.onImportScenarioBundle(file);
             return;
         }
@@ -461,6 +459,12 @@ class ScenarioController {
                 form.append("playerCount", String(metadata.playerCount));
                 form.append("description", metadata.description);
                 form.append("autoPublish", metadata.autoPublish ? "1" : "");
+                // 导入弹窗里选的规则集照样发给导入任务。注意：`/api/scripts/import` 目前
+                // 只读 metadata 的固定字段（title/author/description/...），**不解析**
+                // `ruleset`，所以「直接导入 / AI 全链路导入」这条分支的规则集暂时只在
+                // 后端补上读取后才生效（在此之前仍按站点默认规则集落盘）；真正生效的是
+                // 下面的「生成审核草稿」分支——`/api/scenarios/import` 认 `ruleset_id`。
+                if (ruleset) form.append("ruleset", ruleset);
                 const started = await this.model.createImportJob(form, (value) => {
                     if (foreground.active) this.view.updateConversionProgress(0, "active", `已上传 ${Math.round(value)}%`);
                 }, supplements, supplementRoles, visionEnabled);
@@ -493,7 +497,7 @@ class ScenarioController {
             // selecting another document if the generated draft is unsuitable.
             this.view.updateConversionProgress(0, "complete");
             this.view.updateConversionProgress(1, "active", "正在提取章节");
-            const converted = await this.model.convertScriptFile(file, title);
+            const converted = await this.model.convertScriptFile(file, title, ruleset);
             this.view.updateConversionProgress(1, "complete");
             this.view.updateConversionProgress(2, "complete", "草稿已生成，等待审核");
             this.view.updateConversionProgress(3, "complete");
@@ -910,11 +914,6 @@ class ScenarioController {
 
 function inputValue(id: string): string {
     return (document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | null)?.value || "";
-}
-
-function inputElement(id: string): HTMLInputElement | null {
-    const element = document.getElementById(id);
-    return element instanceof HTMLInputElement ? element : null;
 }
 
 function scenarioErrorMessage(error: unknown): string {

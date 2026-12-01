@@ -78,13 +78,36 @@ interface Window {
         return replaceValues(lookup(key, fallback), values);
     }
 
+    /**
+     * 把译文写进元素，但**保留元素子节点**。
+     *
+     * 按钮常见写法是 `<i class="fa fa-plus"></i> 创建剧本`，直接赋 `textContent`
+     * 会把那个 `<i>` 一起冲掉，图标就再也不显示了。这里只改文本节点：
+     * 有元素子节点时替换第一个文本节点（补一个空格做间隔），没有才退化成整体赋值。
+     */
+    function applyTranslatedText(element: HTMLElement, text: string): void {
+        const hasElementChild = Array.from(element.childNodes).some((node) => node.nodeType === Node.ELEMENT_NODE);
+        if (!hasElementChild) {
+            element.textContent = text;
+            return;
+        }
+        const textNodes = Array.from(element.childNodes).filter((node) => node.nodeType === Node.TEXT_NODE);
+        const first = textNodes[0];
+        if (!first) {
+            element.appendChild(document.createTextNode(` ${text}`));
+            return;
+        }
+        first.nodeValue = ` ${text}`;
+        textNodes.slice(1).forEach((node) => node.remove());
+    }
+
     function translateElement(element: Element): void {
         const htmlElement = element as HTMLElement;
         const attributes = sourceAttributes.get(element) || {};
         if (htmlElement.dataset.i18n) {
             if (!attributes.i18n) attributes.i18n = htmlElement.textContent || "";
             sourceAttributes.set(element, attributes);
-            htmlElement.textContent = t(htmlElement.dataset.i18n, attributes.i18n);
+            applyTranslatedText(htmlElement, t(htmlElement.dataset.i18n, attributes.i18n));
         }
         const input = element as HTMLInputElement | HTMLTextAreaElement;
         if (input.dataset.i18nPlaceholder) {

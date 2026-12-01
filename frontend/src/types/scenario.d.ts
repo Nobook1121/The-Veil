@@ -270,7 +270,8 @@ interface ScenarioModel {
     getScenarios(): Scenario[];
     saveScenarios(): void;
     convertScript(text: string, title?: string): Promise<ScenarioInput>;
-    convertScriptFile(file: File, title?: string): Promise<ScenarioInput>;
+    /** 把文档转成可审核的剧本草稿；`ruleset` 随表单发给 `/api/scenarios/import`（`ruleset_id`）。 */
+    convertScriptFile(file: File, title?: string, ruleset?: string): Promise<ScenarioInput>;
     getKnowledgeStats(id: number): Promise<{ scenario_id: number; version: string; vector_count: number; path: string; backend: string }>;
     createImportJob(formData: FormData, onProgress?: (value: number) => void, supplements?: File[], supplementRoles?: ScenarioSupplementRole[], vision?: boolean): Promise<ScenarioImportStart>;
     /** 素材包第一步：只解压并拿候选（不开始导入），大包因此只上传一次；`ruleset` 随包上传。 */
@@ -299,7 +300,6 @@ interface ScenarioModel {
 interface ScenarioViewHandlers {
     onCreateScenarioClick(): void;
     onImportScenarioEntryClick(): Promise<void>;
-    onImportScenarioDocumentClick(): Promise<void>;
     onImportScenarioDocument(file: File): Promise<void>;
     onImportScenarioBundle(file: File): Promise<void>;
     /** 导入素材包（zip/7z）：解压 → 选主剧本 → 其余文件按类型归位后走普通导入。 */
@@ -354,7 +354,14 @@ interface ScenarioView {
     showDraftPrompt(): Promise<"continue" | "discard" | "cancel">;
     closeModal(): void;
     previewScenario(scenario: Scenario, knowledge?: { vector_count?: number; path?: string; backend?: string }): void;
-    showImportEntryChoice(): Promise<"document" | "bundle" | "archive" | "world" | "cancel">;
+    /**
+     * 剧本导入弹窗：规则集与导入类型在同一个对话框里选，返回 `{kind, ruleset}`；
+     * `null` 表示取消（调用方不要再弹文件选择框）。`world` 是 FVTT 世界包，
+     * 仍交给插件弹层处理。
+     */
+    openScenarioImportDialog(loadRulesets: () => Promise<ScenarioImportRuleset[]>): Promise<ScenarioImportDialogSelection | null>;
+    /** 按导入类型打开对应的隐藏文件选择框；accept 跟着类型走。 */
+    openScenarioImportFilePicker(kind: ScenarioImportKind): boolean;
     /**
      * 素材包主剧本文档选择：候选多于一份时由用户挑，返回所选相对路径；
      * `null` 表示取消（调用方不要再提交这个任务）。
@@ -363,10 +370,9 @@ interface ScenarioView {
     /** 素材包补充材料清单：默认全选，逐份可改「给 KP / 给玩家」，并沿用识图开关。 */
     showArchiveSupplementPicker(files: ScenarioArchiveFile[]): Promise<ScenarioArchiveSupplementSelection>;
     /**
-     * 导入剧本包 / 素材包前先选规则集；null 表示取消（不再弹文件选择框）。
-     * `options` 只换文案（剧本包、素材包各一套），交互与校验共用。
+     * 兜底补问一次规则集（文档入口挑到 .zip / .json 时用）；null 表示取消（不再弹文件选择框）。
      */
-    showBundleImportRulesetChoice(loadRulesets: () => Promise<ScenarioImportRuleset[]>, options?: ScenarioRulesetChoiceOptions): Promise<ScenarioBundleImportSelection | null>;
+    showBundleImportRulesetChoice(loadRulesets: () => Promise<ScenarioImportRuleset[]>): Promise<ScenarioBundleImportSelection | null>;
     showImportChoice(): Promise<"edit" | "direct" | "ai" | "cancel">;
     /** 补充材料弹窗：主剧本 + 若干补充文件，逐份选择「给 KP / 给玩家」。 */
     showSupplementPicker(mainFile: File): Promise<ScenarioSupplementSelection>;
@@ -402,9 +408,10 @@ interface ScenarioImportJob {
 interface ScenarioImportStart { jobId: string; scriptId: number; }
 
 /**
- * 剧本包导入时可选的规则集（GET /api/scenario-import/rulesets）。
- * 只用于「导入前选规则集」这一处：剧本包本身不含格式维度，选规则集是为了让
- * 导入后的房间能挑对规则书插件。
+ * 剧本导入时可选的规则集（GET /api/scenario-import/rulesets）。
+ * 只用于「导入前选规则集」这一处：剧本包不含格式维度，选规则集是为了让导入后的
+ * 房间能挑对规则书插件；三种导入类型（文档 / 剧本包 / 素材包）共用这一份清单。
+ * `available === false` 的项照样列出，只是选中后禁用「选择文件」。
  */
 interface ScenarioImportRuleset {
     id: string;
@@ -417,18 +424,13 @@ interface ScenarioBundleImportSelection {
     ruleset: string;
 }
 
-/**
- * 规则集选择弹窗的文案覆盖项（缺省按「导入剧本包」口径）。
- * `intro` 允许带简单标记（如 `<b>`），与其它视图内文案一致。
- */
-interface ScenarioRulesetChoiceOptions {
-    title?: string;
-    intro?: string;
-    pickLabel?: string;
-    /** 规则集读取成功后的提示，例如「与包内声明不一致会被拒绝」。 */
-    hint?: string;
-    /** 一个可用规则集都没有时的错误文案。 */
-    emptyError?: string;
+/** 剧本导入的三种内容；`world` 是 FVTT 世界包，由插件弹层自行处理。 */
+type ScenarioImportKind = "document" | "bundle" | "archive";
+
+/** 导入弹窗的返回值：`kind` 决定走哪条既有流程，`ruleset` 原样带给它。 */
+interface ScenarioImportDialogSelection {
+    kind: ScenarioImportKind | "world";
+    ruleset: string;
 }
 
 // 剧本各章节的世界书字段（触发词/常驻/分层等），由 /api/scripts/<id>/knowledge 返回。

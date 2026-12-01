@@ -153,10 +153,15 @@ class ScenarioModel {
         return data.data;
     }
 
-    async convertScriptFile(file: File, title = "Imported scenario"): Promise<ScenarioInput> {
+    /**
+     * 文档 → 审核草稿。`ruleset` 是导入弹窗里选好的规则集：后端该接口读表单字段
+     * `ruleset_id`（不是 `ruleset`），空串表示不指定、由创建接口补站点默认值。
+     */
+    async convertScriptFile(file: File, title = "Imported scenario", ruleset = ""): Promise<ScenarioInput> {
         const formData = new FormData();
         formData.append("file", file, file.name);
         formData.append("title", title);
+        if (ruleset) formData.append("ruleset_id", ruleset);
         const { response, data } = await TrpgApi.requestWithResponse<ApiResponse<ScenarioInput>>(
             `${this.apiBaseUrl}/scenarios/import`,
             { method: "POST", body: formData },

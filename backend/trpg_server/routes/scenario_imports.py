@@ -184,6 +184,11 @@ def create_import():
     metadata["mode"] = mode
     metadata["autoPublish"] = request.form.get("autoPublish", "")
     metadata["vision"] = vision
+    # 规则集：前端导入对话框里选的那一套。缺省即沿用站点默认规则集，
+    # 所以老调用方（不传这个字段）的行为完全不变。
+    ruleset_id = (request.form.get("ruleset") or "").strip()
+    if ruleset_id:
+        metadata["ruleset"] = ruleset_id
     job = _store().create(owner_id=str(session["user_id"]), filename=filename, metadata=metadata)
     job_dir = Path(_store().root) / job["id"]
     source = job_dir / "source" / filename; source.parent.mkdir(parents=True, exist_ok=True); source.write_bytes(raw)

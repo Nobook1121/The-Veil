@@ -1,3 +1,16 @@
+/**
+ * 导入类型 → 隐藏文件选择框的 id 与 accept。
+ *
+ * 弹窗里的「可选文件类型」提示和真正点开文件框时设置的 accept 共用这一份定义，
+ * 避免两处写法漂移。剧本包的 accept 也接受 `.json`：剧本创作 Skill 产出的
+ * `.veil-scenario.json` 就是一个 JSON 文件。
+ */
+const SCENARIO_IMPORT_FILE_INPUTS: Record<ScenarioImportKind, { inputId: string; accept: string }> = {
+    document: { inputId: "importScenarioDocumentFile", accept: ".doc,.docx,.pdf,.txt,.md,.markdown,.text" },
+    bundle: { inputId: "importScenarioFile", accept: ".zip,.json" },
+    archive: { inputId: "importScenarioArchiveFile", accept: ".zip,.7z" },
+};
+
 class ScenarioView {
     scenarioList: HTMLElement;
     saveScenarioHandler: () => Promise<void>;
@@ -433,31 +446,179 @@ class ScenarioView {
         }
     }
 
-    /** 剧本页唯一的导入入口：先让用户选择是原始文档、素材包、剧本包，还是 FVTT 世界包。 */
-    showImportEntryChoice(): Promise<"document" | "bundle" | "archive" | "world" | "cancel"> {
+    /**
+     * 剧本导入弹窗：规则集与导入类型在**同一个**对话框里选，选完再弹文件选择框。
+     *
+     * 形态对齐角色卡导入弹窗（标题 + 说明 + 两列下拉 + 「选择文件」+ 可选类型提示）：
+     * 以前是「先选导入方式 → 再弹规则集」两个弹窗，选素材包 / 剧本包时要连点两次，
+     * 而文档导入干脆没有规则集可填。现在一次问清，返回 `{kind, ruleset}` 交给控制器
+     * 分发——弹窗只负责「问清楚」，三条底层流程（文档 / 剧本包 / 素材包）一字未改。
+     *
+     * 规则集清单由调用方注入（`loadRulesets`），视图不直接认识该端点。不可用的规则集
+     * **照样列出**并在标签上标注「暂不支持」，选中后禁用「选择文件」，与角色卡导入
+     * 同一口径：不给用户能用的错觉。
+     *
+     * 取消返回 `null`（调用方因此不弹文件框、什么都不发生）；FVTT 世界包仍由插件弹层
+     * 自己处理，所以给它一个次级按钮而不是下拉项。
+     */
+    openScenarioImportDialog(loadRulesets: () => Promise<ScenarioImportRuleset[]>): Promise<ScenarioImportDialogSelection | null> {
         return new Promise((resolve) => {
             const modal = document.createElement("div");
             modal.className = "modal fade";
-            modal.innerHTML = `<div class="modal-dialog modal-dialog-centered"><div class="modal-content"><div class="modal-header"><h5 class="modal-title">选择导入方式</h5></div><div class="modal-body">
-                <p class="mb-2"><b>导入剧本文档</b>：支持 .doc / .docx / .pdf / .txt / .md。上传后可选择直接导入、AI 全链路导入或生成审核草稿。</p>
-                <p class="mb-2"><b>导入素材包</b>：拿到手的原始模组包（.zip / .7z，主剧本 + 附件图片 + 预设人物卡 Excel）。站内自己解压、认出主剧本，其余文件按类型归位后再走导入。</p>
-                <p class="mb-2"><b>导入剧本包</b>：选择站内导出的 .zip 剧本包（含剧本、世界树/图谱与资产），或用剧本创作 Skill 生成的 .veil-scenario.json。先选规则集再选文件，不再调用 AI 转换，识别为剧本包后直接导入并发布。</p>
-                <p class="mb-0"><b>导入世界包</b>：Foundry VTT v10+ 世界包 zip。先审计预览，再自动建剧本（journal → 场景文本 + 世界树；同包重导原位升版），并可一键开团。</p>
-            </div><div class="modal-footer">
-                <button class="btn btn-secondary" data-import-entry="cancel">取消</button>
-                <button class="btn btn-outline-primary" data-import-entry="document">导入剧本文档</button>
-                <button class="btn btn-outline-primary" data-import-entry="archive">导入素材包（zip/7z）</button>
-                <button class="btn btn-outline-primary" data-import-entry="world">导入世界包</button>
-                <button class="btn btn-primary" data-import-entry="bundle">导入剧本包</button>
-            </div></div></div>`;
+            modal.innerHTML = `<div class="modal-dialog modal-dialog-centered modal-lg"><div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">${scenarioEscapeHtml(scenarioT("scenario.import.title", "导入剧本"))}</h5>
+                    <button type="button" class="btn-close" data-import-dialog-action="cancel"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="text-muted small">${scenarioEscapeHtml(scenarioT("scenario.import.hint", "选择要导入的内容，共三种：剧本文档 / 剧本包 / 素材包。"))}</p>
+                    <div class="alert alert-warning" data-import-error hidden></div>
+                    <div class="alert alert-secondary" data-import-unavailable hidden></div>
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-6">
+                            <label class="form-label" for="scenarioImportRulesetSelect">${scenarioEscapeHtml(scenarioT("scenario.import.ruleset", "规则集"))}</label>
+                            <select class="form-select" id="scenarioImportRulesetSelect" data-import-ruleset disabled></select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="scenarioImportKindSelect">${scenarioEscapeHtml(scenarioT("scenario.import.kind", "导入类型"))}</label>
+                            <select class="form-select" id="scenarioImportKindSelect" data-import-kind>
+                                <option value="document">${scenarioEscapeHtml(scenarioT("scenario.import.kind.document", "剧本文档"))}</option>
+                                <option value="bundle">${scenarioEscapeHtml(scenarioT("scenario.import.kind.bundle", "剧本包（.veil-scenario.zip / .json）"))}</option>
+                                <option value="archive">${scenarioEscapeHtml(scenarioT("scenario.import.kind.archive", "素材包（.zip / .7z）"))}</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="mb-3">
+                        <button type="button" class="btn btn-primary" data-import-dialog-action="file" disabled>
+                            <i class="fa fa-file-import" aria-hidden="true"></i> <span>${scenarioEscapeHtml(scenarioT("scenario.import.pick_file", "选择文件"))}</span>
+                        </button>
+                        <div class="form-text" data-import-accept-hint></div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-secondary" data-import-dialog-action="cancel">${scenarioEscapeHtml(scenarioT("scenario.import.meta.cancel", "取消"))}</button>
+                    <button class="btn btn-outline-primary" data-import-dialog-action="world">导入世界包</button>
+                </div>
+            </div></div>`;
             document.body.appendChild(modal);
             const instance = new bootstrap.Modal(modal, { backdrop: "static" });
+            const rulesetSelect = modal.querySelector<HTMLSelectElement>("[data-import-ruleset]");
+            const kindSelect = modal.querySelector<HTMLSelectElement>("[data-import-kind]");
+            const fileButton = modal.querySelector<HTMLButtonElement>('[data-import-dialog-action="file"]');
+            const hintEl = modal.querySelector<HTMLElement>("[data-import-accept-hint]");
+            const errorBox = modal.querySelector<HTMLElement>("[data-import-error]");
+            const unavailableBox = modal.querySelector<HTMLElement>("[data-import-unavailable]");
+            let entries: ScenarioImportRuleset[] = [];
             let settled = false;
-            const finish = (choice: "document" | "bundle" | "archive" | "world" | "cancel") => { if (settled) return; settled = true; instance.hide(); resolve(choice); };
-            modal.querySelectorAll<HTMLElement>("[data-import-entry]").forEach((button) => button.addEventListener("click", () => finish((button.dataset.importEntry || "cancel") as "document" | "bundle" | "archive" | "world" | "cancel")));
-            modal.addEventListener("hidden.bs.modal", () => { modal.remove(); if (!settled) resolve("cancel"); });
+            const finish = (selection: ScenarioImportDialogSelection | null) => {
+                if (settled) return;
+                settled = true;
+                instance.hide();
+                resolve(selection);
+            };
+            const currentKind = (): ScenarioImportKind => ((kindSelect?.value || "document") as ScenarioImportKind);
+            const selectedRuleset = (): ScenarioImportRuleset | undefined =>
+                entries.find((entry) => entry.id === (rulesetSelect?.value || ""));
+            /** 规则集不可用时的原因；可用（或还没加载出来）返回空串。 */
+            const unavailableReason = (): string => selectedRuleset()?.available === false
+                ? scenarioT("scenario.import.unavailable", "该规则集的剧本导入暂不支持，换一个规则集再试。")
+                : "";
+            /** 类型 / 规则集任一变化都重算提示与按钮可用性，避免出现「能点但导不进来」。 */
+            const syncUi = (): void => {
+                const accept = SCENARIO_IMPORT_FILE_INPUTS[currentKind()].accept;
+                const reason = unavailableReason();
+                if (unavailableBox) {
+                    unavailableBox.hidden = !reason;
+                    unavailableBox.textContent = reason;
+                }
+                if (hintEl) {
+                    hintEl.textContent = scenarioT("scenario.import.accept_hint", "可选文件类型：{types}", {
+                        types: accept.split(",").join(" / "),
+                    });
+                }
+                if (fileButton) fileButton.disabled = !entries.length || !rulesetSelect?.value || Boolean(reason);
+            };
+            fileButton?.addEventListener("click", () => {
+                const reason = unavailableReason();
+                if (reason) {
+                    this.showMessage(reason, true);
+                    return;
+                }
+                if (!rulesetSelect?.value) {
+                    this.showMessage("服务端没有可用的规则集，无法导入剧本", true);
+                    return;
+                }
+                // 交给控制器按 kind 分发；文件框由控制器在前置检查（草稿冲突等）之后再弹。
+                finish({ kind: currentKind(), ruleset: rulesetSelect.value });
+            });
+            kindSelect?.addEventListener("change", syncUi);
+            modal.querySelectorAll<HTMLElement>("[data-import-dialog-action]").forEach((button) => {
+                const action = button.dataset.importDialogAction;
+                button.addEventListener("click", () => {
+                    if (action === "world") finish({ kind: "world", ruleset: "" });
+                    else if (action === "cancel") finish(null);
+                });
+            });
+            modal.addEventListener("hidden.bs.modal", () => {
+                modal.remove();
+                if (!settled) resolve(null);
+            });
+            void loadRulesets()
+                .then((loaded) => {
+                    entries = loaded;
+                    if (errorBox) errorBox.hidden = true;
+                    if (!entries.length) {
+                        if (errorBox) {
+                            errorBox.hidden = false;
+                            errorBox.textContent = "服务端没有可用的规则集，无法导入剧本。请先在管理端的规则书设置里启用一套规则集。";
+                        }
+                        syncUi();
+                        return;
+                    }
+                    if (rulesetSelect) {
+                        // 不可用的规则集仍然列出，只在标签上标注「暂不支持」（与角色卡导入一致）。
+                        const unavailableTag = scenarioT("scenario.import.unavailable_tag", "暂不支持");
+                        rulesetSelect.innerHTML = entries
+                            .map((entry) => {
+                                const label = entry.available ? entry.label : `${entry.label}（${unavailableTag}）`;
+                                return `<option value="${scenarioEscapeHtml(entry.id)}">${scenarioEscapeHtml(label)}</option>`;
+                            })
+                            .join("");
+                        // 默认停在第一套可用的规则集：不预选也不该让用户先手选一次才能点按钮。
+                        const preferred = entries.find((entry) => entry.available) || entries[0];
+                        if (preferred) rulesetSelect.value = preferred.id;
+                        rulesetSelect.disabled = false;
+                        rulesetSelect.addEventListener("change", syncUi);
+                    }
+                    syncUi();
+                })
+                .catch((error: unknown) => {
+                    if (!errorBox) return;
+                    errorBox.hidden = false;
+                    errorBox.textContent = `无法读取可用的规则集：${scenarioViewErrorMessage(error)}`;
+                });
             instance.show();
         });
+    }
+
+    /**
+     * 按导入类型打开对应的隐藏文件选择框。
+     *
+     * accept 跟着类型走，避免文件框里出现导不进来的文件；隐藏 input 本身仍留在
+     * 页面片段里（`importScenarioDocumentFile` / `importScenarioFile` /
+     * `importScenarioArchiveFile`），三个 change 监听各走各的既有流程。
+     */
+    openScenarioImportFilePicker(kind: ScenarioImportKind): boolean {
+        const target = SCENARIO_IMPORT_FILE_INPUTS[kind];
+        const element = document.getElementById(target.inputId);
+        if (!(element instanceof HTMLInputElement)) {
+            this.showMessage("找不到文件选择控件", true);
+            return false;
+        }
+        element.accept = target.accept;
+        element.value = "";
+        element.click();
+        return true;
     }
 
     /**
@@ -583,31 +744,23 @@ class ScenarioView {
     }
 
     /**
-     * 导入剧本包 / 素材包前先选规则集（与角色卡导入弹窗同一套样式：先选规则集，再选文件）。
+     * 补问一次规则集：只服务「导入类型选了文档、实际挑的是 .zip / .json」的兜底路径。
      *
-     * 剧本包本身带着剧本、图谱与角色卡，房间完全靠 `scenario.ruleset_id` 挑规则书
-     * 插件；导入时不确认规则集，导完才会发现房间跑不起来。素材包虽然不含剧本包
-     * 声明，但同样会产出剧本、世界书与预设卡，规则集一样得先定下来。这里不改包
-     * 内容，只是把「这个包属于哪套规则书」在导入前问清楚，包内声明与之不一致时
-     * 后端会拒绝。
+     * 正常入口（{@link ScenarioView.openScenarioImportDialog}）已经把规则集与类型一起
+     * 问过了；只有从编辑器里的「替换文档」按钮直接挑到剧本包时，规则集才是空的，
+     * 才需要这一步——不补问的话这个包会悄悄落到站点默认规则集，导完才发现房间跑
+     * 不起来。
      *
      * 规则集清单由调用方注入（`loadRulesets`），弹窗只负责渲染与选择——接口访问留在
-     * model 里，视图不直接认识这个端点。`options` 只换文案（剧本包 / 素材包各一套），
-     * 交互与校验完全共用。
-     *
-     * 返回 `null` 表示用户取消（调用方不要再弹文件选择框）。
+     * model 里，视图不直接认识这个端点。返回 `null` 表示用户取消（调用方不要再弹
+     * 文件选择框）。
      */
-    showBundleImportRulesetChoice(
-        loadRulesets: () => Promise<ScenarioImportRuleset[]>,
-        options: ScenarioRulesetChoiceOptions = {}
-    ): Promise<ScenarioBundleImportSelection | null> {
-        const title = options.title || "导入剧本包";
-        const intro = options.intro
-            || "先选这个剧本包使用的<b>规则集</b>，再选剧本包文件。导入后开房时，房间按它挑规则书插件，角色卡、检定与战斗都跟着它走。";
-        const pickLabel = options.pickLabel || "选择剧本包文件";
-        const readyHint = options.hint
-            || "剧本包里已经声明了规则集：与这里选择不一致时会被拒绝导入，并告诉你包里是什么。";
-        const emptyError = options.emptyError || "服务端没有可用的规则集，无法导入剧本包。";
+    showBundleImportRulesetChoice(loadRulesets: () => Promise<ScenarioImportRuleset[]>): Promise<ScenarioBundleImportSelection | null> {
+        const title = "导入剧本包";
+        const intro = "先选这个剧本包使用的<b>规则集</b>，再选剧本包文件。导入后开房时，房间按它挑规则书插件，角色卡、检定与战斗都跟着它走。";
+        const pickLabel = "选择剧本包文件";
+        const readyHint = "剧本包里已经声明了规则集：与这里选择不一致时会被拒绝导入，并告诉你包里是什么。";
+        const emptyError = "服务端没有可用的规则集，无法导入剧本包。";
         return new Promise((resolve) => {
             const modal = document.createElement("div");
             modal.className = "modal fade";
