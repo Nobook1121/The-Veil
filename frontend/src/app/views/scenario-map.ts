@@ -64,6 +64,24 @@ function scenarioMapEl<T extends HTMLElement>(id: string): T | null {
     return element instanceof HTMLElement ? (element as T) : null;
 }
 
+/**
+ * 规则集的地图画法：``"map"`` = 战斗地图（底图 + 格子标定 + 棋子），``"mesh"`` = 叙事兴趣点网。
+ *
+ * 「地图」页签 / 地图编辑器只对画法为 ``"map"`` 的规则集有意义，所以这里同时是
+ * 页签显隐与编辑器交互的唯一判定口。
+ *
+ * 为什么退化成规则集 id 判断：``ruleset/capabilities.py`` 里的能力位只有
+ * ``combat`` / ``combat_rules`` / ``chase_rules`` 这一族——``combat`` 两个规则集都声明
+ * （CoC7 也有战斗），``chase_rules`` 是 CoC7 的追逐规则，都不表示「这个规则集有战斗
+ * 地图」。没有这样的能力位可用，就只能按规则集 id 判断，并与后端同口径
+ * （``routes/narrative.py`` 的 ``_GRAPH_STYLE_BY_RULESET = {"dnd5e": "map"}``）。
+ * 等插件声明 ``battlemap`` 之类的能力位后，把这里换成读能力即可，调用方无需改动。
+ */
+function scenarioMapGraphStyleOf(rulesetId?: string | null): "map" | "mesh" {
+    const normalized = String(rulesetId || "").trim().toLowerCase();
+    return normalized === "dnd5e" ? "map" : "mesh";
+}
+
 function scenarioMapMarkerTypeVisibility(value: unknown): ScenarioMapMarkerVisibility {
     const text = String(value || "").trim().toLowerCase();
     return text === "kp" || text === "kp_only" || text === "dm" ? "kp" : "public";
@@ -192,7 +210,7 @@ class ScenarioMapEditor {
     load(mapConfig: ScenarioMapConfig | undefined, rulesetId = "coc7"): void {
         this.config = normalizeScenarioMapConfig(mapConfig);
         this.rulesetId = String(rulesetId || "coc7").trim().toLowerCase() || "coc7";
-        this.graphStyle = this.rulesetId === "dnd5e" ? "map" : "mesh";
+        this.graphStyle = scenarioMapGraphStyleOf(this.rulesetId);
         this.graph = null;
         this.graphScenarioId = 0;
         this.graphRevision = 0;

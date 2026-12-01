@@ -184,6 +184,10 @@ function initRoomManagement(): void {
     document.getElementById("roomEntryCharacterSelect")?.addEventListener("change", () => {
         clearRoomEntryPresetSelection();
     });
+    // 房内「绑定角色卡」弹窗同样是二选一。
+    document.getElementById("roomBindCharacterSelect")?.addEventListener("change", () => {
+        clearRoomBindPresetSelection();
+    });
     document.getElementById("roomEntryInvisible")?.addEventListener("click", () => {
         settleRoomEntrySelection({ action: "invisible" });
         roomEntryCharacterModal?.hide();
@@ -491,6 +495,78 @@ function clearRoomEntryPresetSelection(): void {
     roomEntrySelectedPresetId = "";
     renderRoomEntryPresetCards();
     updateRoomEntryConfirmState();
+}
+
+// 「绑定角色卡」弹窗（成员在房间内换卡）里的剧本预设角色卡：与下拉里自己的卡二选一。
+// 只对「给自己换卡」生效——房管替别人换卡走房间管理的预设卡面板（preset-cards/<id>/bind），
+// AI 玩家没有账号，都不该出现这一组。
+let roomBindPresetCards: RoomPresetCard[] = [];
+let roomBindSelectedPresetId = "";
+
+function renderRoomBindPresetCards(): void {
+    const group = document.getElementById("roomBindPresetGroup") as HTMLElement | null;
+    const list = document.getElementById("roomBindPresetList") as HTMLElement | null;
+    if (!group || !list) return;
+    if (!roomBindPresetCards.length) {
+        group.hidden = true;
+        list.innerHTML = "";
+        roomBindSelectedPresetId = "";
+        return;
+    }
+    group.hidden = false;
+    list.innerHTML = roomBindPresetCards
+        .map((card) => {
+            const selectable = isRoomPresetCardSelectable(card);
+            const selected = card.id === roomBindSelectedPresetId;
+            return window.TrpgTemplates.render("room-preset-card-item", {
+                presetId: card.id || "",
+                name: card.name || roomText("room.preset.unnamed", "未命名预设角色卡"),
+                stateText: roomPresetCardStateText(card),
+                stateClass: `${selected ? "is-selected" : ""}${selectable ? "" : " is-disabled"}`,
+                disabledAttr: selectable ? "" : "disabled",
+            });
+        })
+        .join("");
+    list.querySelectorAll<HTMLButtonElement>("[data-preset-card-id]").forEach((button) => {
+        button.addEventListener("click", () => selectRoomBindPresetCard(button.dataset.presetCardId || ""));
+    });
+}
+
+function selectRoomBindPresetCard(presetId: string): void {
+    const card = roomBindPresetCards.find((item) => item.id === presetId);
+    if (!card || !isRoomPresetCardSelectable(card)) return;
+    roomBindSelectedPresetId = card.id;
+    // 与自己的角色卡二选一：选预设卡就把下拉里的选卡清空。
+    const select = document.getElementById("roomBindCharacterSelect") as HTMLSelectElement | null;
+    if (select) select.value = "";
+    renderRoomBindPresetCards();
+}
+
+/** 在下拉里选了自己的角色卡就取消预设卡的选择（反之亦然）。 */
+function clearRoomBindPresetSelection(): void {
+    if (!roomBindSelectedPresetId) return;
+    roomBindSelectedPresetId = "";
+    renderRoomBindPresetCards();
+}
+
+/**
+ * 打开「绑定角色卡」弹窗时重置预设卡分组。
+ *
+ * 先同步清空，避免上一次选择残留；只有「自己给自己换卡」时才去拉取列表
+ * （预设卡列表接口按房间成员权限开放，房管替别人换卡用不到这一组）。
+ */
+function resetRoomBindPresetCards(allowPresets: boolean): void {
+    roomBindPresetCards = [];
+    roomBindSelectedPresetId = "";
+    renderRoomBindPresetCards();
+    if (!allowPresets || !currentRoom?.id) return;
+    const roomId = currentRoom.id;
+    void loadRoomPresetCards(roomId).then((cards) => {
+        // 期间换了房间：丢弃过期结果。
+        if (currentRoom?.id !== roomId) return;
+        roomBindPresetCards = cards;
+        renderRoomBindPresetCards();
+    });
 }
 
 function updateRoomEntryConfirmState(): void {
@@ -1517,6 +1593,10 @@ async function enforceSelfCardSkillBaseLimit(room: Room): Promise<void> {
 
 function applyInvisibleRoomView(invisible: boolean): void {
     document.querySelectorAll<HTMLElement>("[data-room-sensitive]").forEach((element) => {
+        // data-room-sensitive-self：显隐由面板自己的渲染函数决定（例如「剧本预设角色卡」
+        // 没预设卡时整块收起、对普通成员也收起）。上帝视角回到普通视图时不能在这轮
+        // 「整体显示」里把它硬拉出来，否则无内容的房间会露出一个空壳卡片。
+        if (!invisible && element.dataset.roomSensitiveSelf === "true") return;
         element.hidden = invisible;
     });
     const onlineCount = document.getElementById("homeRoomOnlineCount") as HTMLElement | null;
@@ -1678,7 +1758,11 @@ window.refreshRoomNodes = loadRoomNodes;
 
 function canManageRoom(room: Room): boolean {
     if (isElevatedUser()) return true;
-    const self = activeRoomMembers(room).find((member) => String(member.user_id) === String(window.currentUser?.user_id));
+    const selfId = String(window.currentUser?.user_id || "");
+    // 房主身份以 creator_id 为准：成员记录里的 room_role 可能缺失或滞后（老房间、
+    // 转让房主后的旧快照、手工改过的 info.json），只看 room_role 会把房主自己挡在外面。
+    if (selfId && String(room.creator_id || "") === selfId) return true;
+    const self = activeRoomMembers(room).find((member) => String(member.user_id) === selfId);
     return Boolean(self && (self.room_role === "owner" || self.room_role === "admin"));
 }
 
@@ -3336,6 +3420,10 @@ function openRoomCharacterBindModal(userId: string, message = "\u8bf7\u9009\u62e
     const targetInput = document.getElementById("roomBindTargetUserId") as HTMLInputElement | null;
     if (targetInput) targetInput.value = userId;
     setText("roomCharacterBindMessage", message);
+    // 剧本预设角色卡只在自己给自己换卡时出现：房管替别人换卡走房间管理的预设卡面板，
+    // AI 玩家（__new_ai_player__）没有账号，也不吃预设卡。
+    const selfId = String(window.currentUser?.user_id || "");
+    resetRoomBindPresetCards(Boolean(selfId) && userId === selfId);
     const modalElement = document.getElementById("roomCharacterBindModal");
     if (modalElement) new bootstrap.Modal(modalElement).show();
 }
@@ -3350,6 +3438,17 @@ async function confirmRoomCharacterBinding(): Promise<void> {
 
 async function confirmRoomCharacterBindingUnlocked(userId: string): Promise<void> {
     if (!currentRoom?.id) return;
+    // 预设卡与自己的角色卡二选一：选了预设卡就只提交 preset_card_id。
+    // 预设卡没有本地卡面，数值只写房间副本，房规上限由后端在绑定时把关。
+    if (roomBindSelectedPresetId) {
+        const presetCardId = roomBindSelectedPresetId;
+        roomBindSelectedPresetId = "";
+        const bound = await bindSelfPresetCard(currentRoom.id, presetCardId);
+        if (!bound) return;
+        showNotification("已使用剧本预设角色卡", "success");
+        bootstrap.Modal.getInstance(document.getElementById("roomCharacterBindModal"))?.hide();
+        return;
+    }
     const selectedCard = getSelectedCharacterCardSnapshot("roomBindCharacterSelect", currentRoom?.ruleset_id || roomEntryRulesetId);
     if (!selectedCard) {
         showNotification("请选择要绑定的角色卡", "error");

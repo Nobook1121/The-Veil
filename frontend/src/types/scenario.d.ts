@@ -278,6 +278,13 @@ interface ScenarioModel {
     selectArchivePackage(formData: FormData, onProgress?: (value: number) => void, ruleset?: string): Promise<ScenarioArchiveSelection>;
     /** 素材包第二步：带 job + main + 补充材料清单正式提交，返回已创建的导入任务。 */
     startArchiveImport(formData: FormData, onProgress?: (value: number) => void, ruleset?: string): Promise<ScenarioArchiveSelection>;
+    /**
+     * 重新拿到一个 `needs_main` 任务已解压的候选与文件清单（不重传压缩包）。
+     * 用于「关掉弹窗 / 刷新页面后，从任务卡片上继续选主文档」。
+     */
+    resumeArchiveSelection(jobId: string): Promise<ScenarioArchiveSelection>;
+    /** 删除一条还没开始的任务（needs_main / failed）；进行中的任务后端会拒绝。 */
+    deleteImportJob(id: string): Promise<void>;
     importBundle(file: File, ruleset?: string): Promise<ScenarioImportStart & { preview: ScenarioInput }>;
     /** 剧本包导入可选的规则集（GET /api/scenario-import/rulesets）。 */
     listScenarioImportRulesets(): Promise<ScenarioImportRuleset[]>;
@@ -387,7 +394,11 @@ interface ScenarioView {
     closeConversionProgress(): void;
 }
 
-type ScenarioImportStatus = "pending" | "parsing" | "reviewing" | "normalizing" | "graphing" | "chunking" | "extracting" | "merging" | "carding" | "summarizing" | "embedding" | "done" | "failed" | "cancelled" | "published";
+/**
+ * 导入任务状态。`needs_main` 是素材包专用：包已解开、等用户确认哪份是主剧本，
+ * 此时任务既不在跑也不会推进——点开要重新打开主文档选择器，放弃要能把它删掉。
+ */
+type ScenarioImportStatus = "pending" | "needs_main" | "parsing" | "reviewing" | "normalizing" | "graphing" | "chunking" | "extracting" | "merging" | "carding" | "summarizing" | "embedding" | "done" | "failed" | "cancelled" | "published";
 interface ScenarioImportJob {
     id: string;
     script_id: number;

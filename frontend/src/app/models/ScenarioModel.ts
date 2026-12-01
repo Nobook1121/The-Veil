@@ -261,6 +261,27 @@ class ScenarioModel {
     ): Promise<ScenarioArchiveSelection> {
         return this.postArchiveForm(formData, onProgress, ruleset);
     }
+
+    /**
+     * 续上一个停在 `needs_main` 的素材包任务：不带压缩包，只带 `job` + `select=1`，
+     * 后端从任务目录里已解压的文件重新回候选与清单（同一个任务，不重复上传）。
+     */
+    async resumeArchiveSelection(jobId: string): Promise<ScenarioArchiveSelection> {
+        const formData = new FormData();
+        formData.append("job", jobId);
+        // 显式只要候选：否则单候选的包会因为「已经知道主文档」而被后端直接开跑。
+        formData.append("select", "1");
+        return this.postArchiveForm(formData);
+    }
+
+    /** 删除一条还没开始的导入任务（needs_main / failed）；进行中的任务后端返回 409。 */
+    async deleteImportJob(id: string): Promise<void> {
+        const { response, data } = await TrpgApi.requestWithResponse<ApiResponse<{ jobId: string }>>(
+            `/api/scripts/import/jobs/${encodeURIComponent(id)}`,
+            { method: "DELETE" },
+        );
+        if (!response.ok || !data.success) throw new Error(data.message || data.error || "删除导入任务失败");
+    }
     /**
      * 剧本包导入可选的规则集：只需要「规则集」，不像角色卡导入还要选格式。
      * 后端只列已注册的插件，前端不硬编码任何规则集 id。

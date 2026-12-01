@@ -42,7 +42,7 @@ from trpg_server.scenario_archive import (
     seven_zip_backend,
 )
 from trpg_server.scenario_documents import ScenarioDocumentError, validate_scenario_upload
-from trpg_server.scenario_import_jobs import submit_import_job
+from trpg_server.scenario_import_jobs import AWAITING_MAIN_STATUS, submit_import_job
 from trpg_server.scenario_supplements import (
     CHARACTER_CARD_EXTENSIONS,
     DOCUMENT_EXTENSIONS,
@@ -59,8 +59,6 @@ from trpg_server.scenario_supplements import (
 bp = Blueprint("scenario_import_archives", __name__)
 logger = logging.getLogger(__name__)
 
-# 「已解压、等用户选主文档」的任务状态（与 scenario_import_jobs.AWAITING_INPUT 同名）。
-AWAITING_MAIN_STATUS = "needs_main"
 # 与普通导入共用的基础信息字段；续传时只覆盖非空值，避免第二次请求把用户填过的清空。
 _METADATA_FIELDS = ("title", "author", "description", "public", "creator", "playerCount")
 # 表单里表示「本次导入不启用识图」的取值（与 scenario_import_pipeline.vision_enabled 同口径）。

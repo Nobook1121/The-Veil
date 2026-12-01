@@ -1,10 +1,12 @@
 """KP 叙述指令、房规三档开关与场景原文注入。"""
 import json
 
+import trpg_server.agents.kp_narration as kp_narration
 from trpg_server.agents.kp_narration import (
     DEFAULT_KP_CONTEXT_INJECTION,
     DEFAULT_KP_NARRATION_FIDELITY,
     DEFAULT_KP_NARRATION_VERBOSITY,
+    NARRATION_DIRECTIVE_CHAR_BUDGET,
     SCENE_CONTENT_HEAD,
     SCENE_CONTENT_LIMIT,
     build_kp_directive_block,
@@ -19,6 +21,32 @@ from trpg_server.app_factory import create_app
 from trpg_server.room_ops.constants import DEFAULT_ROOM_HOUSE_RULES, HOUSE_RULE_DEFINITIONS
 
 SCENE_TEXT = "门厅的青石台阶上积了一层薄灰，铁门半掩着，门后没有灯。"
+
+
+def _example_paragraphs(example_body):
+    """把 few-shot 正文切成模型要模仿的叙事段落（以块首标记开头）。
+
+    说明行与「玩家：…」行不算示例正文；两个块首标记相邻时各算一段。
+    """
+    paragraphs = []
+    current = []
+    for line in str(example_body or "").splitlines():
+        text = line.strip()
+        if not text or text.startswith("玩家："):
+            if current:
+                paragraphs.append("\n".join(current))
+                current = []
+            continue
+        is_marker = text.startswith("【旁白】") or text.startswith("【NPC:")
+        if not is_marker and not current:
+            continue
+        if is_marker and current:
+            paragraphs.append("\n".join(current))
+            current = []
+        current.append(text)
+    if current:
+        paragraphs.append("\n".join(current))
+    return paragraphs
 
 
 def _write_scenario(tmp_path, content=SCENE_TEXT, scene_id=1):
@@ -64,12 +92,12 @@ def test_house_rule_definitions_expose_three_kp_narration_switches():
         assert DEFAULT_ROOM_HOUSE_RULES[key] == default
 
 
-def test_narration_directive_carries_block_and_sentence_limits():
-    """每档浓度都必须写清块数与句数上限，否则弱模型不会遵守。"""
+def test_narration_directive_carries_paragraph_and_sentence_limits():
+    """每档浓度都必须写清段数、每段句数与字数，否则弱模型不会遵守。"""
     limits = {
-        "concise": ("旁白每块 ≤2 句", "1–2 块", "NPC 台词 ≤30 字"),
-        "standard": ("旁白每块 ≤3 句", "2–3 块", "NPC 台词 ≤40 字"),
-        "immersive": ("旁白每块 ≤4 句", "3–5 块", "NPC 台词 ≤50 字"),
+        "concise": ("本轮 1–2 段", "每段 3–5 句", "50–140 字", "NPC 单次台词 ≤40 字"),
+        "standard": ("本轮 2–3 段", "每段 3–6 句", "60–200 字", "NPC 单次台词 ≤60 字"),
+        "immersive": ("本轮 3–5 段", "每段 4–7 句", "80–260 字", "NPC 单次台词 ≤80 字"),
     }
     for verbosity, fragments in limits.items():
         text = build_narration_directive("balanced", verbosity)
@@ -78,10 +106,58 @@ def test_narration_directive_carries_block_and_sentence_limits():
         # 输出结构与 few-shot 与浓度无关，始终存在。
         assert "【旁白】" in text
         assert "【NPC:名字】" in text
-        assert "一个【旁白】块只推进一个信息单元" in text
-        assert "不复述上一轮已经写过的环境" in text
-        assert "不要模仿自己上一轮回复的篇幅" in text
-        assert "4–6 块" in text
+        # 旧的拆条协议（一块一个信息单元、块数上限、每块句数上限）必须彻底消失：
+        # 它把「段落」重新定义成了「条目」，是「一句一句说话」的直接原因。
+        assert "一个【旁白】块只推进一个信息单元" not in text
+        assert "每块" not in text
+        assert "3–5 块" not in text
+
+
+def test_paragraph_structure_forbids_one_sentence_paragraphs():
+    """段落化条款：1–3 段、每段 3–6 句，禁止一句一段，也不许用空行切碎同一段。"""
+    text = build_narration_directive("balanced", "standard")
+    assert "【叙述指令·段落化】" in text
+    assert "1–3 个自然段" in text
+    assert "这是唯一的块界线" in text
+    assert "禁止一句一段" in text
+    assert "也不要用空行把同一个自然段切成几块" in text
+    assert "每段仍然 3–6 句" in text
+    # 只要「不复述上一轮的助手原文」这一条：旧的逐字复述禁令与读白协议冲突。
+    assert "不要复述上一轮的助手原文" in text
+    assert "不复述上一轮已经写过的环境" in text
+    # 段落允许停在动作或台词上，不必每段都用环境收尾。
+    assert "不必每段都以环境描写收尾" in text
+    # 转场才允许更多段落。
+    assert "4–6 段" in text
+
+
+def test_style_rules_ban_ai_flavored_words_and_offer_replacements():
+    """去 AI 味：负向词表 + 替代写法 + 句式禁令，不能再只有正向的美学清单。"""
+    text = build_narration_directive("balanced", "standard")
+    assert "【用词与句式·硬约束】" in text
+    for word in ("仿佛", "似乎", "你感到", "空气中弥漫着", "这一刻", "不禁", "死寂一片"):
+        assert word in text, f"禁用词缺少 {word}"
+    assert "替代写法" in text
+    # 替代写法必须可执行：不确定就写「你看不清」，情绪写引发它的具体物。
+    assert "你看不清" in text
+    assert "登记簿上你的名字被人描过一遍" in text
+    # 句式禁令与配额。
+    assert "不是……而是……" in text
+    assert "每段都用环境或光线收尾" in text
+    assert "一段里形容词不超过 3 个" in text
+    assert "替玩家补写他没有声明的动作" in text
+
+
+def test_output_self_check_is_the_last_block():
+    """输出前自检：编造 / 一句成段 / 禁用词 / 该不该检定，且排在指令块最末。"""
+    block = build_kp_directive_block({})
+    assert "【输出前自检】" in block
+    assert "有没有编造" in block
+    assert "有没有一句成段" in block
+    assert "有没有禁用词" in block
+    assert "该不该检定" in block
+    assert block.rindex("【输出前自检】") > block.rindex("【检定时机】")
+    assert block.rindex("【输出前自检】") > block.rindex("【读白协议")
 
 
 def test_narration_directive_covers_all_fidelity_tiers():
@@ -109,17 +185,110 @@ def test_narration_directive_covers_all_fidelity_tiers():
     assert "结局条件" in free
 
 
-def test_narration_directive_ships_standard_and_concise_examples():
-    text = build_narration_directive("balanced", "standard")
-    assert "【标准档示例】" in text
-    assert "【简洁档示例】" in text
-    # immersive 复用标准档示例，不需要另写一份。
-    assert "immersive 复用标准档示例" in text
-    # 两段示例同时在场，所以必须声明「篇幅上限看浓度档」，否则 concise 会被撑长。
-    assert "篇幅上限以上面的浓度档为准" in text
-    # 示例本身要演示分块：旁白块与 NPC 块都出现。
-    assert text.count("【旁白】") >= 3
-    assert "【NPC:" in text
+def test_few_shot_examples_are_whole_paragraphs_per_density():
+    """示例必须是整段，并且只按浓度档给一份：一句一块的示例会把每段句数锚成 1。"""
+    standard = build_narration_directive("balanced", "standard")
+    assert "【篇幅下限示范·标准档】" in standard
+    assert "这是下限，不是上限" in standard
+    assert "门轴先卡了一下" in standard
+    # 示例里的旁白段必须是整段（≥3 句），不能是拆条。
+    example_body = standard.split("【篇幅下限示范·标准档】", 1)[1]
+    for paragraph in _example_paragraphs(example_body):
+        sentence_count = len([part for part in paragraph.split("。") if part.strip()])
+        assert sentence_count >= 3, f"示例出现一句一段：{paragraph}"
+
+    # 简洁档用短示例：既降 token，也不会把「简洁」的字数锚点抬回标准档。
+    concise = build_narration_directive("balanced", "concise")
+    assert "【篇幅下限示范·简洁档】" in concise
+    assert "门轴先卡了一下" not in concise
+    assert len(concise) < len(standard)
+
+    # immersive 复用标准档示例（篇幅看浓度档，示例只示范密度）。
+    assert "【篇幅下限示范·沉浸档】" in build_narration_directive("balanced", "immersive")
+
+
+def test_few_shot_examples_do_not_use_banned_words():
+    """示例是模型的文风锚点：它自己不能含禁用词，否则禁词表等于自带反例。"""
+    banned = (
+        "仿佛", "似乎", "好像", "像是", "隐约", "某种", "你感到", "你意识到",
+        "你注意到", "你觉得", "不禁", "忍不住", "不寒而栗", "令人窒息",
+        "毛骨悚然", "死寂一片", "空气中弥漫着", "浮在空气里", "这一刻",
+        "那一瞬间", "与此同时", "值得注意的是", "不得不说",
+    )
+    for example in (kp_narration._FEW_SHOT_COMPACT, kp_narration._FEW_SHOT_FULL):
+        for word in banned:
+            assert word not in example, f"示例含禁用词 {word}"
+
+
+def test_verbatim_protocol_requires_reading_boxed_text_verbatim():
+    """盒装文本（向玩家朗读/复述）必须逐字念出，不得改写或压缩。"""
+    block = build_kp_directive_block({}, scene_title="导入", has_full_text=True)
+    assert "【读白协议·盒装文本与导入】" in block
+    for marker in ("向玩家朗读或复述", "对玩家朗读下段内容", "朗读下面的内容", "读给玩家", "盒装文本", "read aloud"):
+        assert marker in block, f"缺少读白标记 {marker}"
+    assert "逐字复述" in block
+    assert "不改写、不压缩、不调换顺序、不合并段落" in block
+    # 读白的结束标志与「KP 侧指令不朗读、转成动作」的分流都要写明。
+    assert "守秘人笔记" in block
+    assert "不朗读，转成动作" in block
+    assert "本轮不要重复它" in block
+    # 无剧本房间没有盒装文本可念：不注入这段（省 token，也不会误导沙盒房间）。
+    assert "【读白协议" not in build_kp_directive_block({}, freeform=True)
+
+
+def test_check_timing_encourages_proactive_checks_and_lists_exemptions():
+    """检定由风险/代价/不确定性触发，不由玩家措辞触发；该免检的情形必须写清。"""
+    block = build_kp_directive_block({})
+    assert "【检定时机】" in block
+    # 正向清单：允许并鼓励主动要求检定，且必须说清在做什么、失败会怎样。
+    assert "允许并鼓励你主动要求检定" in block
+    assert "不必等玩家说出技能名" in block
+    assert "失败有代价" in block
+    assert "说清在做什么、失败会怎样" in block
+    # 不该检定的四类情形。
+    assert "无风险环视" in block
+    assert "看看周围" in block
+    assert "职业领域直接相关的正常行为" in block
+    assert "失败没有代价" in block
+    assert "显明线索" in block
+    assert "10.11" in block
+    # 保留「避免连续重复检定」，并给灵感检定兜底。
+    assert "避免连续重复检定" in block
+    assert "灵感检定" in block
+    # 检定由 KP 裁定，但不许把骰子推给玩家（旧常驻约束被误读成「一律不许检定」）。
+    assert "请你过一个侦查检定" in block
+
+
+def test_directive_block_stays_within_char_budget():
+    """指令块进的是静态前缀：超预算时先退到简洁档示例，硬规则一条都不裁。"""
+    for verbosity in ("concise", "standard", "immersive"):
+        for fidelity in ("strict", "balanced", "loose", "free"):
+            block = build_kp_directive_block(
+                {"kp_narration_verbosity": verbosity, "kp_narration_fidelity": fidelity},
+                scene_title="导入",
+                has_full_text=True,
+            )
+            assert len(block) <= NARRATION_DIRECTIVE_CHAR_BUDGET, f"{verbosity}/{fidelity} 超预算"
+            # 预算内不降级：示例必须在场。
+            assert "【篇幅下限示范·" in block
+
+
+def test_directive_block_degrades_examples_when_over_budget(monkeypatch):
+    """超预算的降级顺序：先换简洁档示例，再整段丢掉示例；硬规则始终保留。"""
+    tail_blocks = ("【叙述指令·段落化】", "【用词与句式·硬约束】", "【读白协议", "【检定时机】", "【输出前自检】")
+
+    monkeypatch.setattr(kp_narration, "NARRATION_DIRECTIVE_CHAR_BUDGET", 2900)
+    compacted = kp_narration.build_kp_directive_block({}, scene_title="导入", has_full_text=True)
+    assert "【篇幅下限示范·简洁档】" in compacted
+    assert "门轴先卡了一下" not in compacted
+    for fragment in tail_blocks:
+        assert fragment in compacted
+
+    monkeypatch.setattr(kp_narration, "NARRATION_DIRECTIVE_CHAR_BUDGET", 1200)
+    dropped = kp_narration.build_kp_directive_block({}, scene_title="导入", has_full_text=True)
+    assert "【篇幅下限示范·" not in dropped
+    for fragment in tail_blocks:
+        assert fragment in dropped
 
 
 def test_off_mode_produces_no_directive():
@@ -382,7 +551,9 @@ def test_full_mode_injects_scene_text_into_static_layer(tmp_path, monkeypatch):
     )
     assert SCENE_TEXT in prompt
     # 原文必须落在静态层（场景静态卡那一条），不能塞进每轮都变的动态房间状态。
-    scene_index = next(index for index, text in enumerate(messages) if "场景静态卡" in text)
+    # 场景卡的定位用前缀匹配：提示词正文也会提到「场景静态卡」（检索纪律那段），
+    # 用 in 匹配会命中系统提示本身。
+    scene_index = next(index for index, text in enumerate(messages) if text.startswith("场景静态卡"))
     assert SCENE_TEXT in messages[scene_index]
     room_state_index = next(index for index, text in enumerate(messages) if "房间动态状态" in text)
     assert scene_index < room_state_index
@@ -392,7 +563,11 @@ def test_full_mode_injects_scene_text_into_static_layer(tmp_path, monkeypatch):
     assert "线索不能编" in prompt
     # 旧的「够用就别读模块」劝退句必须消失，改成按 ID 读取其它模块。
     assert "检索结果足够回答时不要再调用" not in prompt
-    assert "场景原文已在本轮提示词里" in prompt
+    # 尾部约束必须说「原文已注入 + 不够怎么检索 + 检索不到就照实说」，不再出现
+    # 「精简版」这种自我豁免句（两句话并存会给模型「可以不读」的许可）。
+    assert "当前场景的剧本原文已注入「场景静态卡」" in prompt
+    assert "检索不到就照实说这部分手上没有原文" in prompt
+    assert "注入的上下文是精简版" not in prompt
 
 
 def test_off_mode_pipeline_adds_no_directive(tmp_path, monkeypatch):
@@ -405,7 +580,8 @@ def test_off_mode_pipeline_adds_no_directive(tmp_path, monkeypatch):
     assert SCENE_TEXT not in prompt
     # 摘要仍在房间快照的 scene_manifest 里——off 只关掉新注入，不动既有索引。
     assert "积灰的门厅" in prompt
-    assert all("叙述指令·输出结构" not in text for text in messages)
+    assert all("叙述指令·段落化" not in text for text in messages)
+    assert all("【检定时机】" not in text for text in messages)
 
 
 def test_lean_mode_keeps_summary_only(tmp_path, monkeypatch):
@@ -413,9 +589,48 @@ def test_lean_mode_keeps_summary_only(tmp_path, monkeypatch):
         tmp_path, monkeypatch, {"kp_context_injection": "lean"}, content="我在门厅里站一会儿"
     )
     assert SCENE_TEXT not in prompt
-    scene_index = next(index for index, text in enumerate(messages) if "场景静态卡" in text)
+    # 场景卡的定位用前缀匹配：提示词正文也会提到「场景静态卡」（检索纪律那段），
+    # 用 in 匹配会命中系统提示本身。
+    scene_index = next(index for index, text in enumerate(messages) if text.startswith("场景静态卡"))
     assert SCENE_TEXT not in messages[scene_index]
     assert "积灰的门厅" in prompt  # 摘要还在
     assert "【当前场景（仅摘要）·旧宅·门厅】" in prompt
     assert "room.get_scenario_module" in prompt
     assert "线索不能编" in prompt
+
+
+def test_standing_constraint_lets_keeper_call_checks_itself(tmp_path, monkeypatch):
+    """旧常驻约束把「不要塞选项」写成了「不得主动要求检定」，把裁定权交给了玩家措辞。
+
+    现在只禁止「把检定布置给玩家」（正文写“请你过一个侦查检定”），KP 自己发起检定是正常主持。
+    """
+    prompt, _messages = _capture_prompt(
+        tmp_path, monkeypatch, {"kp_context_injection": "full"}, content="我翻过那道铁栅栏"
+    )
+    assert "不得主动要求玩家进行检定" not in prompt
+    assert "不得向玩家布置检定" in prompt
+    assert "需要检定时由你在本轮直接调用检定工具并叙述结果" in prompt
+    # 与叙述指令里的【检定时机】说的是同一件事，两者必须并存而不是互相抵消。
+    assert "允许并鼓励你主动要求检定" in prompt
+    assert "不得主动提示" in prompt
+
+
+def test_opening_request_never_forbids_reading_the_intro_verbatim():
+    """「不要逐字复述开场」与读白协议直接冲突，必须从三种开场模式里全部删掉。"""
+    from trpg_server.routes.chat_helpers import _opening_request_text
+
+    class _Plan:
+        def __init__(self, mode):
+            self.opening_mode = mode
+
+    for mode in ("fixed", "hybrid", "model"):
+        text = _opening_request_text(_Plan(mode))
+        assert text.startswith("@KP [系统开场]")
+        assert "不要逐字复述" not in text
+        assert "叙述指令" not in text
+        # 段落化口径：三种模式都按「段 + 每段句数」写篇幅。
+        assert "段" in text and "句" in text
+    # 系统已发布时：约束的是「本轮不要重复」，不是「不许逐字念」。
+    assert "本轮不要再复述它" in _opening_request_text(_Plan("fixed"))
+    # 模型自撰开场：盒装文本必须逐字念出。
+    assert "逐字念出" in _opening_request_text(_Plan("model"))

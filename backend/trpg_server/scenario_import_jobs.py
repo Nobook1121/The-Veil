@@ -10,9 +10,11 @@ logger = logging.getLogger(__name__)
 
 IMPORT_STAGES = ("parsing", "chunking", "extracting", "merging", "carding", "summarizing", "embedding")
 TERMINAL = {"done", "failed", "cancelled", "published"}
+# 「等用户选主文档」的任务状态名：素材包解压完、还没提交流水线。
+AWAITING_MAIN_STATUS = "needs_main"
 # 「等用户选主文档」的任务已经解压完但还没开始导入：它既不占后台线程，也不该把
 # 该用户后续的导入挡在门外（否则打开一次素材包弹层就再也导不进东西）。
-AWAITING_INPUT = {"needs_main"}
+AWAITING_INPUT = {AWAITING_MAIN_STATUS}
 
 class ImportJobStore:
     def __init__(self, root: Path):

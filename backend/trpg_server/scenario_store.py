@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import logging
 import mimetypes
 import re
 import secrets
@@ -41,6 +42,8 @@ SCENARIO_MODULE_VISIBILITY = {"public", "kp"}
 
 _PUBLIC_ID_ALPHABET = string.ascii_letters + string.digits
 _DATA_URL_RE = re.compile(r"^data:(?P<mime>[^;]+);base64,(?P<data>.+)$", re.IGNORECASE)
+
+logger = logging.getLogger(__name__)
 
 
 def scenario_descriptor_paths(scenarios_dir: Path) -> list[Path]:
@@ -650,6 +653,201 @@ def _scenario_legacy_fields_from_modules(modules: list[dict[str, Any]]) -> dict[
     return result
 
 
+# ---------------------------------------------------------------------------
+# 剧本静态核心（core）：规则提炼，不用 AI 现编
+# ---------------------------------------------------------------------------
+# 落点说明：所有写入路径（包导入 / 直接导入 / AI 转换 / 后台与控制台编辑）最终都经过
+# ``normalize_scenario_payload``，而 ``load_scenario_record`` 读取时也走同一套归一化。
+# 提炼放在这里意味着历史剧本（例如《无光的灯塔》）不需要重新导入就能拿到 core，
+# 提示词里的「剧本静态核心」不再是一句译注（``notes="中文译本"``）或空数组。
+#
+# 提炼只用剧本里已经写下的显式内容：summary 取 ``global_summary`` 或概述类模块正文
+# 的首段；facts 只认带冒号的显式标注行（时间/地点/目标/禁忌）与显式年代串。
+# 取不到就留空并记 warning —— 宁可空，也不要让模型把编出来的设定当既定事实。
+_CORE_SUMMARY_HINTS = ("模组概述", "概述", "概要", "简介", "梗概", "前言", "背景", "剧情简介", "故事梗概", "序幕")
+_CORE_SUMMARY_MAX_CHARS = 400
+_CORE_FACT_MAX = 6
+_CORE_FACT_VALUE_MAX = 120
+# 事实标签 → 剧本里可能出现的写法。只认「标签：内容」这种显式标注，避免把叙事句
+# （“他不可回头地走开”）误当成禁忌。
+_CORE_FACT_LABELS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("时间", ("时间", "日期", "年代", "时期", "时代", "发生于")),
+    ("地点", ("地点", "场所", "舞台", "发生地")),
+    ("目标", ("目标", "目的", "任务", "调查目标", "玩家目标", "使命")),
+    ("禁忌", ("禁忌", "禁止", "注意事项")),
+)
+_CORE_YEAR_RE = re.compile(r"(?:19|20)\d{2}\s*年(?:[^。；;，,\n]{0,12})?")
+_CORE_FACT_LINE_RES: dict[str, re.Pattern[str]] = {}
+
+
+def _core_fact_line_re(label: str) -> re.Pattern[str]:
+    pattern = _CORE_FACT_LINE_RES.get(label)
+    if pattern is None:
+        pattern = re.compile(
+            rf"(?:^|[\n。；;])\s*(?:[-*·•]\s*)?{re.escape(label)}\s*[:：]\s*"
+            rf"(?P<value>[^\n。；;]{{1,{_CORE_FACT_VALUE_MAX}}})"
+        )
+        _CORE_FACT_LINE_RES[label] = pattern
+    return pattern
+
+
+def _join_wrapped_lines(lines: list[str]) -> str:
+    """把 PDF 折行拼回一段话：中文直接接，两侧都是拉丁字符时补一个空格。"""
+    text = ""
+    for line in lines:
+        piece = line.strip()
+        if not piece:
+            continue
+        if text and text[-1].isascii() and text[-1].isalnum() and piece[0].isascii() and piece[0].isalnum():
+            text += " "
+        text += piece
+    return text
+
+
+def _core_summary_text(text: str, title: str = "") -> str:
+    """取模块正文的首段（跳过重复的标题行），作为 core.summary 的素材。"""
+    collected: list[str] = []
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            if collected:
+                break
+            continue
+        if not collected:
+            if title and line == title.strip():
+                continue
+            # 首行是「模组概述」这种小标题（短、无句读）时跳过。
+            if len(line) <= 12 and not re.search(r"[。；！？]", line):
+                continue
+        collected.append(line)
+    return _join_wrapped_lines(collected)
+
+
+def _core_source_texts(scenario: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """(来源标签, 文本, 模块标题)：顺序即提炼优先级。"""
+    sources: list[tuple[str, str, str]] = []
+    for key in ("global_summary", "summary", "premise"):
+        text = str(scenario.get(key) or "").strip()
+        if text:
+            sources.append((f"scenario.{key}", text, ""))
+    for module in _iter_modules(scenario):
+        if _module_type(module.get("module_type")) != "background":
+            continue
+        title = str(module.get("title") or "").strip()
+        content = str(module.get("content") or "").strip()
+        if not content or not any(hint in title for hint in _CORE_SUMMARY_HINTS):
+            continue
+        sources.append((f"module:{module.get('id')}·{title}", content, title))
+    return sources
+
+
+def derive_scenario_core(scenario: dict[str, Any]) -> dict[str, Any]:
+    """用规则从剧本里已有的显式内容提炼静态核心（summary + facts）。
+
+    不做任何推理或生成：summary 取作者写下的 ``global_summary`` 或概述类模块的首段；
+    facts 只取「时间：…」「地点：…」这类显式标注行与显式年代串。取不到就留空并记
+    warning，让提示词里的「剧本静态核心」如实显示为空，而不是被编出来的设定填满。
+
+    Args:
+        scenario: 剧本字典（``modules`` 已归一化）。
+
+    Returns:
+        ``{"summary": str, "facts": [{"label", "value", "source"}], "sources": [...],
+        "summary_source": str, "derived_by": "rules"}``。
+    """
+    data = scenario if isinstance(scenario, dict) else {}
+    sources = _core_source_texts(data)
+
+    explicit = data.get("core")
+    explicit_summary = ""
+    explicit_facts: list[Any] = []
+    if isinstance(explicit, dict):
+        # 上一次由这里推导出来的 core 不算「显式内容」：否则作者改了 global_summary
+        # 之后，旧的规则摘要会永远压住新内容（归一化每次保存都会跑一遍）。
+        if str(explicit.get("derived_by") or "") != "rules":
+            explicit_summary = str(explicit.get("summary") or "").strip()
+            if isinstance(explicit.get("facts"), list):
+                explicit_facts = list(explicit["facts"])
+    elif isinstance(explicit, str):
+        # 老格式：core 本身就是一段话。
+        explicit_summary = explicit.strip()
+
+    summary = explicit_summary
+    summary_source = "scenario.core" if explicit_summary else ""
+    if not summary:
+        for label, text, title in sources:
+            candidate = _core_summary_text(text, title)
+            if candidate:
+                summary, summary_source = candidate[:_CORE_SUMMARY_MAX_CHARS], label
+                break
+
+    facts: list[dict[str, Any]] = [
+        item for item in explicit_facts if isinstance(item, dict) and str(item.get("value") or "").strip()
+    ][:_CORE_FACT_MAX]
+    seen = {(str(item.get("label") or ""), str(item.get("value") or "").casefold()) for item in facts}
+
+    def add_fact(label: str, value: str, source: str) -> None:
+        text = str(value or "").strip(" 　:：-—·*")
+        if not text:
+            return
+        key = (label, text.casefold())
+        if key in seen:
+            return
+        seen.add(key)
+        facts.append({"label": label, "value": text[:_CORE_FACT_VALUE_MAX], "source": source})
+
+    for label, text, _title in sources:
+        for fact_label, words in _CORE_FACT_LABELS:
+            for word in words:
+                for match in _core_fact_line_re(word).finditer(text):
+                    add_fact(fact_label, match.group("value"), label)
+        if len(facts) >= _CORE_FACT_MAX:
+            break
+    # 没有「时间：…」这类标注时，退回剧本自己写下的年代串（“1926 年四月十二日”）。
+    if not any(str(item.get("label") or "") == "时间" for item in facts):
+        for label, text, _title in sources:
+            match = _CORE_YEAR_RE.search(text)
+            if match:
+                add_fact("时间", match.group(0), label)
+                break
+
+    core: dict[str, Any] = {
+        "summary": summary,
+        "facts": facts[:_CORE_FACT_MAX],
+        "sources": [label for label, _text, _title in sources][:6],
+        "derived_by": "rules",
+    }
+    if summary_source:
+        core["summary_source"] = summary_source
+    # 归一化在每次读剧本时都会跑（列剧本、每回合取快照都会走一遍），因此 warning
+    # 按「剧本 + 缺哪一项」去重：既留下了可排查的记录，又不会把日志刷爆。
+    if not summary:
+        _warn_core_once(data.get("id"), "summary")
+    if not core["facts"]:
+        _warn_core_once(data.get("id"), "facts")
+    return core
+
+
+_CORE_WARNED: set[tuple[str, str]] = set()
+
+
+def _warn_core_once(scenario_id: Any, field_name: str) -> None:
+    key = (str(scenario_id), field_name)
+    if key in _CORE_WARNED:
+        return
+    _CORE_WARNED.add(key)
+    if field_name == "summary":
+        logger.warning(
+            "scenario %s: core.summary 留空（既没有 global_summary，也没有概述/背景类模块正文）",
+            scenario_id,
+        )
+    else:
+        logger.warning(
+            "scenario %s: core.facts 留空（没有找到时间/地点/目标/禁忌的显式标注或年代串）",
+            scenario_id,
+        )
+
+
 def normalize_scenario_payload(scenario: dict[str, Any], storage_dir: Path | None = None, include_content: bool = True) -> dict[str, Any] | None:
     if not isinstance(scenario, dict):
         return None
@@ -682,6 +880,9 @@ def normalize_scenario_payload(scenario: dict[str, Any], storage_dir: Path | Non
     normalized["preparation"] = legacy_fields["preparation"]
     normalized["timeline"] = legacy_fields["timeline"]
     normalized["allow_open_ending"] = legacy_fields["allow_open_ending"]
+    # 剧本静态核心：规则提炼（落点理由见 derive_scenario_core 上方注释）。放在归一化里
+    # 是因为这里是所有读写路径的唯一交汇点，历史剧本读一次就能带上 core。
+    normalized["core"] = derive_scenario_core(normalized)
     # 剧本作者开关：是否接受由房间运行时生成的配图进入跨房间复用池。
     # 默认关闭：房间生成图未经作者审阅，默认只在本房间内复用，避免其他房间看到
     # 与剧本设定不一致的画面。

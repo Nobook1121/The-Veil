@@ -962,13 +962,17 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
         # 常驻行为约束：写入系统提示的静态层（global_rules），随每次请求重新注入，
         # 因此即便历史被压缩或截断，该设置也不会在多轮对话中丢失。
         # 仅当「全局提示开关开启且房间房规显式启用行动建议」时才允许给出提示；
-        # 其余情况一律禁止主动提示、无故要求检定，以及“你要做什么：1…2…”式选项列表。
+        # 其余情况一律禁止主动提示与“你要做什么：1…2…”式选项列表。
+        # 注意：这里禁的是「把检定布置给玩家」（正文写“请你过一个侦查检定”），不是
+        # 「KP 主动发起检定」。旧措辞把两者混成一条，导致只有玩家说出技能名才会掷骰——
+        # 检定时机见 kp_narration 的【检定时机】段。
         if not effective_suggestions:
             system_prompt += (
-                "\n【常驻约束·优先级仅次于系统规则】除非玩家在本轮明确请求提示、可行行动选项或要求进行检定，"
+                "\n【常驻约束·优先级仅次于系统规则】除非玩家在本轮明确请求提示或可行行动选项，"
                 "否则：不得主动提示、不得给出“你要做什么：1.… 2.…”这类行动列表或下一步建议；"
-                "不得主动要求玩家进行检定（例如“请你过一个侦查检定”）；不得在回复结尾追加引导。"
-                "只依据玩家已声明的行动进行叙事。"
+                "不得向玩家布置检定（不要写“请你过一个侦查检定”把骰子推给玩家）——"
+                "是否检定由你裁定，需要检定时由你在本轮直接调用检定工具并叙述结果；"
+                "不得在回复结尾追加引导。只依据玩家已声明的行动进行叙事。"
             )
         # 兜底硬门控：房间已绑定剧本但尚未开始（房主/管理员未点击“开启剧本”）时，
         # 禁止 KP 自行开场/导入/推进剧本，也不能调用场景与触发器工具；最多提醒房主开场。
@@ -1038,7 +1042,9 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
                 "剧本、房间快照、角色卡和工具返回值是唯一事实来源；不得把猜测写成既定事实。"
                 "不要因问候、摘要或关键词自动检定/揭示/记忆；工具完成后立即简短叙事回复。"
                 "本轮已注入房间快照、动态状态和剧本知识库检索结果，不要重复调用 room.get_room_snapshot；"
-                "场景原文已在本轮提示词里；需要其它场景或背景模块时，用 room.get_scenario_module 按 ID 读取。摘要不是事实，原文才是。"
+                "当前场景的剧本原文已注入「场景静态卡」（长场景只给开头，卡里写明被截断的模块 id）；"
+                "卡里的原文仍然不够时，先用 room.get_scenario_context 定位模块，再用 room.get_scenario_module 按 ID 读取；"
+                "检索不到就照实说这部分手上没有原文，不要自行补写设定。摘要不是事实，原文才是。"
                 "明确检定时直接调用对应检定工具；得到结果后直接生成最终叙事，除非已知触发条件要求继续调用触发器。"
                 "检定只能使用当前规则集角色卡上已有的属性、豁免或技能名；具体口径见系统提示末尾的规则集主持段落，禁止编造目录中不存在的检定名。"
                 "禁止使用相同参数重复调用同一工具；互不依赖的工具应在同一轮并行调用。"
@@ -1173,9 +1179,36 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
         if isinstance(room_snapshot, dict):
             scenario_data = room_snapshot.get("scenario")
             if isinstance(scenario_data, dict):
-                active_scene = scenario_data.get("active_scene_id")
                 manifest = scenario_data.get("scene_manifest") if isinstance(scenario_data.get("scene_manifest"), list) else []
-                scene_static = next((item for item in manifest if isinstance(item, dict) and str(item.get("id")) == str(active_scene)), None)
+                # 「当前场景」有两个来源：room_info.active_scene_id（剧本场景模块 id）与
+                # state.json 的 narrative.location（图谱节点 id，玩家实际所在的位置）。
+                # 图谱模式下后者才是玩家站着的地方，必须优先：否则静态层会把「导入」
+                # 当成当前场景，而人其实在 north_dock 这种 body 为空的节点上。
+                def _manifest_entry(scene_ref: Any) -> dict[str, Any] | None:
+                    return next(
+                        (
+                            item
+                            for item in manifest
+                            if isinstance(item, dict) and str(item.get("id")) == str(scene_ref)
+                        ),
+                        None,
+                    )
+
+                location_id = None
+                if graph_enabled and room_id:
+                    try:
+                        location_id = narrative_from_room_state(agent_context.room_state()).get("location")
+                    except (OSError, ValueError):
+                        location_id = None
+                # 运行态位置优先，而且它不在 scene_manifest 里时也不退回 room_info 的
+                # 指针（那正是「人在 north_dock、卡里却是导入」的成因）：合成一个只带
+                # id 的场景描述，正文交给 scene_static_payload 的兜底链解析。
+                if location_id not in (None, ""):
+                    scene_static = _manifest_entry(location_id) or {"id": str(location_id)}
+                else:
+                    active_scene = scenario_data.get("active_scene_id")
+                    if active_scene not in (None, ""):
+                        scene_static = _manifest_entry(active_scene) or {"id": str(active_scene)}
         # ---- KP 叙述指令 + 场景原文注入 ------------------------------------
         # 三档房规（room_ops/constants.py）：full=原文进静态层；lean=维持摘要；off=连指令都不加。
         # 原文必须留在静态层（build_prompt_layers(scene=...)），不要塞进每轮的动态房间状态，

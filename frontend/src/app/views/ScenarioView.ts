@@ -624,19 +624,24 @@ class ScenarioView {
     /**
      * 素材包主剧本文档选择。
      *
-     * 包里出现两份以上 PDF/DOCX 时（正文 + 附录、或作者另附的「简化版」），哪一份是要
-     * 导入的主剧本只有用户知道，所以后端不猜、这里也不预选：默认停在体积最大的那份
-     * 只是「通常如此」的排序，用户随时可以改。返回所选相对路径，取消返回 `null`。
+     * 后端只要回了 `needsMain`，就一定走这里——哪怕包里只有一份候选：解压只是猜，
+     * 「这份 PDF 就是要导入的剧本」必须由用户点头，否则单候选的包会绕过确认直接开跑，
+     * 用户看到任务行写着「请选择主剧本文档」却根本没有弹窗。多候选（正文 + 附录、或
+     * 作者另附的「简化版」）默认停在体积最大的那份只是「通常如此」的排序，随时可改。
+     * 返回所选相对路径，取消返回 `null`。
      */
     showArchiveMainPicker(candidates: Array<{ path: string; name: string; size: number }>): Promise<string | null> {
         return new Promise((resolve) => {
             const sizeText = (value: number) => (value >= 1024 * 1024
                 ? `${(value / 1024 / 1024).toFixed(1)} MB`
                 : `${Math.max(1, Math.round(value / 1024))} KB`);
+            const intro = candidates.length > 1
+                ? `素材包里有 ${candidates.length} 份文档。<b>主剧本</b>会被解析成知识库与图谱，其余文档按类型归到补充材料，稍后还能调整。`
+                : "素材包里只找到这一份文档。<b>主剧本</b>会被解析成知识库与图谱，确认后继续导入。";
             const modal = document.createElement("div");
             modal.className = "modal fade";
-            modal.innerHTML = `<div class="modal-dialog modal-dialog-centered modal-dialog-scrollable"><div class="modal-content"><div class="modal-header"><h5 class="modal-title">选择主剧本文档</h5></div><div class="modal-body">
-                <p class="mb-2">素材包里有 ${candidates.length} 份文档。<b>主剧本</b>会被解析成知识库与图谱，其余文档按类型归到补充材料，稍后还能调整。</p>
+            modal.innerHTML = `<div class="modal-dialog modal-dialog-centered modal-dialog-scrollable"><div class="modal-content"><div class="modal-header"><h5 class="modal-title">${candidates.length > 1 ? "选择主剧本文档" : "确认主剧本文档"}</h5></div><div class="modal-body">
+                <p class="mb-2">${intro}</p>
                 <div class="list-group">${candidates.map((item, index) => `<label class="list-group-item d-flex align-items-center gap-2">
                     <input class="form-check-input mt-0" type="radio" name="scenarioArchiveMain" value="${scenarioEscapeHtml(item.path)}"${index === 0 ? " checked" : ""}>
                     <span class="text-truncate flex-grow-1" title="${scenarioEscapeHtml(item.path)}">${scenarioEscapeHtml(item.path)}</span>
@@ -1067,21 +1072,29 @@ class ScenarioView {
         container.hidden = false;
         container.innerHTML = visible.map((job) => {
             const name = scenarioEscapeHtml(job.source_filename || job.metadata?.title || "剧本文档");
-            const running = !["done", "failed", "cancelled"].includes(job.status);
+            // `needs_main` 的任务没在跑也不会自己推进：既不能按「进行中」渲染成 0% 进度条，
+            // 也不能只给一个「查看进度」——点开必须能重新选主文档，放弃必须能删掉它。
+            const awaitingMain = job.status === "needs_main";
+            const running = !["done", "failed", "cancelled", "needs_main"].includes(job.status);
             const percent = Math.max(0, Math.min(100, Math.round(Number(job.progress || 0))));
             const message = String((job.stage_meta?.message as string) || this.describeImportStage(job.current_stage) || "");
             const stateText = job.status === "done"
                 ? "导入完成，待审核发布"
-                : job.status === "failed"
-                    ? `导入失败：${job.error || message}`
-                    : job.status === "cancelled"
-                        ? "已取消（可重试，已完成的阶段会复用）"
-                        : `${message}（${percent}%）`;
+                : awaitingMain
+                    ? "待选择主文档（点「选择主文档」继续）"
+                    : job.status === "failed"
+                        ? `导入失败：${job.error || message}`
+                        : job.status === "cancelled"
+                            ? "已取消（可重试，已完成的阶段会复用）"
+                            : `${message}（${percent}%）`;
             const actions = job.status === "done"
                 ? `<button type="button" class="btn btn-sm btn-primary" data-import-job-action="open">审核并发布</button>`
-                : running
-                    ? `<button type="button" class="btn btn-sm btn-outline-secondary" data-import-job-action="open">查看进度</button>`
-                    : `<button type="button" class="btn btn-sm btn-outline-secondary" data-import-job-action="retry">重试</button>
+                : awaitingMain
+                    ? `<button type="button" class="btn btn-sm btn-primary" data-import-job-action="open">选择主文档</button>
+                       <button type="button" class="btn btn-sm btn-outline-danger" data-import-job-action="abandon">放弃</button>`
+                    : running
+                        ? `<button type="button" class="btn btn-sm btn-outline-secondary" data-import-job-action="open">查看进度</button>`
+                        : `<button type="button" class="btn btn-sm btn-outline-secondary" data-import-job-action="retry">重试</button>
                        <button type="button" class="btn btn-sm btn-outline-danger" data-import-job-action="abandon">放弃</button>`;
             return `<div class="scenario-import-job" data-import-job-id="${scenarioEscapeHtml(job.id)}" data-status="${scenarioEscapeHtml(job.status)}">
                 <div class="scenario-import-job-main">
@@ -1373,6 +1386,7 @@ class ScenarioView {
     private describeImportStage(stage: string): string {
         const labels: Record<string, string> = {
             pending: "正在准备导入",
+            needs_main: "待选择主剧本文档",
             parsing: "正在读取文档并提取文本",
             reviewing: "正在通读剧本",
             clean: "正在剔除作者吐槽等干扰内容",
@@ -1397,7 +1411,7 @@ class ScenarioView {
         // AI 阶段（scan/segment/worldbook/graph/graph_detail）都归到第 2 步，
         // 具体正在做什么由 stage_meta.message 显示，避免用户只看到「8%」干等。
         const stageIndex: Record<string, number> = {
-            pending: 0, parsing: 0,
+            pending: 0, parsing: 0, needs_main: 0,
             reviewing: 1, clean: 1, scan: 1, segment: 1, worldbook: 1,
             chunking: 1, extracting: 1, carding: 1,
             normalizing: 2, summarizing: 2, graph: 2, graph_detail: 2, graphing: 2,
@@ -1535,7 +1549,35 @@ class ScenarioView {
     /** 规则集卡片：拉取一次 /api/rulesets，按注册表状态渲染可选/灰色。 */
     private applyRulesetSelection(selectedId: string): void {
         this.rulesetSelection = selectedId || "coc7";
+        // 页签能力随剧本的规则集走：每次打开编辑器（含切换到另一个剧本）都重算，
+        // 绝不沿用上一次的显隐。
+        this.applyMapTabVisibility(this.rulesetSelection);
         void this.ensureRulesetOptions().then(() => this.renderRulesetOptions());
+    }
+
+    /**
+     * 「地图」页签只属于画法为战斗地图的规则集（见 ``scenarioMapGraphStyleOf``）。
+     *
+     * 当前停在地图页却要把页签藏起来时，先切回「基本」——否则隐藏后这一页的内容
+     * 仍留在屏幕上，用户会看到一个没有对应页签的面板。
+     */
+    private applyMapTabVisibility(rulesetId: string): void {
+        const tabButton = document.getElementById("scenarioTabMapBtn");
+        const tabItem = tabButton?.closest<HTMLElement>("li.nav-item") || tabButton;
+        const visible = scenarioMapGraphStyleOf(rulesetId) === "map";
+        // 用 d-none（!important）而不是 hidden 属性：Bootstrap 的 .nav-link{display:block}
+        // 是作者样式，会盖掉 UA 的 [hidden]{display:none}。
+        tabItem?.classList.toggle("d-none", !visible);
+        if (tabButton) tabButton.hidden = !visible;
+        if (visible) return;
+        const pane = document.getElementById("scenarioTabMap");
+        const active = tabButton?.classList.contains("active") || pane?.classList.contains("show");
+        if (!active) return;
+        const basicButton = document.getElementById("scenarioTabBasicBtn");
+        const bootstrapApi = (window as unknown as {
+            bootstrap?: { Tab?: { getOrCreateInstance: (element: Element) => { show: () => void } } };
+        }).bootstrap;
+        if (basicButton && bootstrapApi?.Tab) bootstrapApi.Tab.getOrCreateInstance(basicButton).show();
     }
 
     private ensureRulesetOptions(): Promise<void> {
@@ -1573,6 +1615,9 @@ class ScenarioView {
                 container.querySelectorAll(".ruleset-option").forEach((item) => item.classList.remove("is-selected"));
                 label.classList.add("is-selected");
                 this.rulesetSelection = option.id;
+                // 编辑器里改规则集同样要立刻重算页签能力（地图编辑器也已按新规则集重载画法）。
+                this.applyMapTabVisibility(option.id);
+                this.mapEditor.load(this.mapEditor.collect(), option.id);
             });
             const name = document.createElement("span");
             name.className = "ruleset-name";

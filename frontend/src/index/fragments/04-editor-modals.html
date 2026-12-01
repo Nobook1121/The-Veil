@@ -590,6 +590,12 @@
                     <select class="form-select" id="roomBindCharacterSelect">
                         <option value="">请选择角色卡</option>
                     </select>
+                    <!-- 剧本预设角色卡：只在自己给自己换卡时出现，与自己角色卡二选一 -->
+                    <div class="mt-3" id="roomBindPresetGroup" hidden>
+                        <label class="form-label" data-i18n="room.preset.group_title">剧本预设角色卡</label>
+                        <div class="list-group room-preset-card-list" id="roomBindPresetList" role="group" aria-label="剧本预设角色卡"></div>
+                        <div class="form-text" data-i18n="room.preset.group_hint">预设卡由剧本提供，与自己角色卡二选一；已被其他玩家使用的卡需先解绑。</div>
+                    </div>
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>

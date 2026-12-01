@@ -336,7 +336,9 @@ def render_opening_prompt(pack: Mapping[str, Any], *, published: bool) -> str:
     lines = ["【开场包（脚本既定事实，不得改写）】"]
     intro = _str_list(pack.get("public_intro"))
     if intro:
-        status = "已由系统发布，不要逐字复述" if published else "请据此撰写开场"
+        # 导入/开场白本身就是盒装读白：逐字念出是正确行为，所以这里只能约束「本轮不要
+        # 重复已经发布出去的那份」，不能写「不要逐字复述」（那会与读白协议冲突）。
+        status = "已由系统发布，本轮不要重复它" if published else "请据此撰写开场；带朗读标记的段落逐字念出"
         lines.append(f"开场白（{status}）：" + "\n".join(intro))
     location = pack.get("location") if isinstance(pack.get("location"), Mapping) else {}
     if location:

@@ -355,7 +355,9 @@ def test_feedback_directive_reaches_system_prompt_for_kp(tmp_path, monkeypatch):
     directive = next((text for text in systems if DIRECTIVE_HEADER in text), "")
     assert directive, systems
     assert "太长" in directive
-    assert "压缩到 2 个块以内" in directive
+    # 篇幅纠偏必须按自然段说：旧的「压缩到 2 个块以内」会把段落压回一句一条。
+    assert "压到 1–2 个自然段" in directive
+    assert "个块" not in directive
     # 动态层：不在静态前缀（前三条 system 消息）里，避免每轮让缓存失效。
     assert all(DIRECTIVE_HEADER not in text for text in systems[:3])
     # 老房间的静态前缀没有被改动（feedback 只影响动态段）。

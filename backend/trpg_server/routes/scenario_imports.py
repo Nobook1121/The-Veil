@@ -8,7 +8,7 @@ from trpg_server.logging_config import log_access_denied, log_user_action, user_
 from trpg_server.responses import error_response, success_response
 from trpg_server.ruleset import RulesetSelectionError, builtin_registry
 from trpg_server.preset_characters import PRESET_CHARACTERS_KEY
-from trpg_server.scenario_import_jobs import public_job_payload, submit_import_job
+from trpg_server.scenario_import_jobs import AWAITING_MAIN_STATUS, public_job_payload, submit_import_job
 from trpg_server.scenario_documents import validate_scenario_upload, ScenarioDocumentError
 from trpg_server.scenario_bundle import BundleError, build_narrative, normalize_bundle, scenario_from_result
 from trpg_server.scenario_import_publish import publish_import_job
@@ -48,6 +48,10 @@ from trpg_server.agents.knowledge_base import (
 
 bp = Blueprint("scenario_imports", __name__)
 logger = logging.getLogger(__name__)
+
+# 可以「直接删掉」的任务状态：都停在还没提交流水线的位置（素材包解压完等用户选主
+# 文档 / 解压或校验失败），删目录不会牵连正在跑的线程。
+DELETABLE_JOB_STATUSES = frozenset({AWAITING_MAIN_STATUS, "failed"})
 
 def _store(): return current_app.extensions["scenario_import_store"]
 def _job(job_id):
@@ -534,18 +538,13 @@ def cancel_import(job_id):
     if not _job(job_id): return error_response("Import job not found", 404, "Not found")
     return success_response(public_job_payload(_store().request_cancel(job_id)), "Cancellation requested")
 
-@bp.delete("/api/scripts/import/<job_id>")
-def abandon_import(job_id):
-    """放弃一次失败/已取消的导入：删除任务目录、已写入的向量与知识索引、半成品剧本。
+def _discard_import_job(job):
+    """删除一次导入留下的全部痕迹：任务目录、已写入的向量与知识索引、半成品剧本。
 
-    直接导入会在向量化阶段边算边写，失败后向量条目会留在全局向量库中；单纯删除
-    任务文件不足以清理，必须按 scenario_id 显式删除。
+    「放弃失败的任务」与「删掉还没开始的任务」共用这一份清理：直接导入会在向量化
+    阶段边算边写，单纯删任务目录会把向量条目留在全局向量库里。
     """
-    if (e := _login()): return e
-    job = _job(job_id)
-    if not job: return error_response("Import job not found", 404, "Not found")
-    if job.get("status") not in {"failed", "cancelled"}:
-        return error_response("只能放弃失败或已取消的导入；进行中的任务请先取消", 409, "Import still running")
+    job_id = str(job.get("id"))
     script_id = job.get("script_id")
     root = _scenarios_root()
     deleted_vectors = 0
@@ -563,17 +562,69 @@ def abandon_import(job_id):
         except Exception:  # noqa: BLE001
             logger.exception("scenario_import.abandon_record_failed job=%s", job_id)
     _store().discard(job_id)
+    return {"jobId": job_id, "scriptId": script_id, "deletedVectors": deleted_vectors}
+
+
+@bp.delete("/api/scripts/import/<job_id>")
+def abandon_import(job_id):
+    """放弃一次失败/已取消的导入：删除任务目录、已写入的向量与知识索引、半成品剧本。
+
+    直接导入会在向量化阶段边算边写，失败后向量条目会留在全局向量库中；单纯删除
+    任务文件不足以清理，必须按 scenario_id 显式删除。
+    """
+    if (e := _login()): return e
+    job = _job(job_id)
+    if not job: return error_response("Import job not found", 404, "Not found")
+    if job.get("status") not in {"failed", "cancelled"}:
+        return error_response("只能放弃失败或已取消的导入；进行中的任务请先取消", 409, "Import still running")
+    payload = _discard_import_job(job)
     log_user_action(
         logger,
         user_action_text(session.get("username"), "放弃了一次剧本导入"),
         用户ID=session.get("user_id"),
-        剧本ID=script_id,
-        清理向量=deleted_vectors,
+        剧本ID=payload["scriptId"],
+        清理向量=payload["deletedVectors"],
     )
-    return success_response(
-        {"jobId": job_id, "scriptId": script_id, "deletedVectors": deleted_vectors},
-        "Import abandoned",
+    return success_response(payload, "Import abandoned")
+
+
+@bp.delete("/api/scripts/import/jobs/<job_id>")
+def delete_import_job(job_id):
+    """删除一条**还没正式开始**的导入任务（``needs_main`` / ``failed``）。
+
+    素材包里等着选主文档的任务（``needs_main``）不占后台线程、也不会推进：用户改主意
+    后任务卡片上那条 0% 的「请选择主剧本文档」必须能删掉，否则它会一直挂着、点开也
+    只是重新问一遍。进行中的任务（pending / 各阶段）必须先取消——它们正在写，直接删
+    目录会让流水线读不到检查点。
+    """
+    if (e := _login()): return e
+    job = _store().get(job_id)
+    if not job: return error_response("Import job not found", 404, "Not found")
+    if str(job.get("owner_id")) != str(session.get("user_id")):
+        log_access_denied(
+            logger,
+            user_action_text(session.get("username"), "删除剧本导入任务被拒绝"),
+            用户ID=session.get("user_id"),
+            任务ID=job_id,
+        )
+        return error_response("只能删除自己的导入任务", 403, "Forbidden")
+    if job.get("status") not in DELETABLE_JOB_STATUSES:
+        return error_response(
+            "这个导入任务正在进行，不能直接删除；请先取消，或等它结束",
+            409,
+            "Import still running",
+            jobId=job_id,
+            jobStatus=job.get("status"),
+        )
+    payload = _discard_import_job(job)
+    log_user_action(
+        logger,
+        user_action_text(session.get("username"), "删除了一条未开始的剧本导入任务"),
+        用户ID=session.get("user_id"),
+        剧本ID=payload["scriptId"],
+        任务状态=job.get("status"),
     )
+    return success_response(payload, "Import job deleted")
 
 @bp.post("/api/scripts/import/<job_id>/retry")
 def retry_import(job_id):

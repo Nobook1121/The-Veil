@@ -185,7 +185,13 @@ def test_fixed_mode_publishes_intro_and_prompt_forbids_rewrite(tmp_path: Path) -
     plan = begin_scenario(tmp_path / "room1", _bundle(mode="fixed"), {})
     messages = plan.messages()
     assert messages[0]["content"] == "你们站在门厅里。"
-    assert "不要逐字复述" in render_opening_prompt(plan.pack, published=True)
+    published_prompt = render_opening_prompt(plan.pack, published=True)
+    # 已发布的开场白只能要求「本轮不要重复」，不能要求「不要逐字复述」——
+    # 导入本来就是盒装读白，逐字念出才是正确行为（见 kp_narration 的读白协议）。
+    assert "已由系统发布，本轮不要重复它" in published_prompt
+    assert "不要逐字复述" not in published_prompt
+    # 未发布时反过来：要求按原文撰写/念出，而不是禁止复述。
+    assert "带朗读标记的段落逐字念出" in render_opening_prompt(plan.pack, published=False)
 
 
 def test_opening_module_intro_extraction_filters_kp_lines(tmp_path: Path) -> None:

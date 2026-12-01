@@ -54,11 +54,22 @@ def _bounded(value: Any, limit: int = 2400) -> Any:
 
 def _scenario_static_content(scenario: dict[str, Any] | None) -> dict[str, Any]:
     data = scenario if isinstance(scenario, dict) else {}
+    # core 是 scenario_store 用规则提炼的静态核心（``{summary, facts, sources}``）。
+    # 这里只取 summary 当一段话注入，facts 单独成栏——两者都不能为空转述成空数组，
+    # 否则模型会把「剧本静态核心：{}」读成「这个剧本没有设定」。老格式的 core 是一段
+    # 字符串，按同一口径处理。
+    raw_core = data.get("core")
+    core = raw_core if isinstance(raw_core, dict) else {}
+    summary = core.get("summary") or (raw_core if isinstance(raw_core, str) else "")
+    summary = summary or data.get("core_summary") or data.get("global_summary") or ""
+    facts = core.get("facts") or data.get("facts") or data.get("core_facts") or []
     return {
         "id": data.get("id"),
         "version": data.get("scenario_version") or data.get("version") or data.get("version_id") or "1",
-        "core": _bounded(data.get("core") or data.get("global_summary") or data.get("description") or data.get("notes") or ""),
-        "facts": _bounded(data.get("facts") or data.get("core_facts") or []),
+        "core": _bounded(summary),
+        # 不再用 description / notes 兜底：那是剧本备注（实测值就是「中文译本」），
+        # 一旦顶到 core 栏，模型会把一句译注当成剧本摘要。
+        "facts": _bounded(facts),
         "npcs": _bounded(data.get("npcs") or data.get("key_npcs") or []),
         "rules": _bounded(data.get("rules") or data.get("core_rules") or []),
     }
@@ -66,7 +77,7 @@ def _scenario_static_content(scenario: dict[str, Any] | None) -> dict[str, Any]:
 
 def _scene_static_content(scene: dict[str, Any] | None) -> dict[str, Any]:
     data = scene if isinstance(scene, dict) else {}
-    return {
+    content = {
         "id": data.get("id") or data.get("scene_id"),
         "version": data.get("version") or data.get("version_id") or "1",
         "title": data.get("title") or "",
@@ -76,6 +87,13 @@ def _scene_static_content(scene: dict[str, Any] | None) -> dict[str, Any]:
         "clues": data.get("clues") or [],
         "checks": data.get("checks") or data.get("judgement_table") or [],
     }
+    # 正文来源与判定原因由 ``tools/room.py::scene_static_payload`` 的兜底链给出：
+    # 模型据此知道「这段原文是从节点还是模块来的、为什么选它」，截断时也知道去读哪个模块。
+    for key in ("module_id", "module_ids", "source", "reason", "content_truncated"):
+        value = data.get(key)
+        if value not in (None, "", []):
+            content[key] = value
+    return content
 
 
 def build_prompt_layers(
