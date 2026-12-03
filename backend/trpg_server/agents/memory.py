@@ -46,11 +46,14 @@ def read_room_memory(arguments: dict[str, Any], context: Any) -> dict[str, Any]:
     limit = max(1, min(50, int(arguments.get("limit") or 10)))
     memory = read_json(path, default=[])
     if query:
-        memory = [
-            item
-            for item in memory
-            if query in str(item.get("content", "")) or query in str(item.get("kind", ""))
-        ]
+        # 支持多关键词/空格分词匹配，不再因严格整串包含而漏掉多词查询（如「玛莎 怀表」）。
+        terms = [part for part in query.casefold().split() if part]
+        matched = []
+        for item in memory:
+            hay = f"{item.get('content', '')} {item.get('kind', '')}".casefold()
+            if query.casefold() in hay or any(term in hay for term in terms):
+                matched.append(item)
+        memory = matched
     # 合并长期记忆账本：早期对话/关键节点即使被移出滚动摘要，也能按查询召回。
     # 每条都带 source，模型可据此说明"来自哪条记录"，避免凭空补写。
     try:

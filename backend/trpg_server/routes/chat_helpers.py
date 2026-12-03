@@ -47,16 +47,17 @@ HISTORY_COMPACT_CHAR_THRESHOLD = 12000
 # 三段拼出的最终字符串必须与拆分前逐字节一致，否则会改变模型看到的结构化输出约束。
 COMPACT_PROMPT_INTRO = (
     "你在维护跑团房间的滚动记忆。请把「已有滚动摘要」与「新增对话」融合成一份更新的摘要，"
-    "不要编造未发生的内容。只输出 JSON，不要输出多余文字，格式："
+    "严禁编造未发生的内容。只输出 JSON，不要输出多余文字，格式："
 )
 COMPACT_PROMPT_JSON_SHAPE = (
-    '{"narrative": "不超过250字的叙事摘要，保留当前场景、未解决的线索与检定结果", '
-    '"key_facts": [{"type": "location_discovered|npc_status|item_acquired|decision_made|promise_made|player_decision", '
+    '{"narrative": "不超过500字的剧情摘要，保留当前地点、已推进的事件、NPC 态度变化、未解谜团与重要检定结果", '
+    '"key_facts": [{"type": "clue_discovered|location_discovered|npc_status|item_acquired|decision_made|promise_made|unresolved_thread|danger_or_injury|player_decision", '
     '"text": "一句话事实"}]}'
 )
 COMPACT_PROMPT_FACT_RULES = (
-    "关键事实必须来自对话原文；玩家答应过谁什么、对谁做过承诺，一律记为 promise_made，"
-    "并写明对象与内容；玩家做过的关键行动记为 player_decision。没有发生的事实不要补写。"
+    "关键事实必须来自对话原文：发现的线索记为 clue_discovered；玩家对谁做过的承诺记为 promise_made（写明对象与内容）；"
+    "NPC 生死/态度/藏身处记为 npc_status；伤势/疯狂/紧迫威胁记为 danger_or_injury；未解伏笔记为 unresolved_thread；"
+    "玩家关键选择记为 player_decision。没有发生的事实不要补写。"
 )
 COMPACT_PROMPT = COMPACT_PROMPT_INTRO + COMPACT_PROMPT_JSON_SHAPE + COMPACT_PROMPT_FACT_RULES
 
@@ -367,30 +368,32 @@ def _begin_graph_scenario(agent_context):
 
 
 def _opening_request_text(plan):
-    """开场回合的用户指令：按模式约束模型，不再让它临场猜开场。
-
-    三条文案都按「段落化」口径写（一段 3–6 句），并且**不再出现**「不要逐字复述开场」：
-    导入模块本身就是盒装读白，逐字念出是正确行为（见 ``kp_narration._VERBATIM_PROTOCOL``）。
-    系统已发布开场读白时，正确的约束是「本轮不要再重复它」，而不是「不要逐字复述」。
-    """
+    """开场回合的用户指令：按模式与是否有盒装读白约束模型，不再让它临场编撰开场。"""
     mode = getattr(plan, "opening_mode", "hybrid")
+    missing_intro = bool(getattr(plan, "missing_intro", False))
+    if missing_intro and mode != "fixed":
+        return (
+            "@KP [系统开场] 本剧本未提供独立的盒装开场读白。请严格依据当前起始地点的剧本原文，"
+            "用自然、有临场感的 1–3 个自然段为所有玩家开场，交代时间、地点与眼前可直接感知的景象。"
+            "不要编造剧本未写出的线索或人物，不要提前泄露需要检定才能发现的信息，"
+            "不要声称玩家说了‘开始’，不要替玩家决定行动，不要在结尾列出选项。"
+        )
     if mode == "fixed":
         return (
-            "@KP [系统开场] 开场读白已由系统发布。本轮不要再复述它，"
-            "用一段 2–4 句衔接此刻的局面：只写玩家能观察到的状态，"
-            "不引入新的地点、人物或线索，不替玩家决定行动。"
+            "@KP [系统开场] 剧本指定的开场读白已由系统原样发布给玩家。本轮不要重复或改写它，"
+            "用一段 2–4 句自然衔接玩家此刻所处的局面即可：只写玩家能直接感知到的现状，"
+            "不引入剧本未写的地点、人物或线索，不替玩家决定行动。"
         )
     if mode == "model":
         return (
-            "@KP [系统开场] 请严格依据开场包撰写开场叙事：用 2–4 个自然段（每段 3–6 句），"
-            "只写玩家能观察到的内容；开场包里带「向玩家朗读或复述」标记的段落是盒装文本，"
-            "必须逐字念出、不得改写。不要声称玩家说了‘开始’，不要替玩家决定行动，"
-            "不要在结尾列出选项。"
+            "@KP [系统开场] 请严格依据开场包撰写开场叙事：开场包中的盒装开场白必须逐字原样复述，"
+            "一字不改、不压缩、不另起炉灶自行编撰；复述完成后，再自然衔接起始地点玩家此刻能观察到的状态（每段 3–6 句）。"
+            "不要提前泄露需要检定才能发现的细节，不要声称玩家说了‘开始’，不要替玩家决定行动，不要在结尾列出选项。"
         )
     return (
-        "@KP [系统开场] 开场内容已由系统发布。本轮在此基础上推进一小步："
-        "用 1–3 个自然段（每段 3–6 句）写出玩家现在能感知到的变化，"
-        "不需要再重复开场原文，不要改写既定事实，不要替玩家决定行动。"
+        "@KP [系统开场] 剧本指定的开场读白已由系统原样发布给玩家。本轮请勿重复或改写开场原文，"
+        "在此基础上自然把镜头推进到起始地点：用 1–2 个自然段（每段 3–6 句）写出玩家此刻能直接感知到的局面与动静，"
+        "严格遵循剧本原文（需要检定才能发现的线索不要白给），不要改写既定事实，不要替玩家决定行动。"
     )
 
 
@@ -620,29 +623,52 @@ def _request_allows_scene_transition(content):
 
 
 def _maybe_remember_important_action(content, context):
-    """Persist explicit continuity decisions without storing every chat line."""
+    """Persist explicit continuity decisions, promises, and key item/NPC actions."""
     text = str(content or "").strip()
     if not context.room_dir or len(text) < 8:
         return
-    patterns = (r"(?:进入|前往|来到|离开|跑到|去往|转场|切换场景)", r"(?:带上|带着|留下|加入|护送|跟随)")
-    if not any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns):
+    rules = (
+        ("promise", 4, r"(?:答应|承诺|保证|约定|发誓|立誓|替他|替她|帮他|帮她)"),
+        ("item", 3, r"(?:拿走|带走|收起|交出|交给|递给|塞进|藏起|点燃|破坏|捡起|打开)"),
+        ("player_decision", 3, r"(?:进入|前往|来到|离开|跑到|去往|转场|切换场景|带上|带着|留下|加入|护送|跟随|分头|威胁|审问|救下|击倒)"),
+    )
+    matched_kind = None
+    matched_importance = 3
+    for kind, importance, pattern in rules:
+        if re.search(pattern, text, re.IGNORECASE):
+            matched_kind = kind
+            matched_importance = importance
+            break
+    if not matched_kind:
         return
     try:
-        remember_room_fact({"kind": "player_decision", "content": text, "importance": 3}, context)
-        append_room_event(context.room_dir, {"kind": "player_decision", "content": text})
+        remember_room_fact({"kind": matched_kind, "content": text, "importance": matched_importance}, context)
+        append_room_event(context.room_dir, {"kind": matched_kind, "content": text})
     except Exception:
         logger.exception("Failed to remember important player action")
 
 
 # key_facts 里 kind 字段到中文标签的映射，用于把滚动摘要渲染成可读条目。
 _KEY_FACT_LABELS = {
+    "clue_discovered": "线索",
     "location_discovered": "地点",
     "npc_status": "NPC",
     "item_acquired": "物品",
     "decision_made": "决策",
     "promise_made": "承诺",
+    "unresolved_thread": "伏笔",
+    "danger_or_injury": "状态",
     "player_decision": "决策",
 }
+
+
+def _trim_persisted_history(history, max_recent=20):
+    """裁剪持久化历史时始终保留最新一条滚动压缩摘要（compact=True），避免 10 轮后摘要被切丢。"""
+    if not isinstance(history, list):
+        return []
+    pinned = [item for item in history if isinstance(item, dict) and item.get("compact")]
+    recent = [item for item in history if isinstance(item, dict) and not item.get("compact")]
+    return pinned[-1:] + recent[-max(1, int(max_recent)):]
 
 
 def _parse_compact_payload(text):
@@ -690,17 +716,24 @@ def _compact_history_entries(payload):
     return [{"role": "system", "content": f"历史压缩摘要：\n{clean}", "compact": True}]
 
 
-def _compact_history_with_ai(requester, model, history, latex_settings=None):
+def _compact_history_with_ai(requester, model, history, latex_settings=None, keep_recent=0):
     if not history:
         return []
 
     # 双层滚动摘要：把已有的 compact 摘要与新增对话一起交给模型融合，
     # 避免每次压缩都丢掉之前的记忆；同时要求输出结构化的 key_facts，
-    # 让关键剧情事实（地点/NPC/物品/决策）不会随叙事压缩而丢失。
+    # 让关键剧情事实（线索/地点/NPC/物品/承诺/决策）不会随叙事压缩而丢失。
     previous = next((item for item in history if isinstance(item, dict) and item.get("compact")), None)
-    dialogue = [item for item in history if isinstance(item, dict) and not item.get("compact")]
-    if previous is None and not dialogue:
+    all_dialogue = [item for item in history if isinstance(item, dict) and not item.get("compact")]
+    if previous is None and not all_dialogue:
         return []
+    # 自动压缩时保留最近几条原始对话，避免刚压缩完立刻出现“短期失忆”（忘记上一轮细节）。
+    tail_keep = []
+    if keep_recent > 0 and len(all_dialogue) > keep_recent + 2:
+        dialogue = all_dialogue[:-keep_recent]
+        tail_keep = all_dialogue[-keep_recent:]
+    else:
+        dialogue = all_dialogue
     # 新增对话在进入压缩提示前先清洗 LaTeX，避免把公式源码写进滚动摘要。
     dialogue = clean_history_for_model(dialogue, _resolve_latex_settings(latex_settings))
 
@@ -722,7 +755,8 @@ def _compact_history_with_ai(requester, model, history, latex_settings=None):
     summary, _token_count = _extract_ai_response(requester(payload))
     if not summary.strip():
         raise RuntimeError("AI 平台未返回历史压缩摘要")
-    return _compact_history_entries(_parse_compact_payload(summary))
+    compacted = _compact_history_entries(_parse_compact_payload(summary))
+    return compacted + tail_keep
 
 
 def _select_model(platform_config):
@@ -779,7 +813,13 @@ def _bounded_manifest_entries(items, max_count, char_cap, text_keys=("summary", 
     return result
 
 
-def _compact_room_snapshot(snapshot, runtime_config=None):
+def _compact_room_snapshot(
+    snapshot,
+    runtime_config=None,
+    *,
+    include_manifests=True,
+    include_memory=True,
+):
     if not isinstance(snapshot, dict):
         return {}
     scene_manifest_cap = getattr(runtime_config, "max_snapshot_scene_manifest", None)
@@ -804,23 +844,25 @@ def _compact_room_snapshot(snapshot, runtime_config=None):
             "module_count": scenario.get("module_count"),
             "trigger_count": scenario.get("trigger_count"),
             "active_scene_id": scenario.get("active_scene_id"),
-            "scene_manifest": _bounded_manifest_entries(
+        }
+        if include_manifests:
+            compact_scenario["scene_manifest"] = _bounded_manifest_entries(
                 (scenario.get("scene_manifest", []) if isinstance(scenario.get("scene_manifest", []), list) else []),
                 scene_manifest_cap,
                 char_cap,
-            ),
-            "global_manifest": _bounded_manifest_entries(
+            )
+            compact_scenario["global_manifest"] = _bounded_manifest_entries(
                 (scenario.get("global_manifest", []) if isinstance(scenario.get("global_manifest", []), list) else []),
                 12,
                 char_cap,
-            ),
-        }
+            )
         if include_entity and entity_manifest:
             compact_scenario["entity_manifest"] = _bounded_manifest_entries(entity_manifest, scene_manifest_cap, char_cap)
         opening = scenario.get("opening")
         if isinstance(opening, str) and opening and char_cap:
             opening = opening[:char_cap]
-        compact_scenario["opening"] = opening
+        if opening:
+            compact_scenario["opening"] = opening
     else:
         compact_scenario = scenario
 
@@ -841,41 +883,52 @@ def _compact_room_snapshot(snapshot, runtime_config=None):
             compact_member["character_state"] = character_state
         members.append(compact_member)
 
-    memory = snapshot.get("memory")
-    if isinstance(memory, dict) and isinstance(memory.get("items"), list):
-        memory = {"items": [
-            {**item, "content": str(item.get("content") or "")[:240]}
-            for item in memory["items"][:8] if isinstance(item, dict)
-        ]}
-    triggers = snapshot.get("triggers", [])
-    if isinstance(triggers, list):
-        triggers = _bounded_manifest_entries(triggers, scene_manifest_cap, char_cap)
-    else:
-        triggers = snapshot.get("triggers", [])
-    return {
+    result = {
         "room": snapshot.get("room"),
         "scenario": compact_scenario,
         "members": members,
-        "memory": memory,
-        "triggers": triggers,
     }
+    if include_memory:
+        memory = snapshot.get("memory")
+        if isinstance(memory, dict) and isinstance(memory.get("items"), list):
+            memory = {"items": [
+                {**item, "content": str(item.get("content") or "")[:240]}
+                for item in memory["items"][:8] if isinstance(item, dict)
+            ]}
+        result["memory"] = memory
+    triggers = snapshot.get("triggers", [])
+    if isinstance(triggers, list):
+        triggers = _bounded_manifest_entries(triggers, scene_manifest_cap, char_cap)
+    if triggers:
+        result["triggers"] = triggers
+    return result
 
 
-def _room_snapshot_system_message(snapshot, room_state=None, runtime_config=None):
-    compact_snapshot = _compact_room_snapshot(snapshot, runtime_config)
+def _room_snapshot_system_message(
+    snapshot,
+    room_state=None,
+    runtime_config=None,
+    *,
+    manifests_in_static=False,
+    memory_injected=False,
+):
+    compact_snapshot = _compact_room_snapshot(
+        snapshot,
+        runtime_config,
+        include_manifests=not manifests_in_static,
+        include_memory=not memory_injected,
+    )
     if room_state is not None:
         compact_snapshot["state"] = project_room_state(room_state, snapshot)
+    manifest_note = (
+        "剧本章节与全局索引已在「剧本静态核心」提供，"
+        if manifests_in_static
+        else "下方 scene_manifest/global_manifest 仅作索引摘要，"
+    )
     return (
-        "当前房间资料必须通过工具 `room.get_room_snapshot` 获取。\n"
-        "优先使用当前房间、绑定剧本、触发器目录和成员角色卡。\n"
-        "不要复用其他房间的剧本、角色或记忆资料。\n"
-        "当前场景的剧本原文已注入「场景静态卡」；本消息里的是索引与摘要，不是全文。\n"
-        "需要详细剧本模块或触发器内容时，调用相应的房间或触发器工具。\n"
-        "需要其它场景或背景模块时，先调用 `room.get_scenario_context` 定位，再调用 `room.get_scenario_module` 按 ID 读取原文。\n"
-        "检索不到的内容就照实说手上没有，不要用自行补写的设定填空。\n"
-        "scene_manifest 是剧本提供的唯一场景索引；global_manifest 是背景/公开信息/时间线的短摘要。"
-        "若 scenario.sequential=true，优先按照 scene_manifest 的 order 顺序加载模块；否则按玩家当前需求检索。"
-        "summary 仅用于检索，不能替代原文，也不能据此推断未写出的设施。\n"
+        "【当前房间快照】仅以本房间绑定剧本、成员角色卡与状态为准（勿混用其它房间记忆）。"
+        f"当前场景原文已在「场景静态卡」提供；{manifest_note}"
+        "需查其它模块原文请调用 `room.get_scenario_context` 与 `room.get_scenario_module`。\n"
         f"{_json_for_log(compact_snapshot)}"
     )
 

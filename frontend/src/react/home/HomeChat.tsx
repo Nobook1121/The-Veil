@@ -80,6 +80,7 @@ export function HomeChat() {
     };
 
     // 复用现有聊天发送流程：把附件消息写入输入框后触发发送按钮。
+    // 附件默认发给玩家频道，避免上传图片/文件意外触发一轮 AI KP 消耗。
     const sendAttachmentContent = (content: string): void => {
         const input = document.getElementById("chatInput") as HTMLInputElement | null;
         const button = document.getElementById("sendButton") as HTMLButtonElement | null;
@@ -87,6 +88,7 @@ export function HomeChat() {
             notify("聊天输入框未就绪，无法发送附件", "error");
             return;
         }
+        input.dataset.forceTarget = "players";
         input.value = content;
         button.click();
     };
@@ -326,7 +328,7 @@ export function HomeChat() {
 
                     <div id="aiSuggestions" className="chat-suggestions" hidden aria-live="polite" />
 
-                    <div className="chat-input p-3">
+                    <div className="chat-input p-3" id="chatComposer" data-chat-target="kp">
                         <div id="typingIndicator" className="chat-typing-indicator" hidden aria-live="polite" />
                         <div className="input-group">
                             <button
@@ -339,11 +341,44 @@ export function HomeChat() {
                             >
                                 <i className="fa fa-paperclip" aria-hidden="true" />
                             </button>
+                            <div
+                                className="chat-target-switch"
+                                id="chatTargetSwitch"
+                                role="radiogroup"
+                                aria-label="消息发送对象"
+                                title="切换发送对象（Alt+K，输入框为空时也可按 Tab）"
+                                hidden
+                            >
+                                <button
+                                    type="button"
+                                    className="chat-target-option is-kp is-active"
+                                    id="chatTargetKpBtn"
+                                    role="radio"
+                                    aria-checked="true"
+                                    data-chat-target-option="kp"
+                                    title="向 KP 声明行动或提问（Alt+K 切换）"
+                                >
+                                    <i className="fa fa-magic" aria-hidden="true" />
+                                    <span>发给 KP</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className="chat-target-option is-players"
+                                    id="chatTargetPlayersBtn"
+                                    role="radio"
+                                    aria-checked="false"
+                                    data-chat-target-option="players"
+                                    title="仅发给房间内其他玩家，不呼叫 AI（Alt+K 切换）"
+                                >
+                                    <i className="fa fa-users" aria-hidden="true" />
+                                    <span>玩家群聊</span>
+                                </button>
+                            </div>
                             <input
                                 type="text"
                                 className="form-control"
                                 id="chatInput"
-                                placeholder="加入房间后可发送消息，使用 @KP 呼叫 AI"
+                                placeholder="加入房间后可发送消息"
                                 data-i18n-placeholder="chat.placeholder.room_required"
                                 autoComplete="off"
                                 aria-autocomplete="none"
@@ -396,7 +431,7 @@ export function HomeChat() {
                             </button>
                             <button className="btn btn-primary" id="sendButton" type="button">
                                 <i className="fa fa-paper-plane" aria-hidden="true" />{" "}
-                                <span data-i18n="chat.action.send">发送</span>
+                                <span id="sendButtonLabel" data-i18n="chat.action.send">发送</span>
                             </button>
                         </div>
                         <input

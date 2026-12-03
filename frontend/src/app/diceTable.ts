@@ -748,12 +748,26 @@ const DiceTable = (() => {
         );
     }
 
+    function emitDiceNarrativeFx(snapshot: DiceResultSnapshot | null | undefined, sourceElement?: HTMLElement | null): void {
+        if (!snapshot || !window.TrpgThemeFx) return;
+        const level = String(snapshot.success_level || "");
+        const natural = snapshot.natural ?? null;
+        if (level === "critical" || (snapshot.mode !== "percentile" && natural === 20)) {
+            window.TrpgThemeFx.emit("critical_success", { sourceElement: sourceElement ?? null });
+        } else if (level === "fumble" || (snapshot.mode !== "percentile" && natural === 1)) {
+            window.TrpgThemeFx.emit("fumble", { sourceElement: sourceElement ?? null });
+        }
+    }
+
     /** 结束本次投掷：保留聊天里的骰桌与骰子画面，只清空操作按钮。 */
     function finishActive(_collapse: boolean, snapshot?: DiceResultSnapshot): void {
         if (!active) return;
         const target = active;
         const result = snapshot || target.snapshot;
-        if (result) target.overlay.setResult(result);
+        if (result) {
+            target.overlay.setResult(result);
+            emitDiceNarrativeFx(result, target.overlay.root);
+        }
         target.overlay.freeze();
         // 本次请求结束：没提交出去的选中也一并丢掉（下一次投掷重新选）。
         bonusSelections.delete(target.requestId);
@@ -920,6 +934,7 @@ const DiceTable = (() => {
         if (requestId) handledRequests.add(requestId);
         if (effectiveLevel() === "text") {
             const snapshot = snapshotFromPayload(payload);
+            emitDiceNarrativeFx(snapshot, null);
             showNotification(snapshot.summary || `投掷结果：${snapshot.roll ?? snapshot.total ?? ""}`, "info");
             pending = null;
             updateInputButton();

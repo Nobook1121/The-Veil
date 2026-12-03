@@ -347,11 +347,28 @@ namespace ThemeSettingsUI {
         return (lighter + 0.05) / (darker + 0.05);
     }
 
-    function renderContrast(values: ThemeValues): HTMLElement {
-        const candidateBackground = values.bgPanel ?? values.backgroundColor;
-        const candidateText = values.textPrimary ?? values.textColor;
-        const background = (typeof candidateBackground === "string" ? normalizeHex(candidateBackground) : null) || "#ffffff";
-        const text = (typeof candidateText === "string" ? normalizeHex(candidateText) : null) || "#000000";
+    function renderContrast(values: ThemeValues, themeId?: string): HTMLElement {
+        const definition = themeId ? ThemeRegistry.getDefinition(themeId) : null;
+        const useTomeNight = themeId === "pattern_tome" && values.tomeTone === "night";
+        const defaultBg = definition
+            ? (useTomeNight ? definition.tokens.dark.panel : definition.preview.panel)
+            : "#ffffff";
+        const defaultText = definition
+            ? (useTomeNight ? definition.tokens.dark.text : definition.preview.text)
+            : "#000000";
+
+        let candidateBackground = values.bgPanel ?? values.backgroundColor;
+        let candidateText = values.textPrimary ?? values.textColor;
+        if (useTomeNight && definition) {
+            if (typeof candidateBackground === "string" && candidateBackground.toLowerCase() === definition.tokens.light.panel.toLowerCase()) {
+                candidateBackground = definition.tokens.dark.panel;
+            }
+            if (typeof candidateText === "string" && candidateText.toLowerCase() === definition.tokens.light.text.toLowerCase()) {
+                candidateText = definition.tokens.dark.text;
+            }
+        }
+        const background = (typeof candidateBackground === "string" ? normalizeHex(candidateBackground) : null) || defaultBg;
+        const text = (typeof candidateText === "string" ? normalizeHex(candidateText) : null) || defaultText;
         const ratio = contrastRatio(text, background);
         const node = element("p", `theme-contrast${ratio < 4.5 ? " is-warning" : ""}`);
         node.textContent = `${translate("theme.contrast.label", "正文对比度")}: ${ratio.toFixed(2)}:1`;
@@ -445,7 +462,7 @@ namespace ThemeSettingsUI {
             );
             list.append(row);
         }
-        container.append(renderContrast(effective), list);
+        container.append(renderContrast(effective, themeId), list);
 
         const resetAll = element("button", "btn btn-outline-secondary btn-sm theme-reset-all");
         resetAll.type = "button";
@@ -791,7 +808,7 @@ namespace ThemeSettingsUI {
             );
             list.append(row);
         }
-        container.append(renderContrast(values), list);
+        container.append(renderContrast(values, themeId), list);
 
         const resetAll = element("button", "btn btn-outline-secondary btn-sm theme-reset-all");
         resetAll.type = "button";

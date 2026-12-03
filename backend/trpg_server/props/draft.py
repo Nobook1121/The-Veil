@@ -111,6 +111,9 @@ def _request_via_platform(prompt: str, *, config_dir: Any) -> tuple[str, str]:
     targets = resolve_platform_targets(config_dir, CAPABILITY_CHAT)
     if not targets:
         raise DraftError("没有可用的 KP 平台（需启用且勾选「对话 / KP」用途）。")
+    from trpg_server.agents.config import load_ai_runtime_config
+
+    runtime_config = load_ai_runtime_config(config_dir)
     errors: list[str] = []
     for target in targets:
         platform = str(target.get("platform") or "")
@@ -122,8 +125,9 @@ def _request_via_platform(prompt: str, *, config_dir: Any) -> tuple[str, str]:
                     {"role": "system", "content": SYSTEM_PROMPT},
                     {"role": "user", "content": prompt},
                 ],
+                runtime_config=runtime_config,
                 config_dir=config_dir,
-                params={"temperature": 0.75, "max_tokens": 1200},
+                params={"temperature": 0.75},
             )
             headers = dict(target.get("headers") or {})
             headers.setdefault("Content-Type", "application/json")

@@ -551,8 +551,9 @@ def run_agent_completion(
         _state["rolled_checks"] = []
     excluded = {str(name) for name in (excluded_tools or set())}
     enabled_tools = [tool for tool in registry.select(profile.tool_names) if tool.name not in excluded]
-    if enabled_tools:
-        payload["tools"] = [tool.schema() for tool in enabled_tools]
+    exposed_tools = [tool for tool in enabled_tools if not getattr(tool, "hidden_alias", False)]
+    if exposed_tools:
+        payload["tools"] = [tool.schema() for tool in exposed_tools]
         payload["tool_choice"] = "auto"
 
     enabled_by_name = {tool.name: tool for tool in enabled_tools}

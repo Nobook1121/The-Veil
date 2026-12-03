@@ -182,14 +182,17 @@ def _post_describe(
     config_dir: Any,
 ) -> str:
     """对一个平台发一次识图请求，成功返回正文，失败抛 :class:`VisionError`。"""
+    from trpg_server.agents.config import load_ai_runtime_config
+
     platform = str(target.get("platform") or "")
     model = str(target.get("model") or "")
     payload = build_request_payload(
         platform,
         model,
         build_messages(raw, mime, prompt),
+        runtime_config=load_ai_runtime_config(config_dir),
         config_dir=config_dir,
-        params={"temperature": 0.2, "max_tokens": DESCRIBE_MAX_TOKENS},
+        params={"temperature": 0.2},
     )
     headers = {str(key): str(value) for key, value in dict(target.get("headers") or {}).items()}
     headers.setdefault("Content-Type", "application/json")

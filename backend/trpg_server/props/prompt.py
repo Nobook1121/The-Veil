@@ -59,21 +59,40 @@ TEMPLATE_SCENE_HINTS: dict[str, str] = {
 _NO_TEMPLATE_TEXT = "（当前没有可用模板，禁止调用 props.create / props.publish）"
 
 
+def build_props_static_directive(
+    settings: Mapping[str, Any] | None,
+    templates: Iterable[Mapping[str, Any]] | None,
+    house_rules: Mapping[str, Any] | None = None,
+) -> str:
+    """道具工坊静态指引与模板清单：整场不变，可安全放进静态前缀缓存。"""
+    if not props_enabled(settings, house_rules):
+        return ""
+    return "\n".join([BASE_DIRECTIVE, _template_table(templates)])
+
+
+def build_props_dynamic_directive(
+    settings: Mapping[str, Any] | None,
+    specs: Iterable[Mapping[str, Any]] | None,
+    house_rules: Mapping[str, Any] | None = None,
+) -> str:
+    """已揭示道具的每轮动态上下文；无已揭示道具时返回空串。"""
+    if not props_enabled(settings, house_rules):
+        return ""
+    return _revealed_context(specs)
+
+
 def build_props_directive(
     settings: Mapping[str, Any] | None,
     templates: Iterable[Mapping[str, Any]] | None,
     specs: Iterable[Mapping[str, Any]] | None,
     house_rules: Mapping[str, Any] | None = None,
 ) -> str:
-    """拼接 AI 侧道具指令；全局或房间开关关闭时返回空串。"""
-    if not props_enabled(settings, house_rules):
+    """拼接完整 AI 侧道具指令（静态指引 + 动态已揭示道具）；关闭时返回空串。"""
+    static_part = build_props_static_directive(settings, templates, house_rules)
+    if not static_part:
         return ""
-
-    sections = [BASE_DIRECTIVE, _template_table(templates)]
-    context = _revealed_context(specs)
-    if context:
-        sections.append(context)
-    return "\n".join(sections)
+    dynamic_part = build_props_dynamic_directive(settings, specs, house_rules)
+    return f"{static_part}\n{dynamic_part}" if dynamic_part else static_part
 
 
 def _template_table(templates: Iterable[Mapping[str, Any]] | None) -> str:

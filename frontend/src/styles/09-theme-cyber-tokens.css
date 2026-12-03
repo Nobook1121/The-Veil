@@ -14,9 +14,9 @@ body.theme-cyber-2 {
     --cyber-alert: #ff6b7f;
     --cyber-ink: #03080c;
     --cyber-hairline: rgba(120, 232, 206, 0.22);
-    /* 由 fx.ts 实时改写：扫描线浓度与整体光晕强度跟随个人设置。 */
     --theme-cyber-scanline-alpha: 0.21;
     --theme-cyber-glow-alpha: 0.41;
+    --theme-cyber-grain: none;
 
     background-color: var(--cyber-ink);
     background-image:
@@ -27,6 +27,25 @@ body.theme-cyber-2 {
     font-kerning: normal;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+}
+
+/* 精简模式：高锐度无模糊光学全息档案终端色板 */
+body.theme-cyber-2.theme-fx-simplified {
+    --cyber-phosphor: #4ef2c2;
+    --cyber-amber: #f0b34a;
+    --cyber-alert: #ff4d6d;
+    --cyber-ink: #04090d;
+    --cyber-hairline: rgba(78, 242, 194, 0.22);
+    --theme-bg-panel: rgba(7, 17, 23, 0.90);
+    --theme-bg-panel-muted: rgba(11, 24, 31, 0.92);
+    --theme-text-primary: #def5ee;
+    --theme-text-secondary: #b1cec4;
+    --theme-chat-other-bg: rgba(7, 17, 23, 0.92);
+    --theme-chat-player-bg: #11433a;
+    --theme-chat-player-text: #e6fff7;
+    --theme-chat-kp-bg: rgba(8, 23, 30, 0.92);
+    --theme-chat-dice-bg: rgba(24, 22, 14, 0.94);
+    --theme-sidebar-bg: rgba(4, 11, 15, 0.96);
 }
 
 /* —— 背景层 1：透视数据网格 + 四角暗角 + 细颗粒 ——
@@ -113,7 +132,7 @@ body.theme-cyber-2 .theme-cyber-canvas {
     }
 }
 
-/* —— 屏幕四角的取景框：终端 HUD 的边角料 —— */
+/* —— 屏幕四角的取景框：终端 HUD 精工取景标尺 —— */
 .theme-cyber-frame {
     position: fixed;
     inset: 10px;
@@ -121,11 +140,27 @@ body.theme-cyber-2 .theme-cyber-canvas {
     display: none;
     pointer-events: none;
     opacity: var(--theme-cyber-glow-alpha, 0.55);
+    transition: inset 0.24s ease, opacity 0.24s ease;
 }
 
 body.theme-cyber-2 .theme-cyber-frame {
     display: block;
-    animation: cyberLayerIn 1.8s ease-out both;
+    animation: cyberLayerIn 1.1s ease-out both;
+}
+
+.theme-cyber-frame.is-scene-pulse {
+    inset: 22px;
+    opacity: 0.92;
+}
+
+.theme-cyber-frame.is-crit-pulse .cyber-frame-corner {
+    border-color: rgba(240, 179, 74, 0.92);
+    box-shadow: 0 0 14px rgba(240, 179, 74, 0.42);
+}
+
+.theme-cyber-frame.is-alert-pulse .cyber-frame-corner {
+    border-color: rgba(255, 77, 109, 0.92);
+    box-shadow: 0 0 14px rgba(255, 77, 109, 0.4);
 }
 
 .cyber-frame-corner {

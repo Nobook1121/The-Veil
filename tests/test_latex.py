@@ -19,14 +19,30 @@ def _settings(**overrides) -> LatexSettings:
     return LatexSettings(**overrides)
 
 
-def test_prompt_includes_limits_intensity_and_json_rule():
+def test_prompt_includes_limits_intensity_and_typography_techniques():
     prompt = build_latex_prompt(_settings(intensity="standard", max_formulas_per_message=12, max_formula_chars=300))
 
     assert "12" in prompt
     assert "300" in prompt
     assert "raisebox" in prompt
-    assert "JSON" in prompt
+    # KP 现在输出自然语言正文，提示词不再误导模型“必须是合法 JSON”
+    assert "你的回复必须是合法 JSON" not in prompt
+    assert "高低错落" in prompt
     assert "最多 2 个独立公式块" in prompt
+
+
+def test_flatten_staggered_scripts_and_cancel():
+    text = r"$\small\text{它}\;\normalsize_{\text{就}}\;\large^{\text{在}}\;\cancel{\text{门后}}$"
+
+    cleaned = flatten_latex(text)
+
+    assert "它" in cleaned
+    assert "就" in cleaned
+    assert "在" in cleaned
+    assert "门后" in cleaned
+    assert "^" not in cleaned
+    assert "_" not in cleaned
+    assert "\\cancel" not in cleaned
 
 
 def test_prompt_intensity_variants():

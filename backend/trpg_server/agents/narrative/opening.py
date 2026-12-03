@@ -41,8 +41,50 @@ class OpeningError(RuntimeError):
 
 
 DEFAULT_MINIMAL_INTRO = "故事从这里开始。"
-_KP_LINE_RE = re.compile(r"^\s*(?:KP|GM|守秘人|仅\s*KP)\s*[：:]", re.I)
+_KP_LINE_RE = re.compile(r"^\s*(?:KP|GM|守秘人(?:笔记|提示|说明)?|仅\s*KP)\s*[：:]", re.I)
+# 「向玩家朗读或复述：」这类是**给主持人的指令**，不是要念出去的正文，必须剥掉。
+_READ_ALOUD_RE = re.compile(
+    r"^\s*(?:请?向?玩家朗读(?:或复述)?|请?向?玩家复述|对玩家朗读(?:下段|以下)?(?:内容)?|朗读(?:下面|以下)的?内容|读给玩家|以下内容(?:请)?朗读|盒装文本|read\s*aloud)\s*[：:]\s*(.*)$",
+    re.I,
+)
+# 模组里的「导入」章节就是开场白，标题写法各家不同，这里做一层归一匹配。
+_OPENING_TITLE_RE = re.compile(
+    r"^(?:#{1,6}\s*)?(?:第[一二三四五六七八九十0-9]+[章节幕部]\s*)?(?:导入|开场|开场白|序章|序幕|引子|楔子|前言|introduction|intro|prologue|opening)$",
+    re.I,
+)
+# 盒装读白结束后的主持人/建卡准备指令边界：这些是给 KP 看的，绝不能直接发给玩家。
+_KP_BOUNDARY_RE = re.compile(
+    r"^(?:"
+    r"(?:守秘人|KP|GM)\s*(?:笔记|提示|说明|此时|可以|应该|需要|应当)|"
+    r"如果(?:要|想)?(?:使用|用)?预设(?:调查员|人物|角色)|"
+    r"如果玩家(?:要|想)?(?:使用|用)?(?:原创|自创|预设)|"
+    r"别忘了让玩家|让玩家(?:互相|自行|选择|掷|骰)|"
+    r"万事具备|现在你已经准备好开始|"
+    r"(?:请|此时|现在)?(?:进行|要求).*?检定|"
+    r"(?:注|备注|提示|注意)\s*[：:]"
+    r")",
+    re.I,
+)
 _TRUTH_RE = re.compile(r"实际上|事实上|真相是|其实是|真实目的|伪装成|冒充|并不知道|误以为")
+_PDF_WRAP_END_STOP = frozenset("。！？：；…!?:;”」』】》)>]")
+
+
+def _join_wrapped_lines(lines: list[str]) -> str:
+    """合并同一自然段内被 PDF 栏宽折断的中文行，保留完整原句，不改写任何字词。"""
+    if not lines:
+        return ""
+    merged = [lines[0]]
+    for nxt in lines[1:]:
+        prev = merged[-1]
+        if (
+            len(prev) >= 12
+            and prev[-1] not in _PDF_WRAP_END_STOP
+            and re.search(r"[\u4e00-\u9fff]", prev[-3:])
+        ):
+            merged[-1] = prev + nxt
+        else:
+            merged.append(nxt)
+    return "\n".join(merged).strip()
 
 
 def _text(value: Any) -> str:
@@ -75,40 +117,90 @@ def find_opening_module(
             if _text(module.get("id")) == wanted:
                 return module
         return None
-    return next((module for module in candidates if _module_type(module) == "opening"), None)
+    by_type = next((module for module in candidates if _module_type(module) == "opening"), None)
+    if by_type is not None:
+        return by_type
+    # 兜底一：标题就是「导入 / 序章 / 开场白」这类——真实模组几乎都这么写，
+    # 但导入流水线不会把 module_type 改成 opening，所以这里按标题认一次。
+    for module in candidates:
+        title = _text(module.get("title")).strip()
+        if _OPENING_TITLE_RE.match(title):
+            return module
+    # 兜底二：正文里带「向玩家朗读/复述」标记的，就是盒装读白。
+    for module in candidates:
+        content = _text(module.get("content"))
+        if any(_READ_ALOUD_RE.match(line) for line in content.splitlines()):
+            return module
+    return None
 
 
 def _split_module_content(content: Any) -> tuple[list[str], list[str]]:
-    """把开场模块正文拆成玩家可见段落与 KP 专属段落。"""
+    """把开场模块正文拆成玩家可见读白（public）与 KP 专属说明（truth）。
+
+    支持两种写法：
+    1. 含「向玩家朗读或复述：」等盒装读白标记时：只把标记之后的读白段落原样放入 public，
+       一旦遇到 KP 准备/建卡/检定指令（如「如果要用预设调查员…」「别忘了让玩家骰幸运值…」）
+       即结束读白，把后续段落归入 truth，绝不把主持人备忘泄露给玩家。
+    2. 不含显式标记时：剥除首行章节标题（「导入」等），按行过滤 KP/真相/建卡指令。
+    """
     text = _text(content)
     if not text:
         return [], []
+    raw_lines = text.splitlines()
+    has_read_aloud_marker = any(_READ_ALOUD_RE.match(line.strip()) for line in raw_lines if line.strip())
+
     public: list[str] = []
     truth: list[str] = []
     buffer: list[str] = []
+    # 状态机（仅在存在显式读白标记时启用）：before -> in_box -> after_box
+    box_state = "before" if has_read_aloud_marker else "plain"
 
-    def flush() -> None:
+    def flush(target: list[str]) -> None:
         if buffer:
-            paragraph = "\n".join(buffer).strip()
+            paragraph = _join_wrapped_lines(buffer)
             if paragraph:
-                public.append(paragraph)
+                target.append(paragraph)
             buffer.clear()
 
-    for raw in text.splitlines():
+    def _active_target() -> list[str]:
+        if box_state in {"in_box", "plain"}:
+            return public
+        return truth
+
+    for index, raw in enumerate(raw_lines):
         line = raw.strip()
         if not line:
-            flush()
+            flush(_active_target())
+            continue
+        # 剥掉开头的孤立章节标题（如「导入」「开场」），避免把它当成读白第一段发出。
+        if not public and not truth and not buffer and _OPENING_TITLE_RE.match(line):
+            continue
+        read_aloud_match = _READ_ALOUD_RE.match(line)
+        if read_aloud_match:
+            flush(_active_target())
+            box_state = "in_box"
+            inline = read_aloud_match.group(1).strip()
+            if inline:
+                buffer.append(inline)
             continue
         if _KP_LINE_RE.match(line):
-            flush()
-            truth.append(re.sub(r"^\s*(?:KP|GM|守秘人|仅\s*KP)\s*[：:]\s*", "", line, flags=re.I))
+            flush(_active_target())
+            if box_state == "in_box":
+                box_state = "after_box"
+            truth.append(re.sub(r"^\s*(?:KP|GM|守秘人(?:笔记|提示|说明)?|仅\s*KP)\s*[：:]\s*", "", line, flags=re.I))
             continue
-        if _TRUTH_RE.search(line):
-            flush()
+        if _KP_BOUNDARY_RE.match(line):
+            flush(_active_target())
+            if box_state == "in_box":
+                box_state = "after_box"
+            buffer.append(line)
+            continue
+        if box_state == "plain" and _TRUTH_RE.search(line):
+            flush(public)
             truth.append(line)
             continue
         buffer.append(line)
-    flush()
+    flush(_active_target())
     return public, truth
 
 
@@ -336,10 +428,13 @@ def render_opening_prompt(pack: Mapping[str, Any], *, published: bool) -> str:
     lines = ["【开场包（脚本既定事实，不得改写）】"]
     intro = _str_list(pack.get("public_intro"))
     if intro:
-        # 导入/开场白本身就是盒装读白：逐字念出是正确行为，所以这里只能约束「本轮不要
-        # 重复已经发布出去的那份」，不能写「不要逐字复述」（那会与读白协议冲突）。
-        status = "已由系统发布，本轮不要重复它" if published else "请据此撰写开场；带朗读标记的段落逐字念出"
-        lines.append(f"开场白（{status}）：" + "\n".join(intro))
+        if pack.get("missing_intro"):
+            lines.append("开场白（本剧本未提供独立盒装读白，请严格依据起始地点原文撰写开场）：")
+        else:
+            # 导入/开场白本身就是盒装读白：逐字念出是正确行为，所以这里只能约束「本轮不要
+            # 重复已经发布出去的那份」，不能写「不要逐字复述」（那会与读白协议冲突）。
+            status = "已由系统发布，本轮不要重复它" if published else "请据此撰写开场；带朗读标记的段落逐字念出"
+            lines.append(f"开场白（{status}）：\n" + "\n\n".join(intro))
     location = pack.get("location") if isinstance(pack.get("location"), Mapping) else {}
     if location:
         summary = _text(location.get("summary"))
@@ -420,7 +515,11 @@ class OpeningPlan:
     def messages(self, *, force_intro: bool = False) -> list[dict[str, Any]]:
         if not self.pack:
             return []
-        include = force_intro or self.published_intro
+        # 缺失开场白时（仅剩兜底句「你们抵达了某地」），hybrid 模式下不要先塞一条机械短句，
+        # 交给 KP 根据起始地点原文直接开场；只有 force_intro=True（模型失败兜底）或 fixed 模式才发。
+        include = force_intro or (
+            self.published_intro and (not self.missing_intro or self.opening_mode == "fixed")
+        )
         message = opening_message(self.pack, include_intro=include)
         result: list[dict[str, Any]] = []
         if message["content"] or message["metadata"]["attachments"]:

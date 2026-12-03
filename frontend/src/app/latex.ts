@@ -42,7 +42,7 @@ const LATEX_FORMULA_RE = /\$\$([\s\S]+?)\$\$|(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$/
 const LATEX_PLAIN_NUMBER_RE = /^[\d\s.,]+$/;
 // 无 $ 定界符的整段 LaTeX（玩家直接粘贴源码）：按空行分段整体识别。
 // 只认提示词允许的强特征命令，并要求成对花括号，避免把普通文本里的反斜杠误判成公式。
-const LATEX_BARE_SIGNAL_RE = /\\(?:textcolor|colorbox|fcolorbox|color|rule|hspace|rlap|llap|clap|phantom|smash|overset|underset|textbf|textit|texttt|boxed|fbox|overbrace|underbrace|begin|tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge)/;
+const LATEX_BARE_SIGNAL_RE = /\\(?:textcolor|colorbox|fcolorbox|color|rule|hspace|rlap|llap|clap|phantom|smash|overset|underset|textbf|textit|texttt|boxed|fbox|cancel|bcancel|xcancel|overbrace|underbrace|begin|tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge)/;
 const LATEX_PARAGRAPH_SPLIT_RE = /(\n[ \t]*\n)/;
 const LATEX_UNESCAPED_DOLLAR_RE = /(?<!\\)\$/;
 

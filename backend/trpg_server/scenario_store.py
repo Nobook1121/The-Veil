@@ -610,19 +610,26 @@ def _scenario_legacy_fields_from_modules(modules: list[dict[str, Any]]) -> dict[
         "timeline": "",
         "allow_open_ending": False,
     }
+    background_parts: list[tuple[int, str]] = []
+    public_info_parts: list[str] = []
+    preparation_parts: list[str] = []
+    timeline_parts: list[str] = []
     scenes = []
     endings = []
     for module in modules:
         module_type = _module_type(module.get("module_type"))
         content = str(module.get("content") or "").strip()
+        title = str(module.get("title") or "").strip()
         if module_type == "background" and content:
-            result["background"] = content
+            # 优先保留「背景/真相/模组概述」类模块，避免末尾的「怪物档案」把真正的背景覆盖掉。
+            priority = 0 if any(h in title for h in ("背景", "真相", "模组概述", "概述")) else (2 if any(h in title for h in ("怪物", "敌人", "附录")) else 1)
+            background_parts.append((priority, content))
         elif module_type == "public_info" and content:
-            result["public_info"] = content
+            public_info_parts.append(content)
         elif module_type == "preparation" and content:
-            result["preparation"] = content
+            preparation_parts.append(content)
         elif module_type == "timeline" and content:
-            result["timeline"] = content
+            timeline_parts.append(content)
         elif module_type == "scene":
             scene = {
                 "id": module.get("scene_id") or module.get("id"),
@@ -648,6 +655,15 @@ def _scenario_legacy_fields_from_modules(modules: list[dict[str, Any]]) -> dict[
                 }
             )
             result["allow_open_ending"] = result["allow_open_ending"] or _coerce_bool(module.get("open_ending"), False)
+    if background_parts:
+        background_parts.sort(key=lambda item: item[0])
+        result["background"] = "\n\n".join(text for _, text in background_parts)
+    if public_info_parts:
+        result["public_info"] = "\n\n".join(public_info_parts)
+    if preparation_parts:
+        result["preparation"] = "\n\n".join(preparation_parts)
+    if timeline_parts:
+        result["timeline"] = "\n\n".join(timeline_parts)
     result["scenes"] = scenes
     result["endings"] = endings
     return result

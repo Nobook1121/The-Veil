@@ -104,7 +104,7 @@ def test_ai_runtime_config_reads_max_tokens_constraint(tmp_path):
     # 默认开启约束（模板未声明时按全局值下发），显式配置后按配置生效。
     assert config.constrain_max_tokens is True
     assert config.max_tokens == 2048
-    assert load_ai_runtime_config(tmp_path / "missing").constrain_max_tokens is True
+    assert load_ai_runtime_config(tmp_path / "missing").constrain_max_tokens is False
 
 
 def test_build_kp_tool_names_dedupes_overlapping_ruleset_and_plugin_tools(monkeypatch):

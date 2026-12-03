@@ -56,6 +56,7 @@ interface Window {
     persistLocalDiceMessage?: (content: string, metadata: Record<string, unknown>) => Promise<ChatMessage | null>;
     clearChatMessages?: () => void;
     setChatReadOnly?: (readOnly: boolean) => void;
+    syncChatTargetUi?: () => void;
     refreshRoomArchiveUi?: () => void;
     openRoomConsole?: (roomId: string, options?: RoomConsoleOpenOptions) => void;
     appendRoomConsoleEntry?: (payload?: RoomConsoleSocketPayload) => void;
@@ -108,6 +109,33 @@ interface Window {
     };
     TrpgChat?: {
         askAboutProp: (propId: string, question: string) => Promise<void>;
+    };
+    TrpgThemeFx?: {
+        emit: (
+            type: "critical_success" | "fumble" | "san_loss" | "madness" | "kp_arrival" | "scene_transition",
+            options?: {
+                intensity?: number;
+                sourceElement?: HTMLElement | null;
+                label?: string;
+                meta?: Record<string, unknown>;
+            },
+        ) => void;
+        sync: () => void;
+        diagnostics: () => {
+            activeThemeId: string | null;
+            mode: "high" | "balanced" | "static";
+            simplified: boolean;
+            running: boolean;
+            idle: boolean;
+            pausedReason: string | null;
+            canvasCount: number;
+            webglCount: number;
+            avgFrameMs: number;
+            frameIntervalMs: number;
+        };
+        getActiveThemeId: () => string | null;
+        getPerformanceMode: () => "high" | "balanced" | "static";
+        isRunning: () => boolean;
     };
 }
 

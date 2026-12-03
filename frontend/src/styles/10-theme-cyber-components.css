@@ -18,6 +18,17 @@ body.theme-cyber-2 #sidebar {
     backdrop-filter: blur(10px);
 }
 
+body.theme-cyber-2.theme-fx-simplified #sidebar {
+    background-color: var(--theme-sidebar-bg);
+    background-image:
+        radial-gradient(120% 28% at 50% 0%, rgba(78, 242, 194, 0.07), transparent 72%),
+        linear-gradient(180deg, rgba(4, 12, 16, 0.96), rgba(3, 8, 12, 0.98)),
+        var(--theme-cyber-grain);
+    background-size: 100% 100%, 100% 100%, 128px 128px;
+    border-right-color: rgba(78, 242, 194, 0.22);
+    backdrop-filter: none;
+}
+
 /* 右缘的垂直数据脊柱：极淡的编号与文字，提示这是“档案终端”。 */
 body.theme-cyber-2 #sidebar::before {
     content: "VEIL ARCHIVE // NODE 07 // LINK STABLE // ACCESS GRANTED";
@@ -254,6 +265,30 @@ body.theme-cyber-2 .profile-settings-sidebar {
         box-shadow 0.22s ease,
         background-color 0.22s ease,
         transform 0.22s ease;
+}
+
+body.theme-cyber-2.theme-fx-simplified .card,
+body.theme-cyber-2.theme-fx-simplified .modal-content,
+body.theme-cyber-2.theme-fx-simplified .tool-panel,
+body.theme-cyber-2.theme-fx-simplified .character-inspector,
+body.theme-cyber-2.theme-fx-simplified .character-detail-band,
+body.theme-cyber-2.theme-fx-simplified .home-room-members,
+body.theme-cyber-2.theme-fx-simplified .scenario-resource-row,
+body.theme-cyber-2.theme-fx-simplified .scenario-knowledge-item,
+body.theme-cyber-2.theme-fx-simplified .dropdown-menu,
+body.theme-cyber-2.theme-fx-simplified .toast,
+body.theme-cyber-2.theme-fx-simplified .popover,
+body.theme-cyber-2.theme-fx-simplified .auth-modal-content,
+body.theme-cyber-2.theme-fx-simplified .user-card-popover,
+body.theme-cyber-2.theme-fx-simplified .profile-panel-section,
+body.theme-cyber-2.theme-fx-simplified .profile-settings-sidebar {
+    background-image:
+        linear-gradient(156deg, rgba(78, 242, 194, 0.05), transparent 40%),
+        linear-gradient(180deg, rgba(255, 255, 255, 0.028), transparent 28%),
+        var(--theme-cyber-grain);
+    background-size: 100% 100%, 100% 100%, 128px 128px;
+    border-radius: var(--theme-radius-sm);
+    backdrop-filter: none;
 }
 
 body.theme-cyber-2 .list-group-item,
@@ -587,6 +622,49 @@ body.theme-cyber-2 .message.dice-message .message-content {
         0 0 20px rgba(242, 180, 71, 0.1);
 }
 
+/* 精简模式：无模糊锐利光学报文卡 + KP TRANSMISSION 标牌 + 高对比指令条 */
+body.theme-cyber-2.theme-fx-simplified .message-content {
+    border-radius: 3px;
+    background-image:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.024), transparent 26%),
+        var(--theme-cyber-grain);
+    background-size: 100% 100%, 128px 128px;
+    backdrop-filter: none;
+}
+
+body.theme-cyber-2.theme-fx-simplified .message.kp-message .message-content {
+    padding-top: 22px;
+}
+
+body.theme-cyber-2.theme-fx-simplified .message.kp-message .message-content::before {
+    content: "TRANSMISSION // KP";
+    position: absolute;
+    top: 4px;
+    left: 12px;
+    right: 12px;
+    padding-bottom: 3px;
+    border-bottom: 1px solid rgba(78, 242, 194, 0.16);
+    font-family: var(--theme-font-family-mono);
+    font-size: 9px;
+    letter-spacing: 0.16em;
+    color: rgba(78, 242, 194, 0.72);
+    pointer-events: none;
+}
+
+body.theme-cyber-2.theme-fx-simplified .message.player-message .message-content {
+    color: var(--theme-chat-player-text);
+    background-color: var(--theme-chat-player-bg);
+    background-image: linear-gradient(135deg, rgba(24, 92, 78, 0.96), rgba(14, 58, 51, 0.96) 56%, rgba(10, 44, 40, 0.98));
+    border: 1px solid rgba(78, 242, 194, 0.44);
+    border-right: 2px solid var(--cyber-phosphor);
+}
+
+body.theme-cyber-2.theme-fx-simplified .dice-table-card {
+    border: 1px solid rgba(240, 179, 74, 0.44);
+    border-left: 3px solid var(--cyber-amber);
+    border-radius: 3px;
+}
+
 body.theme-cyber-2 .message-sender {
     color: var(--theme-text-secondary);
     font-weight: 600;
@@ -627,6 +705,41 @@ body.theme-cyber-2 .chat-input {
         linear-gradient(180deg, rgba(94, 240, 200, 0.045), transparent 40%);
     border-top: 1px solid rgba(120, 232, 206, 0.16);
     backdrop-filter: blur(10px);
+}
+
+body.theme-cyber-2.theme-fx-simplified .chat-input {
+    background-color: rgba(5, 14, 19, 0.95);
+    background-image:
+        linear-gradient(180deg, rgba(78, 242, 194, 0.055), transparent 36%),
+        var(--theme-cyber-grain);
+    background-size: 100% 100%, 128px 128px;
+    border-top-color: rgba(78, 242, 194, 0.24);
+    backdrop-filter: none;
+}
+
+body.theme-cyber-2 .chat-target-switch {
+    background-color: rgba(4, 16, 22, 0.9);
+    border-color: rgba(94, 240, 200, 0.28);
+    border-radius: 2px 0 0 2px;
+}
+
+body.theme-cyber-2 .chat-target-option {
+    border-radius: 2px;
+    font-family: var(--theme-font-family-mono);
+    letter-spacing: 0.03em;
+}
+
+body.theme-cyber-2 .chat-target-option.is-kp.is-active {
+    background-color: rgba(94, 240, 200, 0.2);
+    border-color: rgba(94, 240, 200, 0.7);
+    color: var(--cyber-phosphor);
+    box-shadow: 0 0 10px rgba(94, 240, 200, 0.22);
+}
+
+body.theme-cyber-2 .chat-target-option.is-players.is-active {
+    background-color: rgba(110, 168, 255, 0.16);
+    border-color: rgba(110, 168, 255, 0.55);
+    color: var(--cyber-ice);
 }
 
 body.theme-cyber-2 .chat-typing-indicator {
@@ -792,6 +905,11 @@ body.theme-cyber-2 .notification {
         0 18px 40px -22px rgba(0, 0, 0, 0.95),
         0 0 22px rgba(94, 240, 200, 0.12);
     backdrop-filter: blur(10px);
+}
+
+body.theme-cyber-2.theme-fx-simplified .notification {
+    background-color: rgba(6, 17, 22, 0.96);
+    backdrop-filter: none;
 }
 
 body.theme-cyber-2 .notification-success {
@@ -1457,10 +1575,75 @@ body.theme-cyber-2.light-theme .world-override-modal #worldOverrideConfirm:focus
     }
 }
 
-/* —— 降级：关闭光标闪烁，保留其余静态终端质感 —— */
+/* —— 叙事事件组件反馈：大成功校验波 / 大失败 180ms 克制 RGB 色散 / KP 水平光扫入场 —— */
+body.theme-cyber-2 [data-trpg-fx="critical_success"] {
+    animation: cyberCritCheck 0.34s ease-out both;
+}
+
+@keyframes cyberCritCheck {
+    0% {
+        border-color: var(--cyber-amber);
+        box-shadow: 0 0 0 1px rgba(240, 179, 74, 0.72), 0 0 22px rgba(240, 179, 74, 0.28);
+    }
+    100% {
+        box-shadow: 0 10px 24px -16px rgba(0, 0, 0, 0.92);
+    }
+}
+
+body.theme-cyber-2 [data-trpg-fx="fumble"] {
+    animation: cyberFumbleGlitch 0.18s steps(2, end) both;
+}
+
+@keyframes cyberFumbleGlitch {
+    0% {
+        border-color: var(--cyber-alert);
+        box-shadow: -2px 0 0 rgba(255, 77, 109, 0.65), 2px 0 0 rgba(78, 242, 194, 0.45);
+        transform: translateX(-1.5px);
+    }
+    50% {
+        border-color: var(--cyber-alert);
+        box-shadow: 2px 0 0 rgba(255, 77, 109, 0.65), -2px 0 0 rgba(110, 168, 255, 0.45);
+        transform: translateX(1.5px);
+    }
+    100% {
+        transform: none;
+    }
+}
+
+body.theme-cyber-2 [data-trpg-fx="kp_arrival"] {
+    animation: cyberKpArrival 0.42s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+@keyframes cyberKpArrival {
+    from {
+        opacity: 0.45;
+        transform: translateY(5px);
+    }
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+/* —— 降级：关闭光标闪烁与事件抖动，保留静态色边提示 —— */
 @media (prefers-reduced-motion: reduce) {
     body.theme-cyber-2 .world-override-kicker::after {
         animation: none;
         opacity: 0.6;
+    }
+
+    body.theme-cyber-2 [data-trpg-fx="critical_success"],
+    body.theme-cyber-2 [data-trpg-fx="fumble"],
+    body.theme-cyber-2 [data-trpg-fx="kp_arrival"] {
+        animation: none;
+        transform: none;
+    }
+
+    body.theme-cyber-2 [data-trpg-fx="critical_success"] {
+        outline: 1px solid var(--cyber-amber);
+    }
+
+    body.theme-cyber-2 [data-trpg-fx="fumble"] {
+        outline: 1px solid var(--cyber-alert);
     }
 }

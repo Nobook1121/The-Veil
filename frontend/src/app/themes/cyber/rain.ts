@@ -1,11 +1,9 @@
 /**
- * 「赛博档案」主题 · 分层数据雨
+ * 「赛博档案」主题 · 分层数据雨（双模式 + 单纹理 Sprite Atlas）
  *
- * 与旧版「矩阵字母雨」的区别：
- * - 三层景深（远 / 中 / 近）：字号、速度、亮度分开，画面有纵深而不是一整片同样的字。
- * - 字符池混入少量中文档案术语（檔案 / 數據 / 終端 / 協議…），让雨读起来像“档案索引”而非纯代码。
- * - 少量琥珀色数据包混在青绿色雨里，呼应归档标记。
- * - 字形烘焙成精灵缓存，逐帧只做 drawImage，避免反复 fillText 造成主线程抖动。
+ * - 默认（simplified = false）：沿用原版全屏三层景深数据雨（含全部字符池与琥珀数据包）；
+ * - 精简模式（simplified = true）：仅在屏幕左右边缘渲染稀疏档案流，中央阅读区留白。
+ * 两种模式均复用 ThemeFxEngine.createGlyphAtlas 预烘焙图集，rAF 零 fillText。
  */
 namespace CyberTheme {
     interface Drop {
@@ -27,7 +25,6 @@ namespace CyberTheme {
         { pool: "檔案數據終端協議監控權限存取解密歸檔索引節點", weight: 0.22 },
     ];
 
-    /** 下落字符集预设：单选后整屏数据雨都只使用对应字符。 */
     const CHARSET_POOLS: Record<string, Array<{ pool: string; weight: number }>> = {
         katakana: [{ pool: "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ", weight: 1 }],
         symbols: [{ pool: "#@%&*!?:;<>[]{}/\\|+=-_~^", weight: 1 }],
@@ -36,22 +33,35 @@ namespace CyberTheme {
         mixed: GLYPH_POOLS,
     };
 
-    let activeCharset = "mixed";
-
-    /** 三层景深参数：远层小而暗、近层大而亮。 */
-    const LAYERS = [
+    const CLASSIC_LAYERS = [
         { spacing: 62, size: 10, alpha: 0.30, speed: 0.62, trailMin: 10, trailMax: 20 },
         { spacing: 92, size: 13, alpha: 0.44, speed: 0.95, trailMin: 9, trailMax: 18 },
-        { spacing: 148, size: 16, alpha: 0.6, speed: 1.3, trailMin: 7, trailMax: 14 },
+        { spacing: 148, size: 16, alpha: 0.60, speed: 1.30, trailMin: 7, trailMax: 14 },
     ];
 
-    const GLYPH_STEP = 5.5;
-    const SPRITE_RATIO = 2;
-    const spriteCache = new Map<string, HTMLCanvasElement>();
+    const SIMPLIFIED_LAYERS = [
+        { spacing: 46, size: 10, alpha: 0.24, speed: 0.56, trailMin: 8, trailMax: 14 },
+        { spacing: 68, size: 12, alpha: 0.38, speed: 0.88, trailMin: 7, trailMax: 13 },
+        { spacing: 104, size: 15, alpha: 0.54, speed: 1.22, trailMin: 6, trailMax: 11 },
+    ];
 
+    let activeCharset = "mixed";
+    let activeSimplified = false;
     let drops: Drop[] = [];
     let viewWidth = 0;
     let viewHeight = 0;
+    let phosphorAtlases: Array<ThemeFxEngine.GlyphAtlas | null> = [];
+    let amberAtlases: Array<ThemeFxEngine.GlyphAtlas | null> = [];
+    let iceAtlases: Array<ThemeFxEngine.GlyphAtlas | null> = [];
+
+    function layersConfig() {
+        return activeSimplified ? SIMPLIFIED_LAYERS : CLASSIC_LAYERS;
+    }
+
+    function allGlyphsForCharset(charset: string): string {
+        const pools = CHARSET_POOLS[charset] || GLYPH_POOLS;
+        return pools.map((entry) => entry.pool).join("");
+    }
 
     function pickGlyph(): string {
         const pools = CHARSET_POOLS[activeCharset] || GLYPH_POOLS;
@@ -65,37 +75,62 @@ namespace CyberTheme {
         return "0";
     }
 
-    function glyphSprite(glyph: string, size: number, rgb: Rgb): HTMLCanvasElement | null {
-        const key = `${glyph}-${size}-${rgb.r},${rgb.g},${rgb.b}`;
-        const cached = spriteCache.get(key);
-        if (cached !== undefined) {
-            return cached;
-        }
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.ceil(size * 1.4 * SPRITE_RATIO);
-        canvas.height = Math.ceil(size * 1.4 * SPRITE_RATIO);
-        const ctx = canvas.getContext("2d");
-        if (ctx === null) {
-            return null;
-        }
-        ctx.scale(SPRITE_RATIO, SPRITE_RATIO);
-        ctx.font = `500 ${size}px "Share Tech Mono", "Cascadia Mono", monospace`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillStyle = rgba(rgb, 1);
-        ctx.fillText(glyph, canvas.width / SPRITE_RATIO / 2, canvas.height / SPRITE_RATIO / 2);
-        spriteCache.set(key, canvas);
-        return canvas;
+    function disposeAtlases(): void {
+        for (const atlas of phosphorAtlases) atlas?.dispose();
+        for (const atlas of amberAtlases) atlas?.dispose();
+        for (const atlas of iceAtlases) atlas?.dispose();
+        phosphorAtlases = [];
+        amberAtlases = [];
+        iceAtlases = [];
     }
 
-    function createDrop(x: number, lambda: number, initial: boolean): Drop {
-        const layer = LAYERS[lambda];
+    function ensureAtlases(): void {
+        const layers = layersConfig();
+        if (phosphorAtlases.length === layers.length) {
+            return;
+        }
+        disposeAtlases();
+        const glyphs = allGlyphsForCharset(activeCharset);
+        const fontFamily = '"Share Tech Mono", "Cascadia Mono", Consolas, monospace';
+        for (const layer of layers) {
+            phosphorAtlases.push(
+                ThemeFxEngine.createGlyphAtlas({
+                    glyphs,
+                    fontSize: layer.size,
+                    fontFamily,
+                    color: rgba(PHOSPHOR, 1),
+                    ratio: 2,
+                }),
+            );
+            amberAtlases.push(
+                ThemeFxEngine.createGlyphAtlas({
+                    glyphs,
+                    fontSize: layer.size,
+                    fontFamily,
+                    color: rgba(AMBER, 1),
+                    ratio: 2,
+                }),
+            );
+            iceAtlases.push(
+                ThemeFxEngine.createGlyphAtlas({
+                    glyphs,
+                    fontSize: layer.size,
+                    fontFamily,
+                    color: rgba(ICE, 1),
+                    ratio: 2,
+                }),
+            );
+        }
+    }
+
+    function createDrop(x: number, layerIndex: number, initial: boolean): Drop {
+        const layer = layersConfig()[layerIndex];
         if (layer === undefined) {
-            throw new Error("invalid rain layer");
+            throw new Error("invalid cyber stream layer");
         }
         const trail = randomInt(layer.trailMin, layer.trailMax);
         const glyphs: string[] = [];
-        for (let index = 0; index < trail; index += 1) {
+        for (let i = 0; i < trail; i += 1) {
             glyphs.push(pickGlyph());
         }
         const y = initial
@@ -108,40 +143,62 @@ namespace CyberTheme {
             trail,
             glyphs,
             lastGlyphY: y,
-            layer: lambda,
-            // 约 7% 的列是琥珀色数据包，数量克制，只做点缀。
-            warm: Math.random() < 0.07,
+            layer: layerIndex,
+            warm: Math.random() < (activeSimplified ? 0.14 : 0.07),
         };
     }
 
-    function rebuild(viewport: Viewport): void {
+    function rebuild(viewport: Viewport, mode: ThemeFxEngine.PerformanceMode, simplified: boolean): void {
         viewWidth = viewport.width;
         viewHeight = viewport.height;
         const density = clamp(Fx.settings().rainDensity, 0.3, 1);
         const nextCharset = Fx.settings().charset || "mixed";
-        if (activeCharset !== nextCharset) {
+        if (activeCharset !== nextCharset || activeSimplified !== simplified) {
             activeCharset = nextCharset;
-            // 字符集变了才丢精灵缓存；普通 resize 不必重新烘焙。
-            spriteCache.clear();
+            activeSimplified = simplified;
+            disposeAtlases();
         }
+        ensureAtlases();
+
         const seeded = createSessionRandom(0xc1be);
         drops = [];
+        const layers = layersConfig();
 
-        for (let lambda = 0; lambda < LAYERS.length; lambda += 1) {
-            const layer = LAYERS[lambda];
+        if (!simplified) {
+            // 原版完整：全屏三层景深稀疏数据雨
+            for (let layerIndex = 0; layerIndex < layers.length; layerIndex += 1) {
+                const layer = layers[layerIndex];
+                if (layer === undefined) continue;
+                const spacing = layer.spacing / density;
+                for (let x = spacing * 0.5; x < viewWidth; x += spacing) {
+                    const column = x + (seeded() - 0.5) * spacing * 0.42;
+                    if (column < 4 || column > viewWidth - 4) continue;
+                    if (seeded() < 0.12) continue;
+                    drops.push(createDrop(column, layerIndex, true));
+                }
+            }
+            return;
+        }
+
+        // 精简模式：仅在屏幕左右边缘渲染稀疏流
+        const narrow = viewWidth < 960;
+        const bandWidth = narrow ? Math.min(72, viewWidth * 0.1) : Math.min(240, viewWidth * 0.175);
+        const tierDensity = mode === "high" ? density : density * 0.76;
+        const activeLayers = mode === "high" ? layers.length : 2;
+        const bands: Array<[number, number]> = [
+            [12, Math.max(24, bandWidth)],
+            [Math.min(viewWidth - 24, viewWidth - bandWidth), viewWidth - 12],
+        ];
+        for (let layerIndex = 0; layerIndex < activeLayers; layerIndex += 1) {
+            const layer = layers[layerIndex];
             if (layer === undefined) continue;
-            const spacing = layer.spacing / density;
-            for (let x = spacing * 0.5; x < viewWidth; x += spacing) {
-                // 稀疏抖动：避免所有列排成严格的等距栅格。
-                const offset = (seeded() - 0.5) * spacing * 0.42;
-                const column = x + offset;
-                if (column < 4 || column > viewWidth - 4) {
-                    continue;
+            const spacing = layer.spacing / Math.max(0.3, tierDensity);
+            for (const [startX, endX] of bands) {
+                for (let x = startX + spacing * 0.35; x < endX; x += spacing) {
+                    const column = clamp(x + (seeded() - 0.5) * spacing * 0.36, startX, endX);
+                    if (seeded() < 0.16) continue;
+                    drops.push(createDrop(column, layerIndex, true));
                 }
-                if (seeded() < 0.12) {
-                    continue;
-                }
-                drops.push(createDrop(column, lambda, true));
             }
         }
     }
@@ -150,62 +207,57 @@ namespace CyberTheme {
         if (drops.length === 0) {
             return;
         }
+        ensureAtlases();
         const ctx = scene.ctx;
+        const layers = layersConfig();
+        const glyphStep = scene.simplified ? 6.5 : 5.5;
+        const marginWidth = Math.max(80, Math.min(240, viewWidth * 0.175));
         ctx.save();
-        // 远层单独画在最下面，近层最后画，形成深度叠压。
-        for (let lambda = 0; lambda < LAYERS.length; lambda += 1) {
-            const layer = LAYERS[lambda];
+
+        for (let layerIndex = 0; layerIndex < layers.length; layerIndex += 1) {
+            const layer = layers[layerIndex];
             if (layer === undefined) continue;
+            const mainAtlas = scene.simplified && layerIndex === 0
+                ? iceAtlases[layerIndex]
+                : phosphorAtlases[layerIndex];
+            const warmAtlas = amberAtlases[layerIndex];
+            if (!mainAtlas || !warmAtlas) continue;
+
             for (const drop of drops) {
-                if (drop.layer !== lambda) {
-                    continue;
-                }
+                if (drop.layer !== layerIndex) continue;
+
                 drop.y += drop.speed * scene.delta;
-                if (drop.y - drop.lastGlyphY >= GLYPH_STEP) {
+                if (drop.y - drop.lastGlyphY >= glyphStep) {
                     drop.lastGlyphY = drop.y;
                     drop.glyphs.unshift(pickGlyph());
                     drop.glyphs.length = drop.trail;
                 }
 
-                const layerAlpha = layer.alpha * scene.intensity;
-                const tint = drop.warm ? AMBER : PHOSPHOR;
+                const edgeFade = scene.simplified
+                    ? clamp(1 - (Math.min(drop.x, viewWidth - drop.x) / marginWidth) * 0.65, 0.25, 1)
+                    : 1;
+                const layerAlpha = layer.alpha * scene.intensity * edgeFade;
+                const atlas = drop.warm ? warmAtlas : mainAtlas;
+
                 const head = drop.glyphs[0] ?? "0";
-                const headSprite = glyphSprite(head, layer.size + 2, tint);
-                if (headSprite !== null) {
-                    ctx.globalAlpha = clamp(layerAlpha + 0.24, 0, 1);
-                    ctx.drawImage(
-                        headSprite,
-                        drop.x - headSprite.width / SPRITE_RATIO / 2,
-                        drop.y - headSprite.height / SPRITE_RATIO / 2,
-                        headSprite.width / SPRITE_RATIO,
-                        headSprite.height / SPRITE_RATIO,
-                    );
-                }
-                // 近层头部加一点光晕，远层不加，避免整片发亮。
-                if (lambda === LAYERS.length - 1) {
-                    drawGlow(ctx, tint, drop.x, drop.y + layer.size * 0.4, layer.size * 1.7, layerAlpha * 0.42);
+                ctx.globalAlpha = clamp(layerAlpha + 0.24, 0, 1);
+                atlas.draw(ctx, head, drop.x, drop.y, 1.12);
+
+                if (layerIndex === layers.length - 1) {
+                    drawGlow(ctx, drop.warm ? AMBER : PHOSPHOR, drop.x, drop.y + layer.size * 0.35, layer.size * 1.65, layerAlpha * 0.4);
                 }
 
-                ctx.globalAlpha = 1;
                 for (let index = 1; index < drop.glyphs.length; index += 1) {
                     const glyph = drop.glyphs[index];
                     if (glyph === undefined) continue;
                     const y = drop.y - index * layer.size;
                     if (y < -layer.size || y > viewHeight + layer.size) continue;
-                    const sprite = glyphSprite(glyph, layer.size, tint);
-                    if (sprite === null) continue;
                     const fade = 1 - index / drop.glyphs.length;
                     ctx.globalAlpha = layerAlpha * fade * fade * 0.9;
-                    ctx.drawImage(
-                        sprite,
-                        drop.x - sprite.width / SPRITE_RATIO / 2,
-                        y - sprite.height / SPRITE_RATIO / 2,
-                        sprite.width / SPRITE_RATIO,
-                        sprite.height / SPRITE_RATIO,
-                    );
+                    atlas.draw(ctx, glyph, drop.x, y, 1);
                 }
 
-                if (drop.y - drop.trail * layer.size > viewHeight) {
+                if (drop.y - drop.trail * layer.size > viewHeight + 20) {
                     Object.assign(drop, createDrop(drop.x, drop.layer, false));
                 }
             }
@@ -213,18 +265,16 @@ namespace CyberTheme {
         ctx.restore();
     }
 
-    /** 主题字体异步加载完成后重建字形精灵，避免首帧用回退字体烘焙。 */
     function invalidateGlyphs(): void {
-        spriteCache.clear();
+        disposeAtlases();
     }
 
     export const Rain: CanvasLayerApi & {
-        rebuildLayer(viewport: Viewport): void;
         invalidateGlyphs(): void;
     } = {
         rebuild,
-        rebuildLayer: rebuild,
-        invalidateGlyphs,
         draw,
+        dispose: disposeAtlases,
+        invalidateGlyphs,
     };
 }

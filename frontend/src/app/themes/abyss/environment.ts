@@ -1,118 +1,73 @@
 /**
- * 「深渊帷幕」主题 · 沉没的建筑层
+ * 「深渊帷幕」主题 · 沉没建筑层与景深暗雾（原版完整 + 精简模式双态）
  *
- * 只做三件事，却决定了整幅画面的“空间感”：
- * - 画面上缘的肋拱（一座沉入水下的教堂穹顶残骸）；
- * - 法阵背后巨大的尖拱石门轮廓，把视线收束到中央；
- * - 底部的断崖与礁石剪影，压住画面下缘，藏起触手的根部。
- *
- * 全部几何在尺寸变化时一次性烘焙到离屏 Canvas，逐帧只做一次带视差的 drawImage，
- * 因此不会增加每帧成本，也不会和近景触手抢细节。
+ * - 默认（simplified = false）：完整离屏烘焙沉没教堂肋拱、尖拱石门、门楣符文、沉睡巨物、
+ *   悬链、断柱、海床断崖、礁石、远景模糊触手与暗处小眼，外加独立景深暗雾层；
+ * - 精简模式（simplified = true）：仅保留柔和的深海景深暗雾层。
  */
 namespace AbyssTheme {
-    interface Layer {
+    interface BakedEnvLayer {
         canvas: HTMLCanvasElement;
-        /** 离屏画布四周留出的可视差边距（CSS 像素）。 */
         pad: number;
         cssWidth: number;
         cssHeight: number;
     }
 
     const PAD = 36;
-    const TAU = Math.PI * 2;
-    /** 瞳孔用的近黑色：比背景再深一点，眼球才有“洞”的感觉。 */
     const EYE_VOID: Rgb = { r: 3, g: 2, b: 5 };
 
-    let layer: Layer | null = null;
+    let envLayer: BakedEnvLayer | null = null;
+    let depthFogCanvas: HTMLCanvasElement | null = null;
 
-    function rebuild(viewport: Viewport): void {
-        const cssWidth = viewport.width + PAD * 2;
-        const cssHeight = viewport.height + PAD * 2;
-        const dpr = Math.min(viewport.dpr, 2);
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(cssWidth * dpr));
-        canvas.height = Math.max(1, Math.round(cssHeight * dpr));
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-            layer = null;
-            return;
-        }
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.translate(PAD, PAD);
-        paint(ctx, viewport.width, viewport.height);
-        layer = { canvas, pad: PAD, cssWidth, cssHeight };
+    function dispose(): void {
+        ThemeFxEngine.disposeCanvas2D(envLayer?.canvas ?? null);
+        ThemeFxEngine.disposeCanvas2D(depthFogCanvas);
+        envLayer = null;
+        depthFogCanvas = null;
     }
 
-    function paint(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-        // 由远到近：深海微光 → 远触手 → 巨物剪影 → 肋拱与石门 → 悬链 → 断柱 → 海床。
-        paintDeepWater(ctx, width, height);
-        paintFarTentacles(ctx, width, height);
-        paintColossus(ctx, width, height);
-        paintVault(ctx, width, height);
-        paintGate(ctx, width, height);
-        paintChains(ctx, width, height);
-        paintPillars(ctx, width, height);
-        paintLedge(ctx, width, height);
-        paintSmallEyes(ctx, width, height);
-    }
-
-    /**
-     * 散落在底部暗处的小眼睛。
-     *
-     * 它们在画面里只是“纹样”而不是角色：尺寸、开合程度、倾斜角、亮度
-     * 全部不一致，左右也不镜像。有几只只露出半条眼睑的弧线，像是刚睁开
-     * 又闭上；这样底部就不会只是一片黑色海床，而是有东西在暗处看着。
-     * 全部在烘焙时画进离屏层，逐帧零成本。
-     */
     function paintSmallEyes(ctx: CanvasRenderingContext2D, width: number, height: number): void {
         const min = Math.min(width, height);
+        const rand = createSessionRandom(0xe11e);
+        const rBetween = (a: number, b: number) => a + rand() * (b - a);
         const count = 13;
         for (let i = 0; i < count; i += 1) {
             const sideBias = i % 2 === 0 ? 1 : -1;
-            // 只铺在底部两侧：正中央留给法阵与眼睛，纹样不和焦点抢位置。
-            const x = width * clamp(0.5 + sideBias * randomBetween(0.16, 0.45), 0.03, 0.97);
-            const y = height * randomBetween(0.62, 0.92);
-            const size = min * randomBetween(0.009, 0.03);
-            // 横向半径再单独抖一次，避免每只眼睛都是一个等比例的椭圆。
-            const wide = randomBetween(0.86, 1.2);
-            // 开合程度：小值只剩一条眼缝，大值才是完整的眼。
-            const open = randomBetween(0.45, 1);
-            const tilt = randomBetween(-0.6, 0.6);
-            const alpha = randomBetween(0.035, 0.095);
+            const x = width * clamp(0.5 + sideBias * rBetween(0.16, 0.45), 0.03, 0.97);
+            const y = height * rBetween(0.62, 0.92);
+            const size = min * rBetween(0.009, 0.03);
+            const wide = rBetween(0.86, 1.2);
+            const open = rBetween(0.45, 1);
+            const tilt = rBetween(-0.6, 0.6);
+            const alpha = rBetween(0.035, 0.095);
 
             ctx.save();
             ctx.translate(x, y);
             ctx.rotate(tilt);
 
-            // 眼睑：浅色椭圆，只比周围亮一点点。
             ctx.beginPath();
             ctx.ellipse(0, 0, size * wide, size * open * 0.62, 0, 0, TAU);
             ctx.fillStyle = rgba(BONE, alpha);
             ctx.fill();
-            // 眼窝外圈一层暗色，避免椭圆像贴上去的贴纸。
             ctx.lineWidth = Math.max(1, size * 0.12);
             ctx.strokeStyle = rgba(BONE, alpha * 0.55);
             ctx.stroke();
 
             if (open < 0.62) {
-                // 半睁：只留一条眼缝和一线冷光。
                 ctx.beginPath();
                 ctx.ellipse(0, 0, size * 0.96 * wide, size * 0.1, 0, 0, TAU);
                 ctx.fillStyle = rgba(EYE_VOID, alpha * 4.2);
                 ctx.fill();
             } else {
-                // 虹膜：偏黄铜或暗血红，随机取一种。
-                const irisR = size * randomBetween(0.34, 0.46);
+                const irisR = size * rBetween(0.34, 0.46);
                 ctx.beginPath();
-                ctx.arc(randomBetween(-size * 0.12, size * 0.12), 0, irisR, 0, TAU);
+                ctx.arc(rBetween(-size * 0.12, size * 0.12), 0, irisR, 0, TAU);
                 ctx.fillStyle = i % 3 === 0 ? rgba(OXBLOOD, alpha * 5) : rgba(BRASS, alpha * 4.6);
                 ctx.fill();
-                // 竖瞳。
                 ctx.beginPath();
                 ctx.ellipse(0, 0, irisR * 0.18, irisR * 0.82, 0, 0, TAU);
                 ctx.fillStyle = rgba(EYE_VOID, alpha * 9);
                 ctx.fill();
-                // 一点湿润高光。
                 ctx.beginPath();
                 ctx.arc(-irisR * 0.32, -irisR * 0.34, Math.max(0.8, irisR * 0.16), 0, TAU);
                 ctx.fillStyle = rgba(BONE, alpha * 4.5);
@@ -122,7 +77,6 @@ namespace AbyssTheme {
         }
     }
 
-    /** 远处的一层水下微光：让深渊有“看不见底”的纵深，而不是一块纯黑。 */
     function paintDeepWater(ctx: CanvasRenderingContext2D, width: number, height: number): void {
         const glow = ctx.createLinearGradient(0, height * 0.42, 0, height * 0.9);
         glow.addColorStop(0, "rgba(62, 48, 62, 0)");
@@ -132,24 +86,15 @@ namespace AbyssTheme {
         ctx.fillRect(0, height * 0.42, width, height * 0.48);
     }
 
-    /**
-     * 雾里更远处的几条触手。
-     *
-     * 水下的远物不会更黑，而是被散射光洗得更浅、更糊——所以这里用比近景更亮的
-     * 灰紫色剪影，并在烘焙时做一次高斯模糊。它们与近景触手、巨物构成三层纵深，
-     * 画面因此有“巢穴深不见底”的空间，而不是贴在墙上的一层花纹。
-     */
     function paintFarTentacles(ctx: CanvasRenderingContext2D, width: number, height: number): void {
         const min = Math.min(width, height);
         const arms: number[][] = [
-            // [起点x, 起点y, 长度, 起始角度, 弯曲, 根部半径比例, 透明度]
             [0.06, 0.62, 0.52, -0.62, 0.7, 0.045, 0.3],
             [0.94, 0.58, 0.56, -2.5, -0.8, 0.05, 0.32],
             [0.3, -0.08, 0.44, 1.32, 0.55, 0.038, 0.24],
             [0.76, -0.06, 0.4, 1.9, -0.5, 0.034, 0.22],
         ];
         ctx.save();
-        // 只在这一次烘焙里使用模糊：逐帧没有额外开销。
         ctx.filter = "blur(9px)";
         for (const arm of arms) {
             const sx = arm[0] ?? 0;
@@ -175,17 +120,12 @@ namespace AbyssTheme {
         ctx.restore();
     }
 
-    /**
-     * 沉睡在石门后的巨物：只给一团轮廓与几道纵向沟纹，
-     * 既补足画面的“有人比你大得多”的压迫感，又不会喧宾夺主。
-     */
     function paintColossus(ctx: CanvasRenderingContext2D, width: number, height: number): void {
         const cx = width * 0.5;
         const baseY = height * 1.02;
         const headR = Math.min(width * 0.155, height * 0.26);
         const shoulderR = Math.min(width * 0.4, height * 0.52);
 
-        // 肩部：一座半沉在水下的巨大雕塑或生物躯体。
         ctx.beginPath();
         ctx.ellipse(cx, baseY + height * 0.14, shoulderR, height * 0.3, 0, 0, TAU);
         const shoulder = ctx.createRadialGradient(cx, baseY, 0, cx, baseY, shoulderR);
@@ -195,7 +135,6 @@ namespace AbyssTheme {
         ctx.fillStyle = shoulder;
         ctx.fill();
 
-        // 头部：介于兜帽与头骨之间的圆顶轮廓，顶缘有一线极淡的冷光。
         ctx.beginPath();
         ctx.ellipse(cx, baseY - height * 0.07, headR, headR * 1.22, 0, 0, TAU);
         ctx.fillStyle = "rgba(3, 3, 7, 0.36)";
@@ -206,7 +145,6 @@ namespace AbyssTheme {
         ctx.strokeStyle = rgba(BONE, 0.05);
         ctx.stroke();
 
-        // 纵向沟纹：像石像的衣褶，也像鳃裂。
         for (let i = -2; i <= 2; i += 1) {
             const offset = i * headR * 0.34;
             ctx.beginPath();
@@ -223,13 +161,11 @@ namespace AbyssTheme {
         }
     }
 
-    /** 上缘肋拱：从画面外的一个消失点发散下来的几道浅拱。 */
     function paintVault(ctx: CanvasRenderingContext2D, width: number, height: number): void {
         const vx = width * 0.5;
         const vy = -height * 0.62;
         const start = Math.PI * 0.06;
         const end = Math.PI * 0.94;
-
         for (let i = 0; i < 6; i += 1) {
             const radius = height * (0.72 + i * 0.105);
             const alpha = 0.125 - i * 0.012;
@@ -239,29 +175,23 @@ namespace AbyssTheme {
             ctx.strokeStyle = rgba(BRASS, Math.max(0.02, alpha));
             ctx.stroke();
         }
-
-        // 放射状的肋：像哥特穹顶的棱线，只在画面顶部留下淡淡的一段。
         ctx.lineWidth = 1;
         ctx.strokeStyle = rgba(BRASS, 0.04);
         for (let i = 0; i <= 8; i += 1) {
             const angle = Math.PI * (0.12 + i * 0.095);
-            const r1 = height * 0.55;
-            const r2 = height * 1.55;
             ctx.beginPath();
-            ctx.moveTo(vx + Math.cos(angle) * r1, vy + Math.sin(angle) * r1);
-            ctx.lineTo(vx + Math.cos(angle) * r2, vy + Math.sin(angle) * r2);
+            ctx.moveTo(vx + Math.cos(angle) * height * 0.55, vy + Math.sin(angle) * height * 0.55);
+            ctx.lineTo(vx + Math.cos(angle) * height * 1.55, vy + Math.sin(angle) * height * 1.55);
             ctx.stroke();
         }
     }
 
-    /** 法阵背后的尖拱石门：几乎不可见，但把视线收束到中央。 */
     function paintGate(ctx: CanvasRenderingContext2D, width: number, height: number): void {
         const ax = width * 0.5;
         const half = Math.min(width * 0.27, height * 0.4);
         const bottom = height * 1.06;
         const shoulder = height * 0.36;
 
-        // 石门内部的一层更深的凹影：让门洞读起来是“向内退”的，而不是一条线。
         const hollow = ctx.createLinearGradient(0, height * 0.12, 0, height);
         hollow.addColorStop(0, "rgba(2, 2, 5, 0.14)");
         hollow.addColorStop(0.6, "rgba(2, 2, 5, 0.08)");
@@ -286,7 +216,6 @@ namespace AbyssTheme {
         ctx.strokeStyle = rgba(BRASS, 0.13);
         ctx.stroke();
 
-        // 内圈再收一道，暗示石门的厚度。
         ctx.beginPath();
         ctx.moveTo(ax - half * 0.9, bottom);
         ctx.lineTo(ax - half * 0.9, shoulder + height * 0.02);
@@ -297,7 +226,6 @@ namespace AbyssTheme {
         ctx.strokeStyle = rgba(PLUM, 0.05);
         ctx.stroke();
 
-        // 门楣上的刻痕：一排极淡的符文，只有凑近才看得见。
         const runes = "ᚠᚢᚦᚨᚱᚲᚷᚹ";
         ctx.font = `${Math.max(9, Math.round(height * 0.016))}px "Cinzel", "Noto Serif SC", serif`;
         ctx.textAlign = "center";
@@ -305,31 +233,25 @@ namespace AbyssTheme {
         ctx.fillStyle = rgba(BONE, 0.07);
         for (let i = 0; i < 8; i += 1) {
             const spanAngle = Math.PI * (1.08 + (i / 7) * 0.84);
-            const rx = half * 0.94;
-            const ry = height * 0.29;
-            const x = ax + Math.cos(spanAngle) * rx;
-            const y = height * 0.23 + Math.sin(spanAngle) * ry * 0.28;
+            const x = ax + Math.cos(spanAngle) * half * 0.94;
+            const y = height * 0.23 + Math.sin(spanAngle) * height * 0.29 * 0.28;
             ctx.fillText(runes.charAt(i), x, y);
         }
     }
 
-    /** 从上缘垂下的两条锁链：给画面加一层“人造物”的垂直节奏。 */
     function paintChains(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-        const anchors = [0.355, 0.645];
-        for (const anchor of anchors) {
+        for (const anchor of [0.355, 0.645]) {
             const x = width * anchor;
             const length = height * 0.2;
             const links = 15;
             for (let i = 0; i < links; i += 1) {
                 const y = (i / links) * length;
                 const sway = Math.sin(i * 0.55 + anchor * 12) * 1.6;
-                const rx = 3.1;
-                const ry = 5.2;
                 ctx.save();
                 ctx.translate(x + sway, y);
                 ctx.rotate(i % 2 === 0 ? 0 : Math.PI / 2);
                 ctx.beginPath();
-                ctx.ellipse(0, 0, rx, ry, 0, 0, TAU);
+                ctx.ellipse(0, 0, 3.1, 5.2, 0, 0, TAU);
                 ctx.lineWidth = 1.1;
                 ctx.strokeStyle = rgba(BRASS, 0.12);
                 ctx.stroke();
@@ -338,7 +260,6 @@ namespace AbyssTheme {
         }
     }
 
-    /** 两根半没入淤泥的断柱：中景的垂直体块，衬托触手的柔软。 */
     function paintPillars(ctx: CanvasRenderingContext2D, width: number, height: number): void {
         const drawColumn = (cx: number, top: number, w: number, h: number, tilt: number): void => {
             ctx.save();
@@ -356,14 +277,12 @@ namespace AbyssTheme {
             body.addColorStop(1, "rgba(4, 4, 8, 0.95)");
             ctx.fillStyle = body;
             ctx.fill();
-            // 柱顶断面的一点边光。
             ctx.beginPath();
             ctx.moveTo(-w * 0.5, 0);
             ctx.lineTo(w * 0.5, 0);
             ctx.lineWidth = 1.2;
             ctx.strokeStyle = rgba(BONE, 0.07);
             ctx.stroke();
-            // 柱身的纵向凹槽。
             for (let i = -1; i <= 1; i += 1) {
                 ctx.beginPath();
                 ctx.moveTo(i * w * 0.3, h * 0.12);
@@ -378,13 +297,23 @@ namespace AbyssTheme {
         drawColumn(width * 0.845, height * 0.7, width * 0.026, height * 0.24, 0.05);
     }
 
-    /** 底部断崖：不规则的海床剪影，压住下缘并藏住触手根部。 */
+    function paintBoulder(ctx: CanvasRenderingContext2D, cx: number, cy: number, rx: number, ry: number): void {
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, ry, 0.1, 0, TAU);
+        ctx.fillStyle = "rgba(2, 2, 4, 0.92)";
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(cx - rx * 0.12, cy - ry * 0.4, rx * 0.72, ry * 0.22, -0.16, Math.PI * 0.92, Math.PI * 1.95);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = rgba(BONE, 0.05);
+        ctx.stroke();
+    }
+
     function paintLedge(ctx: CanvasRenderingContext2D, width: number, height: number): void {
         const top = height * 0.885;
         ctx.beginPath();
         ctx.moveTo(-PAD, height + PAD);
         ctx.lineTo(-PAD, top + height * 0.02);
-        // 一条起伏很小的海岸线，避免变成生硬的水平色块。
         const steps = 9;
         for (let i = 0; i <= steps; i += 1) {
             const x = (width * i) / steps;
@@ -400,7 +329,6 @@ namespace AbyssTheme {
         ctx.fillStyle = fill;
         ctx.fill();
 
-        // 断崖顶缘的一点冷光，让它读作岩石而不是黑色缺口。
         ctx.beginPath();
         ctx.moveTo(-PAD, top + height * 0.02);
         for (let i = 0; i <= steps; i += 1) {
@@ -412,48 +340,113 @@ namespace AbyssTheme {
         ctx.strokeStyle = rgba(BONE, 0.035);
         ctx.stroke();
 
-        // 左右各一块更近的礁石，形成前景遮挡。
         paintBoulder(ctx, width * 0.035, height * 0.965, width * 0.1, height * 0.075);
         paintBoulder(ctx, width * 0.955, height * 0.975, width * 0.085, height * 0.065);
     }
 
-    function paintBoulder(
-        ctx: CanvasRenderingContext2D,
-        cx: number,
-        cy: number,
-        rx: number,
-        ry: number,
-    ): void {
-        ctx.beginPath();
-        ctx.ellipse(cx, cy, rx, ry, 0.1, 0, TAU);
-        ctx.fillStyle = "rgba(2, 2, 4, 0.92)";
-        ctx.fill();
-        ctx.beginPath();
-        ctx.ellipse(cx - rx * 0.12, cy - ry * 0.4, rx * 0.72, ry * 0.22, -0.16, Math.PI * 0.92, Math.PI * 1.95);
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = rgba(BONE, 0.05);
-        ctx.stroke();
+    function bakeDepthFog(viewport: Viewport, simplified: boolean): void {
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(viewport.width * viewport.dpr));
+        canvas.height = Math.max(1, Math.round(viewport.height * viewport.dpr));
+        const ctx = canvas.getContext("2d");
+        if (ctx === null) {
+            return;
+        }
+        ctx.setTransform(viewport.dpr, 0, 0, viewport.dpr, 0, 0);
+        const w = viewport.width;
+        const h = viewport.height;
+
+        const bottom = ctx.createLinearGradient(0, h * (simplified ? 0.64 : 0.66), 0, h);
+        bottom.addColorStop(0, "rgba(3, 3, 7, 0)");
+        bottom.addColorStop(0.55, simplified ? "rgba(4, 5, 10, 0.24)" : "rgba(3, 3, 7, 0.16)");
+        bottom.addColorStop(1, simplified ? "rgba(3, 4, 8, 0.62)" : "rgba(2, 2, 5, 0.42)");
+        ctx.fillStyle = bottom;
+        ctx.fillRect(0, h * 0.64, w, h * 0.36);
+
+        const top = ctx.createLinearGradient(0, 0, 0, h * 0.24);
+        top.addColorStop(0, simplified ? "rgba(4, 5, 10, 0.32)" : "rgba(3, 3, 7, 0.26)");
+        top.addColorStop(1, "rgba(3, 3, 7, 0)");
+        ctx.fillStyle = top;
+        ctx.fillRect(0, 0, w, h * 0.24);
+
+        const vig = ctx.createRadialGradient(w * 0.5, h * 0.45, Math.min(w, h) * 0.3, w * 0.5, h * 0.45, Math.max(w, h) * 0.78);
+        vig.addColorStop(0, "rgba(2, 2, 5, 0)");
+        vig.addColorStop(0.62, "rgba(2, 2, 5, 0.13)");
+        vig.addColorStop(1, simplified ? "rgba(2, 3, 7, 0.68)" : "rgba(1, 1, 3, 0.62)");
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, w, h);
+
+        depthFogCanvas = canvas;
+    }
+
+    function rebuild(viewport: Viewport, _mode: ThemeFxEngine.PerformanceMode, simplified: boolean): void {
+        dispose();
+        if (viewport.width <= 0 || viewport.height <= 0) {
+            return;
+        }
+        bakeDepthFog(viewport, simplified);
+        if (simplified) {
+            return;
+        }
+        const cssWidth = viewport.width + PAD * 2;
+        const cssHeight = viewport.height + PAD * 2;
+        const dpr = Math.min(viewport.dpr, 2);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(cssWidth * dpr));
+        canvas.height = Math.max(1, Math.round(cssHeight * dpr));
+        const ctx = canvas.getContext("2d");
+        if (ctx === null) {
+            return;
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.translate(PAD, PAD);
+        paintDeepWater(ctx, viewport.width, viewport.height);
+        paintFarTentacles(ctx, viewport.width, viewport.height);
+        paintColossus(ctx, viewport.width, viewport.height);
+        paintVault(ctx, viewport.width, viewport.height);
+        paintGate(ctx, viewport.width, viewport.height);
+        paintChains(ctx, viewport.width, viewport.height);
+        paintPillars(ctx, viewport.width, viewport.height);
+        paintLedge(ctx, viewport.width, viewport.height);
+        paintSmallEyes(ctx, viewport.width, viewport.height);
+        envLayer = { canvas, pad: PAD, cssWidth, cssHeight };
     }
 
     function draw(scene: Scene): void {
-        if (layer === null || scene.intensity <= 0.004) {
+        if (envLayer === null || scene.intensity <= 0.004) {
             return;
         }
         const ctx = scene.ctx;
-        // 远景视差与镜头反向：指针右移，建筑略微左移，纵深被拉开。
         const offsetX = -scene.pointer.x * 7;
         const offsetY = -scene.pointer.y * 4;
         ctx.save();
         ctx.globalAlpha = clamp(scene.intensity * 0.95, 0, 1);
         ctx.drawImage(
-            layer.canvas,
-            -layer.pad + offsetX,
-            -layer.pad + offsetY,
-            layer.cssWidth,
-            layer.cssHeight,
+            envLayer.canvas,
+            -envLayer.pad + offsetX,
+            -envLayer.pad + offsetY,
+            envLayer.cssWidth,
+            envLayer.cssHeight,
         );
         ctx.restore();
     }
 
-    export const Environment: CanvasLayerApi = { rebuild, draw };
+    function drawDepthFog(scene: Scene): void {
+        if (depthFogCanvas === null || scene.intensity <= 0.004) {
+            return;
+        }
+        scene.ctx.save();
+        scene.ctx.globalAlpha = clamp(scene.intensity, 0, 1);
+        scene.ctx.drawImage(depthFogCanvas, 0, 0, scene.viewport.width, scene.viewport.height);
+        scene.ctx.restore();
+    }
+
+    export const Environment: CanvasLayerApi & {
+        drawDepthFog(scene: Scene): void;
+    } = {
+        rebuild,
+        draw,
+        drawDepthFog,
+        dispose,
+    };
 }

@@ -370,9 +370,15 @@
     <script src="rulesets/dnd5e/character-levelup.js"></script>
     <script src="rulesets/dnd5e/character-sheet.js"></script>
     <script src="js/character-sheet.js"></script>
-    <!-- 主题能力契约与 schema 设置面板：必须先于各主题引擎加载 -->
+    <!-- 主题能力契约、schema 设置面板与统一 ThemeFX 底座：必须先于各特效主题加载 -->
     <script src="js/themes/contract.js"></script>
     <script src="js/themes/settings-ui.js"></script>
+    <script src="js/themes/engine/types.js"></script>
+    <script src="js/themes/engine/textures.js"></script>
+    <script src="js/themes/engine/bus.js"></script>
+    <script src="js/themes/engine/host.js"></script>
+    <!-- 「羊皮纸·秘典」主题：极轻 2D 烛光与金尘引擎 -->
+    <script src="js/themes/tome/main.js"></script>
     <!-- 「赛博档案」主题引擎：按依赖顺序加载（core 提供工具，fx 负责设置与指针，main 为入口） -->
     <script src="js/themes/cyber/core.js"></script>
     <script src="js/themes/cyber/fx.js"></script>

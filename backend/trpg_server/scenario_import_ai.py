@@ -67,6 +67,12 @@ BLOCK_PIPELINE_THRESHOLD = 30000
 BLOCK_TARGET_CHARS = 12000
 MAX_BLOCKS = 24
 BLOCK_MAX_WORKERS = 3
+# 阶段 2（分模块）的单次直传阈值：推理模型（含 deepseek-flash）把思考过程计入 8192 max_tokens，
+# 整本 1.8 万字塞进一次 segment 请求容易耗尽思考预算返回空正文；超过 10000 字自动按章节/段落
+# 切成 7500 字左右的窗口并行分模块，速度更快且几乎不会截断。
+SEGMENT_SINGLE_PASS_CHARS = 10000
+SEGMENT_WINDOW_CHARS = 7500
+SEGMENT_MAX_WORKERS = 3
 MAX_MODULE_EXCERPT = 700
 MAX_WORLDBOOK_MODULES = 60
 GRAPH_FULL_CHARS = 26000
@@ -363,12 +369,34 @@ def _collect_objects(text: str, key: str) -> list[dict[str, Any]]:
     return objects
 
 
-def salvage_partial_json(content: Any) -> dict[str, Any] | None:
-    """模型输出被 max_tokens 截断时，保留其中完整的 nodes/edges 对象。"""
+def salvage_partial_json(content: Any, *, stage: str | None = None) -> dict[str, Any] | None:
+    """模型输出被 max_tokens 截断时，保留其中完整写出的对象数组。
+
+    - ``graph`` / ``graph_detail``（及默认调用）：捞回完整的 ``nodes`` / ``edges``；
+    - ``segment`` / ``worldbook``：捞回完整的 ``modules``；
+    - ``scan``：捞回完整的 ``exclusions``。
+    """
     text = str(content or "")
+    if stage in {"segment", "worldbook"}:
+        modules = _collect_objects(text, "modules")
+        if not modules:
+            return None
+        logger.warning("scenario_ai_import.partial_json stage=%s modules=%s", stage, len(modules))
+        return {"modules": modules, "partial": True}
+    if stage == "scan":
+        exclusions = _collect_objects(text, "exclusions")
+        if not exclusions:
+            return None
+        logger.warning("scenario_ai_import.partial_json stage=scan exclusions=%s", len(exclusions))
+        return {"exclusions": exclusions, "partial": True}
     nodes = _collect_objects(text, "nodes")
     edges = _collect_objects(text, "edges")
     if not nodes and not edges:
+        if stage is None:
+            modules = _collect_objects(text, "modules")
+            if modules:
+                logger.warning("scenario_ai_import.partial_json modules=%s", len(modules))
+                return {"modules": modules, "partial": True}
         return None
     logger.warning("scenario_ai_import.partial_json nodes=%s edges=%s", len(nodes), len(edges))
     result: dict[str, Any] = {"nodes": nodes, "edges": edges, "partial": True}
@@ -377,6 +405,34 @@ def salvage_partial_json(content: Any) -> dict[str, Any] | None:
         if match:
             result[key] = match.group(1)
     return result
+
+
+_STAGE_EXPECTED_KEYS: dict[str, tuple[str, ...]] = {
+    "scan": ("exclusions",),
+    "segment": ("modules",),
+    "worldbook": ("modules",),
+    "graph": ("nodes", "edges"),
+    "graph_detail": ("nodes", "edges"),
+    "triggers": ("triggers",),
+}
+
+
+def _matches_stage_contract(result: Mapping[str, Any] | None, stage: str) -> bool:
+    """校验解析出的 JSON 确实是本阶段期望的顶层结构，而不是截断后误捞的内层子对象。"""
+    if not isinstance(result, Mapping):
+        return False
+    expected = _STAGE_EXPECTED_KEYS.get(stage)
+    if not expected:
+        return True
+    if not result:
+        # segment 必须产出非空 modules；其余阶段允许空对象 {} 表示「本批无产出」。
+        return stage != "segment"
+    if not any(key in result for key in expected):
+        return False
+    if stage == "segment":
+        modules = result.get("modules")
+        return isinstance(modules, list) and len(modules) > 0
+    return True
 
 
 def _text(value: Any) -> str:
@@ -488,14 +544,25 @@ def _request_json(
             out_chars = len(str(raw or ""))
             report.count_call()
             result = extract_json_object(raw)
-            if result is None and stage in {"graph", "graph_detail"}:
-                saved = salvage_partial_json(raw)
-                if saved is not None and saved.get("nodes"):
+            if result is not None and not _matches_stage_contract(result, stage):
+                # 常见于外层 {"modules": [...]} 被 max_tokens 截断，extract_json_object 退化成了
+                # 内层单个对象 {"title": ...}；丢弃该伪对象，转入截断抢救或重试。
+                logger.warning(
+                    "scenario_ai_import.%s mismatched_json keys=%s len=%s strategy=%s",
+                    stage,
+                    list(result.keys())[:6],
+                    len(str(raw or "")),
+                    strategy,
+                )
+                result = None
+            if result is None and stage in {"graph", "graph_detail", "segment", "worldbook", "scan"}:
+                saved = salvage_partial_json(raw, stage=stage)
+                if saved is not None and _matches_stage_contract(saved, stage):
                     if attempt < attempts:
                         report.note(stage, "AI 输出被截断，正在重试以获取完整结果。", level="warn")
                         continue
                     result = saved
-                    report.note(stage, "AI 输出被截断，已保留其中完整的节点/边。", level="warn")
+                    report.note(stage, "AI 输出被截断，已保留其中完整的结构项。", level="warn")
             if result is not None:
                 return result
             error = ValueError("AI 返回内容不是合法 JSON")
@@ -557,7 +624,7 @@ def response_content(payload: Any) -> tuple[str, str, dict[str, Any]]:
     message = choice.get("message") or choice.get("delta") or {}
     content = str(message.get("content") or "")
     reasoning = str(message.get("reasoning_content") or message.get("reasoning") or "")
-    if not content.strip() and reasoning.strip() and "{" in reasoning:
+    if not content.strip() and reasoning.strip() and re.search(r'"(?:nodes|edges|modules|exclusions|triggers|cards)"\s*:', reasoning):
         content = reasoning
     usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
     return content, str(choice.get("finish_reason") or ""), dict(usage or {})
@@ -585,6 +652,55 @@ def _similarity(needle: str, haystack: str) -> float:
     return matched / len(needle)
 
 
+_PROTECTED_GAMEPLAY_RE = re.compile(
+    r"(?:向玩家朗读|向玩家复述|对玩家朗读|盒装文本|read\s*aloud|"
+    r"检定|成功表明|困难成功|极难成功|大成功|大失败|孤注一掷|"
+    r"守秘人笔记|守秘人此时|理智[：:\s]?\d|失去\s*\d|SAN|HP|1D\d|"
+    r"材料\s*[：:0-9一二三四五六七八九十]|线索\s*[：:0-9一二三四五六七八九十])",
+    re.IGNORECASE,
+)
+_PURE_FORMAT_LINE_RE = re.compile(
+    r"^(?:[-—–\s]*(?:第\s*)?\d{1,4}\s*(?:页)?[-—–\s]*|[\uf06c\uf0b7\uf0a7\uf0d8\u2022•●▪▫\s·.…\-—_=*#]+)$"
+)
+_TOC_SIGNAL_RE = re.compile(r"(?:目\s*录|contents|\.{3,}|…{2,}|·{3,})", re.IGNORECASE)
+
+
+def _is_protected_gameplay_snippet(snippet: str, category: str) -> bool:
+    """防止误删剧本核心游玩内容（导入读白、检定、线索、材料引用、守秘人笔记等）。
+
+    只有确认为目录页（toc 且文本确实像目录）或重复粘贴段落（duplicate）才放行。
+    """
+    text = str(snippet or "").strip()
+    if not text:
+        return True
+    if category == "toc" and _TOC_SIGNAL_RE.search(text):
+        return False
+    if category == "duplicate":
+        return False
+    if category == "format":
+        # format 类只允许删纯页码/孤立排版符号，绝不允许删带中文/英文正文的句子。
+        non_empty = [line.strip() for line in text.splitlines() if line.strip()]
+        if non_empty and all(_PURE_FORMAT_LINE_RE.match(line) for line in non_empty):
+            return False
+        return True
+    if _PROTECTED_GAMEPLAY_RE.search(text):
+        return True
+    return False
+
+
+def _match_exclusion_span(lines: list[str], start: int, end: int, needle: str) -> bool:
+    snippet = "\n".join(_line_block(lines, start, end))
+    norm_snippet = _normalized(snippet)
+    if not needle:
+        # 针为空（例如孤立符号）：只允许在目标确实是纯排版符时通过。
+        return bool(snippet.strip()) and all(
+            _PURE_FORMAT_LINE_RE.match(line.strip()) for line in snippet.splitlines() if line.strip()
+        )
+    if not norm_snippet:
+        return False
+    return _similarity(needle, norm_snippet) >= 0.55
+
+
 def locate_exclusion(
     lines: list[str],
     item: Mapping[str, Any],
@@ -595,6 +711,9 @@ def locate_exclusion(
     prefix = _text(item.get("prefix") or item.get("text") or item.get("excerpt"))
     if not prefix:
         return None
+    category = _text(item.get("category") or item.get("type")).lower()
+    if category not in _NOISE_CATEGORIES:
+        category = "other"
     try:
         start = int(item.get("line_start") or item.get("start_line") or 0)
     except (TypeError, ValueError):
@@ -604,23 +723,49 @@ def locate_exclusion(
     except (TypeError, ValueError):
         end = start
     needle = _normalized(prefix)
+    matched_range: tuple[int, int] | None = None
+
     if start and window_start <= start <= window_end:
         start = max(window_start, start)
         end = max(start, min(end or start, window_end))
-        snippet = "\n".join(_line_block(lines, start, end))
-        # 行号可信时允许省略号/标点/繁简差异，避免模型给出的正确行号被前缀卡掉。
-        if needle and _similarity(needle, _normalized(snippet)) >= 0.5:
-            return _exclusion(start, end, item)
-    best_index = 0
-    best_score = 0.0
-    for index in range(window_start, window_end + 1):
-        score = _similarity(needle, _normalized(lines[index - 1]))
-        if score > best_score:
-            best_index, best_score = index, score
-    # 没有行号时要求更高的相似度，避免把相似但不相关的一行误删。
-    if best_index and best_score >= 0.62:
-        return _exclusion(best_index, best_index, item)
-    return None
+        span = end - start
+        # 先核对模型给出的精确行号；允许 ±2 行轻微偏移，绝不跳去全窗乱搜误删邻近正文。
+        for delta in (0, -1, 1, -2, 2):
+            cand_start = start + delta
+            cand_end = cand_start + span
+            if cand_start < window_start or cand_end > window_end:
+                continue
+            if _match_exclusion_span(lines, cand_start, cand_end, needle):
+                matched_range = (cand_start, cand_end)
+                break
+        if matched_range is None:
+            return None
+    else:
+        # 仅当模型未提供有效行号时才在窗口内检索，且要求前缀足够长且高度匹配。
+        if len(needle) < 4:
+            return None
+        best_index = 0
+        best_score = 0.0
+        for index in range(window_start, window_end + 1):
+            score = _similarity(needle, _normalized(lines[index - 1]))
+            if score > best_score:
+                best_index, best_score = index, score
+        if best_index and best_score >= 0.78:
+            matched_range = (best_index, best_index)
+
+    if matched_range is None:
+        return None
+    snippet = "\n".join(_line_block(lines, matched_range[0], matched_range[1]))
+    if _is_protected_gameplay_snippet(snippet, category):
+        logger.info(
+            "scenario_ai_import.exclusion_protected lines=%s-%s category=%s snippet=%r",
+            matched_range[0],
+            matched_range[1],
+            category,
+            snippet[:60],
+        )
+        return None
+    return _exclusion(matched_range[0], matched_range[1], item)
 
 
 def _exclusion(start: int, end: int, item: Mapping[str, Any]) -> dict[str, Any]:
@@ -663,20 +808,30 @@ def _scan_bounds(lines: list[str]) -> list[tuple[int, int]]:
 
 
 _SCAN_TASK = (
-    "任务：通读下面这份剧本片段，找出与「实际游玩内容」无关的文字。\n"
-    "需要剔除的典型内容：作者吐槽/后记、游玩心得与战报、版本更新说明、招募与广告、"
-    "目录/页码/页眉页脚、重复粘贴的段落、排版残留、与剧情无关的致谢。\n"
-    "不要剔除：KP 需要阅读的真相、时间线、NPC 数据、场景描写、规则说明——它们属于剧本内容。\n"
-    "没有需要剔除的内容时输出 {\"exclusions\": []}。"
+    "任务：通读下面这份剧本片段，仅找出与「实际游玩内容」无关的文字（纯粹干扰段落；宁可漏删，绝不误删）。\n"
+    "允许剔除的内容仅限：\n"
+    "- toc：目录页（含章节列表与页码）；\n"
+    "- author_note：版权页、致谢、译者/美工/试玩者制作名单、作者与剧情无关的后记或闲聊；\n"
+    "- play_experience：其他 KP 跑完团的吐槽、战报、跑团感想；\n"
+    "- ad：群宣、招募、赞助或广告；\n"
+    "- meta：版本更新日志、指向本地压缩包文件夹的脚注（如「见压缩包中某某文件夹」）；\n"
+    "- duplicate：完全重复粘贴的段落。\n"
+    "严格禁止剔除（必须完整保留，不得删改任何一句）：\n"
+    "- 导入/开场朗读文本（「向玩家朗读或复述」等盒装文本）；\n"
+    "- 场景描写、线索、检定要求与成功/困难/极难结果、材料/附件引用（如「材料1」「材料：无光3」）；\n"
+    "- KP 需阅读的真相、背景、时间线、守秘人笔记、NPC/怪物数据、规则说明；\n"
+    "- 不要因为排版符号、列表点号或短行去剔除正文行。\n"
+    "每条剔除项的 prefix 必须原样摘自 line_start 这一行的开头文字；不要借用相邻行充数。\n"
+    "没有需要剔除的纯干扰段落时输出 {\"exclusions\": []}。"
 )
 
 _SCAN_CONTRACT = {
     "exclusions": [
         {
-            "prefix": "该段前 8-20 个字",
+            "prefix": "line_start 该行原样开头 6-20 字",
             "line_start": 12,
             "line_end": 14,
-            "category": "author_note|play_experience|meta|toc|ad|duplicate|format|other",
+            "category": "author_note|play_experience|meta|toc|ad|duplicate",
             "reason": "一句话理由",
         }
     ]
@@ -808,23 +963,119 @@ def apply_noise_removal(markdown: str, exclusions: Iterable[Mapping[str, Any]]) 
 # 阶段 2：语义划分模块
 # --------------------------------------------------------------------------
 
-def _outline(markdown: str) -> list[dict[str, Any]]:
+_PDF_SUBHEADING_FORBIDDEN = "。，；！？,;!?\"“”"
+
+
+def _infer_fallback_module_type(title: str, content: str) -> tuple[str, str]:
+    """兜底切分时按标题与正文特征推断 (module_type, visibility)。"""
+    clean_title = str(title or "").strip()
+    if _looks_like_opening_module(clean_title, content):
+        return "opening", "public"
+    if re.search(r"结局|终幕|尾声|后日谈|END", clean_title, re.I):
+        return "ending", "public"
+    if re.search(r"怪物|敌人|生物档案|NPC|人物档案|数据卡", clean_title, re.I):
+        return "monster", "kp_only"
+    if re.search(r"^(?:简介|模组概述|概述|背景|真相|世界观|设定|时间线|关于调查员|进行游戏|燃运)", clean_title, re.I):
+        vis = "kp_only" if re.search(r"背景|真相|时间线", clean_title) else "public"
+        return "background", vis
+    return "scene", "public"
+
+
+def _toc_title_key(text: str) -> str:
+    value = re.sub(r"^\s*(?:#{1,6}\s*|第\s*[0-9一二三四五六七八九十百]+\s*[章节幕部篇、:：.\s]+)", "", str(text or ""))
+    value = re.sub(r"[\s\u3000·・:：\-—_（）()【】\[\]「」『』]+", "", value)
+    return value.casefold()
+
+
+def _outline(markdown: str, toc_entries: Iterable[str] | None = None) -> list[dict[str, Any]]:
     lines = _lines(markdown)
+    toc_keys = {_toc_title_key(entry) for entry in (toc_entries or ()) if _toc_title_key(entry)}
     outline: list[dict[str, Any]] = []
     index = 1
     while index <= len(lines):
         line = lines[index - 1]
-        if line.strip() and (_LINE_HEADING_RE.match(line) or (len(line.strip()) <= 40 and line.strip().endswith(("：", ":")))):
+        stripped = line.strip()
+        if not stripped:
+            index += 1
+            continue
+        is_explicit = bool(_LINE_HEADING_RE.match(line)) or (
+            len(stripped) <= 26
+            and stripped.endswith(("：", ":"))
+            and not re.search(r"检定|成功|失败|表明|揭露|以下|如下|朗读|复述", stripped)
+        )
+        is_toc_hit = bool(toc_keys and len(stripped) <= 40 and _toc_title_key(stripped) in toc_keys)
+        # PDF 无 # 前缀的独立短标题行：短、无句末标点、非列表项、后接正文段。
+        is_short_heading = False
+        if not is_explicit and not is_toc_hit and 2 <= len(stripped) <= 22:
+            if not stripped.startswith(("- ", "* ", "• ")) and not any(ch in stripped for ch in _PDF_SUBHEADING_FORBIDDEN):
+                if not re.match(r"^[0-9\s%+\-/.]+$", stripped) and not re.search(r"(?:HP|MP|SAN|STR|DEX|理智)\s*[：:]", stripped, re.I):
+                    prev_ok = index == 1 or not lines[index - 2].strip() or len(lines[index - 2].strip()) >= 24
+                    close_preview = index + 1
+                    while close_preview <= len(lines) and not lines[close_preview - 1].strip():
+                        close_preview += 1
+                    next_ok = close_preview <= len(lines) and len(lines[close_preview - 1].strip()) >= 18
+                    is_short_heading = prev_ok and next_ok
+        if is_explicit or is_toc_hit or is_short_heading:
             close = index + 1
             while close <= len(lines) and not lines[close - 1].strip():
                 close += 1
-            if close <= len(lines):
-                excerpt = _clip(lines[close - 1], 80)
-            else:
-                excerpt = ""
-            outline.append({"line": index, "heading": line.strip(), "next": excerpt})
+            excerpt = _clip(lines[close - 1], 80) if close <= len(lines) else ""
+            outline.append({"line": index, "heading": stripped, "next": excerpt})
         index += 1
     return outline
+
+
+def _split_by_toc_entries(markdown: str, toc_entries: Iterable[str] | None) -> list[dict[str, Any]]:
+    """按原文目录条目定位章节边界的确定性兜底切分，保留 100% 正文内容。"""
+    entries = [str(item).strip() for item in (toc_entries or ()) if str(item).strip()]
+    if len(entries) < 2:
+        return []
+    lines = _lines(markdown)
+    if not lines:
+        return []
+    hits: list[tuple[int, str]] = []
+    cursor = 1
+    for entry in entries:
+        key = _toc_title_key(entry)
+        if not key:
+            continue
+        found = next(
+            (
+                index
+                for index in range(cursor, len(lines) + 1)
+                if len(lines[index - 1].strip()) <= 45 and _toc_title_key(lines[index - 1]) == key
+            ),
+            0,
+        )
+        if found:
+            hits.append((found, entry))
+            cursor = found + 1
+    if len(hits) < 2:
+        return []
+    if hits[0][0] > 1:
+        lead = "\n".join(_line_block(lines, 1, hits[0][0] - 1)).strip()
+        if lead:
+            hits.insert(0, (1, _text(_LINE_HEADING_RE.sub("", lines[0]))[:80] or "前言"))
+    modules: list[dict[str, Any]] = []
+    for offset, (start, title) in enumerate(hits):
+        end = (hits[offset + 1][0] - 1) if offset + 1 < len(hits) else len(lines)
+        content = "\n".join(_line_block(lines, start, end)).strip()
+        if not content:
+            continue
+        module_type, visibility = _infer_fallback_module_type(title, content)
+        modules.append(
+            {
+                "title": title[:120],
+                "module_type": module_type,
+                "start_line": start,
+                "end_line": end,
+                "content": content,
+                "summary": _clip(content, 160),
+                "visibility": visibility,
+                "source_ref": {"line_start": start, "line_end": end},
+            }
+        )
+    return modules
 
 
 def _split_by_headings(markdown: str) -> list[dict[str, Any]]:
@@ -841,38 +1092,80 @@ def _split_by_headings(markdown: str) -> list[dict[str, Any]]:
         content = "\n".join(_line_block(lines, start, end)).strip()
         if not content:
             continue
-        module_type = "ending" if re.search(r"结局|终幕|尾声|END", title, re.I) else "scene"
+        module_type, visibility = _infer_fallback_module_type(title, content)
         modules.append(
             {
                 "title": title,
                 "module_type": module_type,
                 "start_line": start,
                 "end_line": end,
+                "content": content,
                 "summary": _clip(content, 160),
-                "visibility": "public",
+                "visibility": visibility,
+                "source_ref": {"line_start": start, "line_end": end},
             }
         )
     return modules
+
+
+def _segment_window_bounds(lines: list[str], outline: list[dict[str, Any]]) -> list[tuple[int, int]]:
+    """按字符上限与标题边界把文档切成 7500 字左右的分模块窗口（1-based 闭区间）。"""
+    heading_lines = {int(item["line"]) for item in outline}
+    bounds: list[tuple[int, int]] = []
+    index = 1
+    total = len(lines)
+    while index <= total:
+        start = index
+        chars = 0
+        heading_cut = 0
+        blank_cut = 0
+        while index <= total:
+            line = lines[index - 1]
+            line_chars = len(line) + 1
+            if index > start and chars + line_chars > SEGMENT_WINDOW_CHARS:
+                break
+            chars += line_chars
+            if index > start:
+                if index in heading_lines:
+                    heading_cut = index
+                elif not line.strip():
+                    blank_cut = index
+            index += 1
+        end = index - 1
+        if index <= total:
+            min_cut = start + max(4, (end - start) // 3)
+            if heading_cut >= min_cut:
+                end = heading_cut - 1
+                index = heading_cut
+            elif blank_cut >= min_cut:
+                end = blank_cut
+                index = blank_cut + 1
+        bounds.append((start, end))
+    return bounds
 
 
 _SEGMENT_TASK = (
     "任务：把下面这份剧本按语义划分成可独立检索的模块。优先使用文档自带的标题/章节；"
     "标题不清晰时，按地点、场景切换、时间线或叙事单元划分。\n"
     "规则：\n"
-    "1. 行号使用下面给出的绝对行号；start_line 到 end_line 必须覆盖该模块正文，模块之间不要重叠。\n"
-    "2. module_type：场景/地点用 scene，包含结局的模块用 ending，纯设定/背景/组织介绍用 background；"
-    "原文提供独立角色/敌人卡（名字+属性/HP/技能/武器）时用 npc 或 monster。\n"
+    "1. 行号使用下面给出的绝对行号；start_line 到 end_line 必须完整覆盖全部有效正文（不要遗漏段落，也不要重叠）。\n"
+    "2. module_type 只能是以下之一：\n"
+    "   - opening：开场/导入章节（如标题为「导入」「开场」「序章」「序幕」，或含「向玩家朗读或复述」「对玩家朗读」等盒装读白的章节）；\n"
+    "   - scene：具体地点、探索区域或事件场景；\n"
+    "   - ending：结局、终幕、后日谈；\n"
+    "   - background：模组简介、模组概述、幕后真相/背景、世界观、时间线、预设角色简介、规则说明；\n"
+    "   - npc / monster：原文提供独立角色/敌人数据卡（名字+属性/HP/技能/武器）。\n"
     "2b. npc/monster 模块额外输出角色卡字段：attributes（STR/DEX/CON/SIZ/POW/EDU/INT 整数）、"
     "battle（dex/str/siz/con/hp/max_hp/armor 整数）、skills（[{\"name\":\"斗殴\",\"base\":45}]）、"
     "weapons（[{\"name\":\"手杖\",\"damage\":\"1D6\",\"skill\":\"斗殴\"}]）；"
-    "原文缺失的字段省略，不要编造；其它类型模块这几项留空。\n"
-    "3. 每个模块都要有 title、summary（30-120 字，客观描述），不要复制整段正文。\n"
-    "4. visibility：玩家可直接感知用 public；仅 KP 可见（真相/秘密/幕后）用 kp_only；需要条件揭示用 hidden。"
+    "原文缺失的字段省略，不要编造；其它类型模块这几项省略。\n"
+    "3. 每个模块都要有 title、summary（15-50 字，简短客观），不要复制正文。\n"
+    "4. visibility：玩家可直接感知（含 opening 与一般公开场景）用 public；仅 KP 可见（幕后真相/背景/敌人档案/守秘人指南）用 kp_only；需要条件揭示用 hidden。"
 )
 
 _SEGMENT_COMPACT_TASK = (
     "任务：把下面这份剧本按语义划分成可独立检索的模块（极简模式，正文已省略，只给标题与行号）。\n"
-    "规则：每个模块只给 title、module_type、start_line、end_line、summary（30 字以内）、visibility；"
+    "规则：每个模块只给 title、module_type、start_line、end_line、summary（25 字以内）、visibility；"
     "行号使用下面给出的绝对行号，模块之间不要重叠。"
 )
 
@@ -902,36 +1195,141 @@ _MODULE_CONTRACT = {
 }
 
 
-def segment_modules(markdown: str, request: Requester, report: AnalysisReport) -> list[dict[str, Any]]:
+def _segment_window(
+    lines: list[str],
+    outline: list[dict[str, Any]],
+    start: int,
+    end: int,
+    request: Requester,
+    report: AnalysisReport,
+    *,
+    window_label: str = "",
+    cancelled: Callable[[], bool] | None = None,
+) -> list[dict[str, Any]]:
+    win_outline = [item for item in outline if start <= int(item["line"]) <= end]
+    outline_text = "\n".join(
+        f"{item['line']}|{item['heading']} | 下一行摘要：{item['next']}" for item in win_outline[:200]
+    )
+    compact_outline = "\n".join(f"{item['line']}|{item['heading']}" for item in win_outline[:200])[:3000]
+    scope_header = (
+        f"本片段为文档第 {start}-{end} 行（共 {len(lines)} 行，下面行号均为全文绝对行号；模块行号必须落在 {start}-{end} 之间）。"
+        if window_label
+        else f"文档共 {len(lines)} 行。"
+    )
+    prompt = (
+        f"{_SEGMENT_TASK}\n\n"
+        f"{scope_header}标题线索（行号|标题 | 摘要）：\n{outline_text or '（无明显标题）'}\n\n"
+        f"全文（行号|内容）：\n{_numbered(lines, start, end)}"
+        + _json_contract(_MODULE_CONTRACT)
+    )
+    compact_prompt = (
+        f"{_SEGMENT_COMPACT_TASK}\n\n"
+        f"{scope_header}标题线索（行号|标题）：\n{compact_outline or '（无明显标题）'}"
+        + _json_contract(_MODULE_CONTRACT)
+    )
+    data = _request_json(
+        request,
+        prompt,
+        report=report,
+        stage="segment",
+        compact_prompt=compact_prompt,
+        cancelled=cancelled,
+    )
+    if not isinstance(data, Mapping) or not isinstance(data.get("modules"), list):
+        return []
+    return _sanitize_block_modules(data.get("modules") or [], start, end, lines)
+
+
+def segment_modules(
+    markdown: str,
+    request: Requester,
+    report: AnalysisReport,
+    *,
+    toc_entries: Iterable[str] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> list[dict[str, Any]]:
     lines = _lines(markdown)
     if not lines:
         return []
-    outline = _outline(markdown)
-    outline_text = "\n".join(
-        f"{item['line']}|{item['heading']} | 下一行摘要：{item['next']}" for item in outline[:400]
-    )
-    compact_outline = "\n".join(f"{item['line']}|{item['heading']}" for item in outline[:400])[:4000]
+    outline = _outline(markdown, toc_entries=toc_entries)
     total_chars = sum(len(line) for line in lines)
-    if total_chars <= 30000:
-        body_text = "全文（行号|内容）：\n" + _numbered(lines, 1, len(lines))
+    modules: list[dict[str, Any]] = []
+
+    if total_chars <= SEGMENT_SINGLE_PASS_CHARS:
+        report.progress("segment", 0, 1, "正在按语义与文档标题划分模块")
+        raw = _segment_window(lines, outline, 1, len(lines), request, report, cancelled=cancelled)
+        modules = _normalize_modules({"modules": raw}, lines, report)
     else:
-        body_text = "文档较长，只给标题线索与摘要；请用标题行的绝对行号确定 start_line。\n" + outline_text
-        report.note("segment", "文档超过单次分析上限，模块划分基于标题线索与摘要。", level="warn")
-    prompt = (
-        f"{_SEGMENT_TASK}\n\n"
-        f"文档共 {len(lines)} 行。标题线索（行号|标题 | 摘要）：\n{outline_text or '（无明显标题）'}\n\n"
-        f"{body_text}"
-        + _json_contract(_MODULE_CONTRACT)
-    )
-    # 极简版：正文整段砍掉，只留标题与行号，回答依然能落到正确的行区间。
-    compact_prompt = (
-        f"{_SEGMENT_COMPACT_TASK}\n\n"
-        f"文档共 {len(lines)} 行。标题线索（行号|标题）：\n{compact_outline or '（无明显标题）'}"
-        + _json_contract(_MODULE_CONTRACT)
-    )
-    report.progress("segment", 0, 1, "正在按语义与文档标题划分模块")
-    data = _request_json(request, prompt, report=report, stage="segment", compact_prompt=compact_prompt)
-    modules = _normalize_modules(data, lines, report)
+        bounds = _segment_window_bounds(lines, outline)
+        total_windows = len(bounds)
+        report.progress("segment", 0, total_windows, f"正在分段划分模块（共 {total_windows} 段）")
+        collected: dict[int, list[dict[str, Any]]] = {}
+
+        def _run_win(idx: int, win_start: int, win_end: int) -> tuple[int, list[dict[str, Any]]]:
+            return idx, _segment_window(
+                lines,
+                outline,
+                win_start,
+                win_end,
+                request,
+                report,
+                window_label=f"{idx + 1}/{total_windows}",
+                cancelled=cancelled,
+            )
+
+        if total_windows == 1:
+            idx, items = _run_win(0, *bounds[0])
+            collected[idx] = items
+        else:
+            with ThreadPoolExecutor(
+                max_workers=min(SEGMENT_MAX_WORKERS, total_windows), thread_name_prefix="segment-window"
+            ) as pool:
+                futures = [pool.submit(_run_win, idx, s, e) for idx, (s, e) in enumerate(bounds)]
+                done_count = 0
+                for future in as_completed(futures):
+                    idx, items = future.result()
+                    collected[idx] = items
+                    done_count += 1
+                    report.progress("segment", done_count, total_windows, f"正在分段划分模块（已完成 {done_count}/{total_windows} 段）")
+                    _not_cancelled(cancelled)
+        ai_succeeded_windows = sum(1 for items in collected.values() if items)
+        if ai_succeeded_windows > 0:
+            merged_raw: list[dict[str, Any]] = []
+            for idx, (win_start, win_end) in enumerate(bounds):
+                win_items = collected.get(idx) or []
+                if not win_items:
+                    # 单个窗口失败时优先按本段内的目录/标题切分，再退回整段保留，避免丢失内容。
+                    win_text = "\n".join(_line_block(lines, win_start, win_end)).strip()
+                    if win_text:
+                        local_toc = _split_by_toc_entries(win_text, toc_entries)
+                        if local_toc:
+                            for entry in local_toc:
+                                entry["start_line"] = win_start + int(entry["start_line"]) - 1
+                                entry["end_line"] = win_start + int(entry["end_line"]) - 1
+                                entry["source_ref"] = {"line_start": entry["start_line"], "line_end": entry["end_line"]}
+                            win_items = local_toc
+                        else:
+                            title = _text(_LINE_HEADING_RE.sub("", lines[win_start - 1]))[:80] or f"片段 {idx + 1}"
+                            mtype, vis = _infer_fallback_module_type(title, win_text)
+                            win_items = [
+                                {
+                                    "title": title,
+                                    "module_type": mtype,
+                                    "start_line": win_start,
+                                    "end_line": win_end,
+                                    "summary": _clip(win_text, 100),
+                                    "visibility": vis,
+                                }
+                            ]
+                        report.note("segment", f"第 {idx + 1}/{total_windows} 段未能由 AI 拆分，已保留该段完整正文。", level="warn")
+                merged_raw.extend(win_items)
+            modules = _normalize_modules({"modules": merged_raw}, lines, report)
+
+    if not modules:
+        fallback = _split_by_toc_entries(markdown, toc_entries)
+        if fallback:
+            report.note("segment", "AI 未返回有效模块，已按文档目录兜底切分。", level="warn")
+        modules = fallback
     if not modules:
         fallback = _split_by_headings(markdown)
         if fallback:
@@ -946,8 +1344,10 @@ def segment_modules(markdown: str, request: Requester, report: AnalysisReport) -
                     "module_type": "scene",
                     "start_line": 1,
                     "end_line": len(lines),
+                    "content": content,
                     "summary": _clip(content, 160),
                     "visibility": "public",
+                    "source_ref": {"line_start": 1, "line_end": len(lines)},
                 }
             ]
             report.note("segment", "无法划分模块，已把整篇作为一个模块。", level="warn")
@@ -1009,6 +1409,23 @@ def _normalize_card_fields(item: Mapping[str, Any]) -> dict[str, Any]:
     return {"attributes": normalized_attributes, "battle": normalized_battle, "skills": skills, "weapons": weapons}
 
 
+_OPENING_TITLE_RE = re.compile(
+    r"^(?:导入|开场|开场白|序章|序幕|引子|楔子|introduction|intro|prologue|opening)$",
+    re.IGNORECASE,
+)
+_OPENING_READ_ALOUD_RE = re.compile(
+    r"^\s*(?:请?向?玩家朗读(?:或复述)?|请?向?玩家复述|对玩家朗读(?:下段|以下)?(?:内容)?|朗读(?:下面|以下)的?内容|读给玩家|盒装文本|read\s*aloud)\s*[：:]",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _looks_like_opening_module(title: str, content: str) -> bool:
+    clean_title = re.sub(r"^\s*(?:第[一二三四五六七八九十0-9]+[章节幕部]\s*|\d+[.、\s]+)", "", str(title or "")).strip()
+    if _OPENING_TITLE_RE.match(clean_title):
+        return True
+    return bool(_OPENING_READ_ALOUD_RE.search(str(content or "")))
+
+
 def _normalize_modules(data: Mapping[str, Any] | None, lines: list[str], report: AnalysisReport) -> list[dict[str, Any]]:
     raw_items = (data or {}).get("modules") if isinstance((data or {}).get("modules"), list) else []
     candidates: list[dict[str, Any]] = []
@@ -1033,18 +1450,27 @@ def _normalize_modules(data: Mapping[str, Any] | None, lines: list[str], report:
     for offset, item in enumerate(candidates):
         start = max(1, min(int(item["start_line"]), len(lines)))
         next_start = int(candidates[offset + 1]["start_line"]) if offset + 1 < len(candidates) else len(lines) + 1
-        end = min(len(lines), int(item["end_line"]), next_start - 1)
+        # 不允许在相邻模块之间静默丢弃有效正文行：模型 end_line 给短了时自动延展到下一模块之前。
+        raw_end = int(item["end_line"])
+        if offset + 1 < len(candidates) and raw_end < next_start - 1:
+            gap = "\n".join(_line_block(lines, raw_end + 1, next_start - 1)).strip()
+            if gap:
+                raw_end = next_start - 1
+        end = min(len(lines), raw_end, next_start - 1)
         if end < start:
             continue
         content = "\n".join(_line_block(lines, start, end)).strip()
         if not content:
             continue
         module_type = _text(item.get("module_type") or item.get("card_type") or "scene").lower()
-        if module_type not in {"scene", "ending", "background", "npc", "monster", "item", "clue", "handout", "custom"}:
+        if module_type not in {"opening", "scene", "ending", "background", "npc", "monster", "item", "clue", "handout", "custom"}:
             module_type = "scene"
         title = _text(item.get("title") or item.get("name"))[:120]
         if not title:
             title = _text(_LINE_HEADING_RE.sub("", lines[start - 1]))[:80] or f"模块 {offset + 1}"
+        # 兜底识别「导入/开场/含朗读指令」模块为 opening，避免被当成普通场景跳过读白。
+        if module_type == "scene" and _looks_like_opening_module(title, content):
+            module_type = "opening"
         summary = _text(item.get("summary") or item.get("description"))[:300]
         module_payload = {
             "id": _text(item.get("id") or item.get("scene_id")),
@@ -1170,19 +1596,63 @@ _GRAPH_RULES = """图谱目的：告诉 KP「A 地的物品能否拿到 B 地使
 - 所有 from/to 必须是 nodes 里出现过的 id；没有把握的边不要写，但场景里明显的 NPC/物品不能漏。"""
 
 
-def _detail_batches(modules: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    """按字符上限把模块分批，保证每批都能塞进一次图谱细节请求。"""
+def _slice_long_module(module: dict[str, Any], content: str, limit: int) -> list[dict[str, Any]]:
+    """单个模块正文超过图谱补全上限时按自然段/行切分，确保长章节后半段的 NPC/物品/线索不丢。"""
+    if len(content) <= limit:
+        return [{**module, "content": content}]
+    pieces: list[dict[str, Any]] = []
+    lines = content.splitlines()
+    buf: list[str] = []
+    buf_len = 0
+    for line in lines:
+        add = len(line) + 1
+        if buf and buf_len + add > limit:
+            pieces.append({**module, "content": "\n".join(buf).strip()})
+            buf, buf_len = [], 0
+        if len(line) > limit:
+            for offset in range(0, len(line), limit):
+                chunk = line[offset : offset + limit].strip()
+                if chunk:
+                    pieces.append({**module, "content": chunk})
+            continue
+        buf.append(line)
+        buf_len += add
+    if buf:
+        text = "\n".join(buf).strip()
+        if text:
+            pieces.append({**module, "content": text})
+    return pieces
+
+
+def _detail_batches(
+    modules: list[dict[str, Any]],
+    *,
+    fallback_lines: list[str] | None = None,
+) -> list[list[dict[str, Any]]]:
+    """按字符上限把模块分批，保证每批都能塞进一次图谱细节请求；长模块自动切片防截断。"""
+    expanded: list[dict[str, Any]] = []
+    for module in modules:
+        content = str(module.get("content") or "").strip()
+        if not content and fallback_lines:
+            start = int(module.get("start_line") or 0)
+            end = int(module.get("end_line") or 0)
+            if start > 0 and end >= start:
+                content = "\n".join(_line_block(fallback_lines, start, end)).strip()
+        if not content:
+            content = str(module.get("summary") or "").strip()
+        if not content:
+            continue
+        expanded.extend(_slice_long_module(module, content, MAX_GRAPH_DETAIL_CHARS))
+
     batches: list[list[dict[str, Any]]] = []
     current: list[dict[str, Any]] = []
     size = 0
-    for module in modules:
-        content = str(module.get("content") or "")
-        if not content.strip():
-            continue
+    for item in expanded:
+        content = str(item.get("content") or "")
         if current and (size + len(content) > MAX_GRAPH_DETAIL_CHARS or len(current) >= MAX_GRAPH_DETAIL_MODULES):
             batches.append(current)
             current, size = [], 0
-        current.append(module)
+        current.append(item)
         size += len(content)
     if current:
         batches.append(current)
@@ -1259,45 +1729,58 @@ def build_graph(
         )
         report.note("graph", "剧本较长，图谱阶段使用模块摘要与节选，细节关系由后续分模块补全。", level="warn")
 
+    graph_contract = {
+        "topology": "hybrid",
+        "start": "...",
+        "nodes": [
+            {
+                "id": "...",
+                "kind": "location",
+                "title": "...",
+                "summary": "...",
+                "parent": None,
+                "keywords": ["..."],
+            }
+        ],
+        "edges": [
+            {
+                "from": "...",
+                "to": "...",
+                "type": "adjacent",
+                "hard": False,
+                "label": "",
+                "evidence": {"quote": "..."},
+            }
+        ],
+    }
     prompt = (
         f"任务：为剧本《{title or '未命名'}》生成世界树图谱的骨架（地点节点 + 地点间连接）。\n"
         f"{_GRAPH_RULES}\n"
         "本阶段只输出 location/area/ending 节点与地点之间的边；"
         "NPC、物品、线索由后续「资产补全」阶段处理，本阶段不要输出它们，以免 JSON 过长被截断。\n"
-        "开场 start 指向第一个玩家可进入的地点 id。topology 用 linear/hub/sandbox/hybrid。\n\n"
+        "开场 start 指向第一个玩家可进入探索的地点 id（不含独立导入模块）。topology 用 linear/hub/sandbox/hybrid。\n\n"
         "场景模块（地点节点必须与之一一对应，直接复用 id）：\n"
         + json.dumps(outline, ensure_ascii=False)
         + "\n\n剧本正文：\n"
         + body
-        + _json_contract(
-            {
-                "topology": "hybrid",
-                "start": "...",
-                "nodes": [
-                    {
-                        "id": "...",
-                        "kind": "location",
-                        "title": "...",
-                        "summary": "...",
-                        "parent": None,
-                        "keywords": ["..."],
-                    }
-                ],
-                "edges": [
-                    {
-                        "from": "...",
-                        "to": "...",
-                        "type": "adjacent",
-                        "hard": False,
-                        "label": "",
-                        "evidence": {"quote": "..."},
-                    }
-                ],
-            }
-        )
+        + _json_contract(graph_contract)
+    )
+    compact_graph_prompt = (
+        f"任务：为剧本《{title or '未命名'}》生成地点骨架图谱（极简模式，仅基于场景模块摘要）。\n"
+        "只输出 location/ending 节点与地点间 adjacent/leads_to 边，直接复用下方场景 id，给出 topology 与 start。\n\n"
+        "场景模块清单：\n"
+        + json.dumps(outline, ensure_ascii=False)
+        + _json_contract(graph_contract)
     )
     report.progress("graph", 0, 2, "正在生成地点骨架图谱")
-    data = _request_json(request, prompt, report=report, stage="graph", attempts=DEFAULT_AI_ROUNDS)
+    data = _request_json(
+        request,
+        prompt,
+        report=report,
+        stage="graph",
+        attempts=DEFAULT_AI_ROUNDS,
+        compact_prompt=compact_graph_prompt,
+    )
     if not data or not (data.get("nodes") or data.get("edges")):
         raise GraphGenerationError(
             "AI 图谱阶段没有返回可用结果；继续导入只会生成只含地点的骨架图，因此本次导入已中止。"
@@ -1311,7 +1794,7 @@ def build_graph(
 
     # 无论篇幅长短都做一次资产补全：全局调用容易只画地点，NPC/物品/线索需要
     # 按模块逐段核对。补全阶段复用已有节点 id，同名实体不会重复建节点。
-    detail_batches = _detail_batches(modules)
+    detail_batches = _detail_batches(modules, fallback_lines=_lines(markdown))
     batches = detail_batches[:MAX_GRAPH_DETAIL_CALLS]
     report.progress("graph", 1, 2, "地点骨架已生成，正在补全 NPC、物品与线索")
     failed_batches = 0
@@ -1396,7 +1879,7 @@ def _graph_detail(
     返回的 ``failed`` 表示这一批有没有拿到可用结果：整批失败只是少一批资产，
     调用方据此给出可读提示，而不是让整条导入失败。
     """
-    module_ids = [str(item.get("scene_id") or item.get("id")) for item in modules]
+    module_ids = list(dict.fromkeys(str(item.get("scene_id") or item.get("id")) for item in modules))
     payload = [
         {
             "id": str(module.get("scene_id") or module.get("id")),
@@ -2112,12 +2595,17 @@ def analyze_script(
     :func:`trpg_server.scenario_supplements.supplement_triggers` 登记（KP 侧材料
     绝不生成触发器）。
     """
+    from trpg_server.scenario_documents import detect_toc
+
     report = AnalysisReport()
     report.on_progress = progress
     if budget_seconds and budget_seconds > 0:
         report.deadline = time.monotonic() + budget_seconds
     cp = checkpoint or Checkpoint()
-    report.stages["input"] = f"{len(_lines(markdown))} 行 / {len(str(markdown or ''))} 字"
+    raw_lines = _lines(markdown)
+    # 先在去噪（会删掉目录页）之前抓取目录章节列表，供后续分模块的标题线索与确定性兜底使用。
+    toc_entries = detect_toc(raw_lines)
+    report.stages["input"] = f"{len(raw_lines)} 行 / {len(str(markdown or ''))} 字"
     exclusions = scan_noise(markdown, request, report, checkpoint=cp, cancelled=cancelled)
     _not_cancelled(cancelled)
     report.progress("clean", 0, 1, "正在剔除作者吐槽、游玩心得等干扰内容")
@@ -2162,7 +2650,7 @@ def analyze_script(
                 report.note("segment", f"复用上次划分的 {len(modules)} 个模块。")
                 report.progress("segment", 1, 1, f"已复用上次划分的 {len(modules)} 个模块")
             else:
-                modules = segment_modules(cleaned, request, report)
+                modules = segment_modules(cleaned, request, report, toc_entries=toc_entries, cancelled=cancelled)
             for index, module in enumerate(modules, 1):
                 module["id"] = str(module.get("id") or f"module_{index:03d}")
                 module["scene_id"] = str(module.get("id"))
@@ -2198,6 +2686,18 @@ def analyze_script(
         # 补充材料已在归一化阶段定型（kp_only / handout），不再交给模型重写。
         modules = [*modules, *supplement_modules]
         report.stages["supplements"] = f"并入补充材料 {len(supplement_modules)} 份"
+    # 确保 KP 核心真相/背景/概述模块在世界书中常驻，防止长团中 KP 忘记幕后真相。
+    for module in modules:
+        mod_type = str(module.get("module_type") or "").lower()
+        mod_title = str(module.get("title") or "")
+        if mod_type == "background" and any(hint in mod_title for hint in ("背景", "真相", "概述", "时间线")):
+            module["is_constant"] = True
+            module["tier"] = "core"
+    start_payload: dict[str, Any] = {"location_id": graph.get("start")} if graph.get("start") else {}
+    opening_module = next((item for item in modules if str(item.get("module_type") or "").lower() == "opening"), None)
+    if opening_module is not None:
+        start_payload["opening_module_id"] = str(opening_module.get("id") or "")
+        start_payload["opening_mode"] = "hybrid"
     bundle = {
         "format": BUNDLE_FORMAT,
         "format_version": BUNDLE_VERSION,
@@ -2213,7 +2713,7 @@ def analyze_script(
         "triggers_failed": triggers_failed,
         "narrative": {
             "topology": graph.get("topology"),
-            "start": {"location_id": graph.get("start")} if graph.get("start") else {},
+            "start": start_payload,
             "nodes": graph.get("nodes"),
             "edges": graph.get("edges"),
             "meta": {"generator": "ai_import", "title": title},
@@ -2300,7 +2800,6 @@ def build_ai_requester() -> Requester:
                 params={
                     "temperature": 0.2 if temperature is None else temperature,
                     "top_p": 0.85,
-                    "max_tokens": 8192,
                 },
             )
             try:

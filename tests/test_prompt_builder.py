@@ -1,9 +1,13 @@
+from trpg_server.agents.profiles import AgentProfile
 from trpg_server.agents.prompt_builder import (
     USER_INPUT_BEGIN,
     USER_INPUT_END,
     build_prompt_layers,
     wrap_user_input,
 )
+from trpg_server.agents.runtime import run_agent_completion
+from trpg_server.agents.tools import default_tool_registry
+from trpg_server.routes.chat_helpers import _room_snapshot_system_message
 
 
 def test_prompt_layers_inject_ruleset_fragments_into_dynamic_layer():
@@ -42,7 +46,7 @@ def test_prompt_layers_skip_empty_ruleset_fragments():
     assert [message["role"] for message in result.messages] == ["system", "system", "system", "system", "user"]
 
 
-def test_prompt_layers_keep_static_prefix_before_dynamic_room_data():
+def test_prompt_layers_keep_static_prefix_and_history_before_dynamic_room_data():
     result = build_prompt_layers(
         global_rules="GLOBAL",
         scenario={"id": "scenario-1", "version": "3", "core": "CORE"},
@@ -57,14 +61,15 @@ def test_prompt_layers_keep_static_prefix_before_dynamic_room_data():
         "system",
         "system",
         "system",
-        "system",
         "assistant",
+        "system",
         "user",
     ]
     assert result.messages[0]["content"] == "GLOBAL"
     assert "CORE" in result.messages[1]["content"]
     assert "SCENE" in result.messages[2]["content"]
-    assert "room-a" in result.messages[3]["content"]
+    assert result.messages[3]["content"] == "old"
+    assert "room-a" in result.messages[4]["content"]
     # 玩家输入必须被防注入标记包裹（不再是裸文本）
     assert result.messages[-1]["content"] == wrap_user_input("look")
     assert result.static_prefix.index("GLOBAL") < result.static_prefix.index("CORE")
@@ -169,32 +174,120 @@ def test_prompt_layers_place_retrieval_after_static_layers():
     assert "scenario:s@2" in result.cache_key
 
 
-def test_prompt_layers_place_volatile_room_snapshot_after_retrieval():
-    """易变内容后移：房间快照排在静态层与检索卡片之后、历史之前，
-    这样静态层 + 检索卡片才能成为跨请求共享的可缓存前缀。"""
+def test_prompt_layers_place_volatile_room_snapshot_after_history_and_retrieval():
+    """三段式前缀缓存布局：L1 静态前缀 → L2 仅追加历史 → L3 易变检索与房间快照 → 本轮输入，
+    让多轮对话历史也能跨回合命中 KV 前缀缓存。"""
     result = build_prompt_layers(
         global_rules="GLOBAL",
-        scenario={"id": "s", "scenario_version": "2", "core": "CORE"},
+        scenario={
+            "id": "s",
+            "scenario_version": "2",
+            "core": "CORE",
+            "scene_manifest": [{"id": "m1", "title": "灯塔", "summary": "海岛灯塔"}],
+            "global_manifest": [{"id": "g1", "title": "真相", "summary": "幕后真相"}],
+        },
         scene={"id": "scene-1", "version": "1", "content": "SCENE"},
         room_state={"room_id": "room-1"},
         history=[{"role": "assistant", "content": "old"}],
         user_input="look",
         retrieval_results=[{"text": "brass key", "spoiler_level": 0}],
         room_snapshot_message="SNAPSHOT",
+        props_static_directive="PROPS_MANUAL",
+        static_system_directive="ANTI_SPOOF",
     )
     contents = [message["content"] for message in result.messages]
 
     def index_of(predicate):
         return next(position for position, text in enumerate(contents) if predicate(text))
 
+    history_index = index_of(lambda text: text == "old")
     retrieval_index = index_of(lambda text: "brass key" in text)
     snapshot_index = index_of(lambda text: text == "SNAPSHOT")
-    history_index = index_of(lambda text: text == "old")
 
-    assert retrieval_index < snapshot_index < history_index
-    # 静态层不能被易变内容污染，否则前缀缓存永远命中不了
+    assert history_index < retrieval_index < snapshot_index
+    # 不可变索引清单与静态道具手册/防伪必须留在静态前缀，易变快照不得污染静态前缀
+    assert "scene_manifest" in result.static_prefix
+    assert "global_manifest" in result.static_prefix
+    assert "PROPS_MANUAL" in result.static_prefix
+    assert "ANTI_SPOOF" in result.static_prefix
     assert "SNAPSHOT" not in result.static_prefix
     assert result.messages[0]["content"] == "GLOBAL"
+
+
+def test_room_snapshot_message_omits_static_manifests_and_duplicated_memory():
+    snapshot = {
+        "room": {"id": "room-1", "name": "灯塔房"},
+        "scenario": {
+            "id": 1,
+            "title": "无光的灯塔",
+            "found": True,
+            "scene_manifest": [{"id": "s1", "title": "码头", "summary": "木码头"}],
+            "global_manifest": [{"id": "g1", "title": "真相", "summary": "灯塔守卫"}],
+        },
+        "members": [{"user_id": 1, "username": "alice", "active": True}],
+        "memory": {"items": [{"content": "早期承诺"}]},
+        "triggers": [],
+    }
+    lean = _room_snapshot_system_message(
+        snapshot,
+        manifests_in_static=True,
+        memory_injected=True,
+    )
+    assert "scene_manifest" not in lean
+    assert "global_manifest" not in lean
+    assert "早期承诺" not in lean
+    assert "剧本静态核心" in lean
+    assert "alice" in lean
+
+
+def test_hidden_alias_tools_omitted_from_schema_but_still_executable():
+    registry = default_tool_registry()
+    profile = AgentProfile(
+        id="kp",
+        name="KP",
+        prompt="test",
+        tool_names=["dice.roll", "dice.roll_dice", "san.roll_madness", "sanity.roll_madness"],
+    )
+    captured_payloads = []
+
+    def fake_requester(payload):
+        captured_payloads.append(payload)
+        if len(captured_payloads) == 1:
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call-1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "dice_roll_dice",
+                                        "arguments": '{"expression": "1d6"}',
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ]
+            }
+        return {"choices": [{"message": {"role": "assistant", "content": "骰完了。"}}]}
+
+    result = run_agent_completion(
+        fake_requester,
+        {"model": "test", "messages": [{"role": "user", "content": "roll"}]},
+        profile,
+        registry,
+        context=object(),
+    )
+    exported_names = [item["function"]["name"] for item in captured_payloads[0]["tools"]]
+    assert "dice_roll" in exported_names
+    assert "san_roll_madness" in exported_names
+    assert "dice_roll_dice" not in exported_names
+    assert "sanity_roll_madness" not in exported_names
+    assert result.content == "骰完了。"
 
 
 def test_prompt_layers_wrap_history_user_turns_but_not_assistant_output():

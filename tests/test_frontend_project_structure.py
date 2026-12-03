@@ -140,8 +140,9 @@ def test_chat_tool_messages_render_before_final_ai_reply():
 
     assert "const toolMessages = data.tool_messages || [];" in chat_source
     assert "const directMessages = data.direct_messages" in chat_source
-    assert "if (toolMessages.length > 0) {" in chat_source
+    assert "if (preDirectMessages.length > 0 || toolMessages.length > 0) {" in chat_source
     assert "moveThinkingMessageToEnd(thinkingMessageId);" in chat_source
+    assert chat_source.index("for (const openingMsg of preDirectMessages)") < chat_source.index("for (const toolMessage of toolMessages)")
     assert chat_source.index("for (const toolMessage of toolMessages)") < chat_source.index("replaceThinkingMessage(")
 
 
@@ -177,7 +178,7 @@ def test_chat_persists_and_renders_knowledge_usage_below_kp_message():
     assert "knowledgeUsage: data.knowledge_usage" in chat_source
     assert "renderKnowledgeUsage" in chat_source
     assert 'id="chat-knowledge-usage"' in chat_template
-    assert chat_source.index("replaceThinkingMessage(") < chat_source.index("for (const directMessage of directMessages)")
+    assert chat_source.index("replaceThinkingMessage(") < chat_source.index("for (const directMessage of postDirectMessages)")
 
 
 def test_chat_thinking_state_reports_backend_stages_with_reduced_motion_support():

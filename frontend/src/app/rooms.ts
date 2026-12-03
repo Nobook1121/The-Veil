@@ -1520,10 +1520,14 @@ async function openRoomDetail(roomId: string): Promise<void> {
 }
 
 async function enterRoom(room: Room): Promise<void> {
+    const previousRoomId = currentRoom?.id ? String(currentRoom.id) : "";
     if (currentRoom?.id) window.leaveSocketRoom?.(currentRoom.id);
 
     currentRoom = room;
     window.currentRoom = currentRoom;
+    if (previousRoomId !== "" && previousRoomId !== String(room.id || "")) {
+        window.TrpgThemeFx?.emit("scene_transition");
+    }
     // 角色卡面按房间规则集切换模块；进入房间后立即同步一次。
     window.dispatchEvent(new CustomEvent("trpg:room-changed", { detail: { room } }));
     // 只有进入房间后才会启用该房间的背景音乐（离开房间时清空）。
@@ -1718,13 +1722,14 @@ function updateRoomDetail(room: Room): void {
     void window.TrpgBgm?.renderRoomPlaylist(room, { editable: canManageRoom(room) && !room.archived });
     renderRoomUsage(aiEnabled ? room.usage : undefined);
     const chatInput = document.getElementById("chatInput") as HTMLInputElement | null;
-    if (chatInput) {
+    if (chatInput && !window.syncChatTargetUi) {
         chatInput.placeholder = manualRoom
             ? "无 AI KP 房间：消息仅发送给房间玩家，掷骰仍可用"
-            : "加入房间后可发送消息，使用 @KP 呼叫 AI";
+            : "向 KP 声明行动或提问…";
         if (manualRoom) delete chatInput.dataset.i18nPlaceholder;
         else chatInput.dataset.i18nPlaceholder = "chat.placeholder.room_required";
     }
+    window.syncChatTargetUi?.();
 }
 
 window.refreshRoomArchiveUi = (): void => {
@@ -3888,6 +3893,7 @@ function clearCurrentRoom(): void {
     window.TrpgCombat?.onRoomChanged();
     window.TrpgWorldOverride?.refresh(null);
     window.setChatReadOnly?.(false);
+    window.syncChatTargetUi?.();
     applyInvisibleRoomView(false);
     window.closeRoomConsole?.();
     setText("homeRoomTitle", "未加入房间");

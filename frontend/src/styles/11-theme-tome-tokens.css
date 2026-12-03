@@ -1,0 +1,470 @@
+/* ==========================================================================
+   「羊皮纸·秘典」主题 — 原版暖调古籍（默认）+ 精简手稿模式 · Token & 背景层
+   - 默认（body.theme-tome）：完整沿用改之前的暖古羊皮纸色板、砖红主色、折痕斑点纸纹与缓慢柔光（tomeSheen）；
+   - 精简模式（body.theme-tome.theme-fx-simplified）：切换为深鞣皮革书脊、精简静态柔光与书房手稿色板；
+   - 夜间烛光（body.theme-tome.theme-tome-night）：深胡桃木与暗羊皮纸护眼色板（双态均支持）；
+   - 零实时 SVG <feTurbulence> 滤镜（由 tome/main.ts 离屏烘焙细纸纤维 PNG 写入 --theme-tome-grain）；
+   - 零 backdrop-filter、零 WebGL，严守层叠上下文契约。
+   ========================================================================== */
+
+body.theme-tome {
+    color-scheme: light;
+    isolation: isolate;
+
+    /* —— 默认原版暖古羊皮纸色板 —— */
+    --theme-bg-page: #ece3d1;
+    --theme-bg-page-layer: #e2d7bf;
+    --theme-bg-panel: #faf5e9;
+    --theme-bg-panel-muted: #f0e7d3;
+    --theme-bg-elevated: #fffdf6;
+    --theme-bg-overlay: rgba(60, 42, 24, 0.5);
+
+    --theme-text-primary: #3c2b1e;
+    --theme-text-secondary: #58442f;
+    --theme-text-muted: #8a7358;
+    --theme-text-inverse: #fdf9ee;
+    --theme-text-link: #a23e2e;
+
+    --theme-border-subtle: #d8c9a8;
+    --theme-border-strong: #c0a87e;
+    --theme-focus-ring: rgba(176, 83, 49, 0.3);
+
+    --theme-accent-primary: #a6543c;
+    --theme-accent-primary-hover: #8f422d;
+    --theme-accent-secondary: #b07a45;
+    --theme-accent-soft: rgba(166, 84, 60, 0.13);
+    --theme-danger: #a23e2e;
+    --theme-danger-soft: #f6e3da;
+    --theme-success: #5d7a4a;
+    --theme-success-soft: #e9efe1;
+    --theme-warning: #d9a441;
+    --theme-warning-soft: #f9efd2;
+
+    --theme-dice-table: #3a2a1d;
+    --theme-dice-accent: #d9a441;
+    --theme-dice-table-text: #fdf9ee;
+
+    --theme-chat-other-bg: #fffaf0;
+    --theme-chat-other-text: var(--theme-text-primary);
+    --theme-chat-player-bg: #a6543c;
+    --theme-chat-player-text: #fdf9ee;
+    --theme-chat-kp-bg: rgba(229, 214, 183, 0.62);
+    --theme-chat-kp-text: var(--theme-text-primary);
+    --theme-chat-dice-bg: rgba(217, 164, 65, 0.22);
+    --theme-chat-dice-text: var(--theme-text-primary);
+    --theme-chat-shadow: 0 1px 2px rgba(95, 68, 38, 0.16), 0 2px 10px rgba(95, 68, 38, 0.07);
+
+    --theme-sidebar-bg: #55402a;
+    --theme-sidebar-surface: #634b31;
+    --theme-sidebar-text: #e3d3b4;
+    --theme-sidebar-text-active: #fff6e2;
+    --theme-sidebar-hover-bg: rgba(255, 255, 255, 0.09);
+    --theme-sidebar-active-bg: rgba(216, 163, 90, 0.3);
+
+    --theme-markdown-border: #e3d6ba;
+    --theme-markdown-muted: #8a7358;
+    --theme-markdown-code-bg: rgba(166, 84, 60, 0.1);
+    --theme-markdown-pre-bg: #f4ecdb;
+    --theme-markdown-table-alt-bg: rgba(166, 84, 60, 0.05);
+
+    --theme-font-family-base: "EB Garamond", "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, "Times New Roman", serif;
+    --theme-font-family-prose: "EB Garamond", "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+    --theme-font-family-display: "EB Garamond", "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+    --theme-font-family-mono: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+    --theme-font-size-sm: 0.82rem;
+    --theme-font-size-md: 0.96rem;
+    --theme-line-height-base: 1.72;
+    --theme-line-height-tight: 1.32;
+
+    --theme-radius-xs: 4px;
+    --theme-radius-sm: 7px;
+    --theme-radius-md: 12px;
+    --theme-radius-pill: 999px;
+    --theme-radius-round: 50%;
+
+    --theme-shadow-sm: 0 1px 2px rgba(95, 68, 38, 0.12);
+    --theme-shadow-md: 0 8px 24px rgba(95, 68, 38, 0.18);
+    --theme-shadow-lg: 0 18px 50px rgba(95, 68, 38, 0.24);
+
+    --theme-scrollbar-track: #e8ddc4;
+    --theme-scrollbar-thumb: #b99a6e;
+    --theme-scrollbar-thumb-hover: #a17f53;
+
+    --theme-input-bg: #fffdf6;
+    --theme-input-text: var(--theme-text-primary);
+    --theme-input-border: #d8c9a8;
+    --theme-input-placeholder: #8a7358;
+
+    --theme-tome-ambient-display: block;
+    --theme-tome-ambient-opacity: 0.2;
+    --theme-tome-candle-alpha: 0.65;
+
+    --tome-wax: #a6543c;
+    --tome-wax-deep: #823a27;
+    --tome-gold: #b07a45;
+    --tome-gold-soft: rgba(176, 122, 69, 0.24);
+    --tome-leather: #55402a;
+    --tome-leather-edge: #3a2a1d;
+    --tome-ink: #3c2b1e;
+
+    /* 离屏预烘焙静态纸纹 PNG（由 tome/main.ts 注入，零实时 SVG 滤镜） */
+    --theme-tome-grain: none;
+    --theme-tome-paper: url("/assets/theme/parchment.jpg");
+
+    /* 旧别名同步 */
+    --color-bg: var(--theme-bg-page);
+    --color-panel: var(--theme-bg-panel);
+    --color-panel-muted: var(--theme-bg-panel-muted);
+    --color-surface-alt: var(--theme-bg-panel-muted);
+    --color-text: var(--theme-text-primary);
+    --color-muted: var(--theme-text-muted);
+    --color-text-muted: var(--theme-text-muted);
+    --color-primary: var(--theme-accent-primary);
+    --color-primary-hover: var(--theme-accent-primary-hover);
+    --color-danger: var(--theme-danger);
+    --color-success: var(--theme-success);
+    --color-warning-bg: var(--theme-warning-soft);
+    --color-accent: var(--theme-accent-primary);
+    --border-subtle: var(--theme-border-subtle);
+    --shadow-sm: var(--theme-shadow-sm);
+    --shadow-md: var(--theme-shadow-md);
+    --radius-sm: var(--theme-radius-sm);
+    --radius-md: var(--theme-radius-md);
+
+    font-kerning: normal;
+    font-variant-ligatures: common-ligatures;
+    background-color: var(--theme-bg-page);
+}
+
+/* ==========================================================================
+   精简模式（维多利亚书房手稿 · 深鞣皮革装订侧栏与克制静态柔光）
+   ========================================================================== */
+body.theme-tome.theme-fx-simplified {
+    --theme-bg-page: #efe3c8;
+    --theme-bg-page-layer: #e6d7b7;
+    --theme-bg-panel: #faf4e4;
+    --theme-bg-panel-muted: #f2e8d2;
+    --theme-bg-elevated: #fffcf3;
+    --theme-bg-overlay: rgba(42, 29, 17, 0.56);
+
+    --theme-text-primary: #2f2116;
+    --theme-text-secondary: #5b4631;
+    --theme-text-muted: #705940;
+    --theme-text-inverse: #fdf8ee;
+    --theme-text-link: #8f3224;
+
+    --theme-border-subtle: #d6c39d;
+    --theme-border-strong: #b99f72;
+    --theme-focus-ring: rgba(158, 59, 46, 0.28);
+
+    --theme-accent-primary: #9e3b2e;
+    --theme-accent-primary-hover: #812d22;
+    --theme-accent-secondary: #b8883b;
+    --theme-accent-soft: rgba(158, 59, 46, 0.12);
+    --theme-danger: #9e3226;
+    --theme-danger-soft: #f5dfd7;
+    --theme-success: #4f6f3f;
+    --theme-success-soft: #e6eedd;
+    --theme-warning: #b88228;
+    --theme-warning-soft: #f7ebd0;
+
+    --theme-dice-table: #342419;
+    --theme-dice-accent: #d4a654;
+    --theme-dice-table-text: #fdf7ea;
+
+    --theme-chat-other-bg: #fffbf0;
+    --theme-chat-player-bg: #f6ebd1;
+    --theme-chat-player-text: #2f2116;
+    --theme-chat-kp-bg: #f8f0dc;
+    --theme-chat-kp-text: #2c1f14;
+    --theme-chat-dice-bg: #f7ebd0;
+    --theme-chat-dice-text: #2f2116;
+    --theme-chat-shadow:
+        0 1px 2px rgba(72, 48, 22, 0.14),
+        0 6px 18px -12px rgba(72, 48, 22, 0.28);
+
+    --theme-sidebar-bg: #3c2a1e;
+    --theme-sidebar-surface: #4a3526;
+    --theme-sidebar-text: #e6d8be;
+    --theme-sidebar-text-active: #fff8ea;
+    --theme-sidebar-hover-bg: rgba(255, 240, 210, 0.08);
+    --theme-sidebar-active-bg: rgba(184, 136, 59, 0.24);
+
+    --theme-markdown-border: #d8c6a1;
+    --theme-markdown-muted: #705940;
+    --theme-markdown-code-bg: rgba(158, 59, 46, 0.09);
+    --theme-markdown-pre-bg: #f1e6ce;
+    --theme-markdown-table-alt-bg: rgba(158, 59, 46, 0.045);
+
+    --theme-font-family-display: "Cinzel", "EB Garamond", "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+    --theme-line-height-base: 1.74;
+    --theme-radius-xs: 3px;
+    --theme-radius-sm: 6px;
+    --theme-radius-md: 10px;
+
+    --theme-shadow-sm: 0 1px 2px rgba(72, 48, 22, 0.14);
+    --theme-shadow-md: 0 10px 26px -14px rgba(64, 42, 18, 0.3);
+    --theme-shadow-lg: 0 22px 48px -20px rgba(56, 36, 16, 0.36);
+
+    --theme-scrollbar-track: #e6d8b9;
+    --theme-scrollbar-thumb: #b49464;
+    --theme-scrollbar-thumb-hover: #977545;
+
+    --theme-input-bg: #fffcf4;
+    --theme-input-border: #ccb68c;
+    --theme-input-placeholder: #8a7357;
+
+    --tome-wax: #9e3b2e;
+    --tome-wax-deep: #74261c;
+    --tome-gold: #b8883b;
+    --tome-gold-soft: rgba(184, 136, 59, 0.24);
+    --tome-leather: #3c2a1e;
+    --tome-leather-edge: #281b12;
+    --tome-ink: #2f2116;
+}
+
+/* ==========================================================================
+   夜间烛光模式（深胡桃木与暗羊皮纸 · 深夜长团护眼阅读，双态通用）
+   ========================================================================== */
+body.theme-tome.theme-tome-night {
+    color-scheme: dark;
+
+    --theme-bg-page: #19140e;
+    --theme-bg-page-layer: #1e1811;
+    --theme-bg-panel: #231c13;
+    --theme-bg-panel-muted: #2b2217;
+    --theme-bg-elevated: #30261a;
+    --theme-bg-overlay: rgba(10, 7, 4, 0.78);
+
+    --theme-text-primary: #ede0c4;
+    --theme-text-secondary: #cbb994;
+    --theme-text-muted: #a08e6e;
+    --theme-text-inverse: #1a130b;
+    --theme-text-link: #dfb56b;
+
+    --theme-border-subtle: rgba(212, 168, 93, 0.22);
+    --theme-border-strong: rgba(212, 168, 93, 0.45);
+    --theme-focus-ring: rgba(212, 168, 93, 0.3);
+
+    --theme-accent-primary: #c45a44;
+    --theme-accent-primary-hover: #d86e58;
+    --theme-accent-secondary: #d4a85d;
+    --theme-accent-soft: rgba(212, 168, 93, 0.14);
+    --theme-danger: #db6957;
+    --theme-danger-soft: rgba(219, 105, 87, 0.16);
+    --theme-success: #8eb27a;
+    --theme-success-soft: rgba(142, 178, 122, 0.16);
+    --theme-warning: #e0b460;
+    --theme-warning-soft: rgba(224, 180, 96, 0.16);
+
+    --theme-dice-table: #140f09;
+    --theme-dice-accent: #d4a85d;
+    --theme-dice-table-text: #f3e8cf;
+
+    --theme-chat-other-bg: #261e15;
+    --theme-chat-other-text: #ede0c4;
+    --theme-chat-player-bg: #322419;
+    --theme-chat-player-text: #f1e5cb;
+    --theme-chat-kp-bg: #292016;
+    --theme-chat-kp-text: #efe3c8;
+    --theme-chat-dice-bg: #312516;
+    --theme-chat-dice-text: #f3e6ca;
+    --theme-chat-shadow:
+        0 1px 2px rgba(0, 0, 0, 0.45),
+        0 10px 24px -14px rgba(0, 0, 0, 0.72);
+
+    --theme-sidebar-bg: #140f0a;
+    --theme-sidebar-surface: #1d160f;
+    --theme-sidebar-text: #d7c7a7;
+    --theme-sidebar-text-active: #fbf2de;
+    --theme-sidebar-hover-bg: rgba(212, 168, 93, 0.08);
+    --theme-sidebar-active-bg: rgba(212, 168, 93, 0.18);
+
+    --theme-markdown-border: rgba(212, 168, 93, 0.22);
+    --theme-markdown-muted: #a08e6e;
+    --theme-markdown-code-bg: rgba(212, 168, 93, 0.12);
+    --theme-markdown-pre-bg: #18120c;
+    --theme-markdown-table-alt-bg: rgba(212, 168, 93, 0.06);
+
+    --theme-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.48);
+    --theme-shadow-md: 0 14px 32px -16px rgba(0, 0, 0, 0.78);
+    --theme-shadow-lg: 0 24px 56px -22px rgba(0, 0, 0, 0.88);
+
+    --theme-scrollbar-track: #15100b;
+    --theme-scrollbar-thumb: rgba(212, 168, 93, 0.36);
+    --theme-scrollbar-thumb-hover: rgba(212, 168, 93, 0.58);
+
+    --theme-input-bg: #1b150e;
+    --theme-input-text: #ede0c4;
+    --theme-input-border: rgba(212, 168, 93, 0.28);
+    --theme-input-placeholder: #8e7c5f;
+
+    --tome-wax: #b34836;
+    --tome-wax-deep: #7c2b1e;
+    --tome-gold: #d4a85d;
+    --tome-gold-soft: rgba(212, 168, 93, 0.2);
+    --tome-leather: #140f0a;
+    --tome-leather-edge: #0a0704;
+    --tome-ink: #ede0c4;
+}
+
+/* —— 原版羊皮纸底纹：真实羊皮纸摄影为主体 + 折痕 + 陈旧斑点 + 离屏纸纹 —— */
+body.theme-tome::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -2;
+    display: var(--theme-tome-ambient-display);
+    pointer-events: none;
+    background-color: #e9dcc0;
+    background-image:
+        linear-gradient(102deg, transparent 46.6%, rgba(255, 250, 236, 0.28) 47.4%, rgba(150, 120, 74, 0.08) 48%, transparent 48.8%),
+        linear-gradient(174deg, transparent 62.2%, rgba(255, 250, 236, 0.22) 62.9%, rgba(150, 120, 74, 0.06) 63.4%, transparent 64.2%),
+        radial-gradient(38% 30% at 18% 24%, rgba(150, 100, 52, 0.07), transparent 70%),
+        radial-gradient(30% 26% at 82% 16%, rgba(160, 112, 58, 0.06), transparent 72%),
+        radial-gradient(42% 34% at 68% 84%, rgba(146, 98, 50, 0.065), transparent 74%),
+        radial-gradient(150% 130% at 50% 50%, transparent 68%, rgba(122, 92, 50, 0.14) 100%),
+        var(--theme-tome-grain),
+        linear-gradient(165deg, rgba(250, 244, 231, 0.16), rgba(238, 227, 204, 0.11) 52%, rgba(222, 204, 171, 0.14)),
+        var(--theme-tome-paper);
+    background-size: cover, cover, cover, cover, cover, cover, 160px 160px, cover, cover;
+    background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, repeat, no-repeat, no-repeat;
+    background-blend-mode: normal, normal, normal, normal, normal, normal, soft-light, normal, normal;
+    background-position: center center;
+}
+
+body.theme-tome.theme-fx-simplified::before {
+    background-color: #eadcc0;
+    background-image:
+        linear-gradient(101deg, transparent 47%, rgba(255, 250, 236, 0.26) 47.6%, rgba(128, 96, 54, 0.08) 48.2%, transparent 48.8%),
+        linear-gradient(176deg, transparent 62.6%, rgba(255, 249, 232, 0.18) 63.1%, rgba(128, 96, 54, 0.05) 63.6%, transparent 64.2%),
+        radial-gradient(142% 124% at 50% 48%, transparent 62%, rgba(96, 68, 34, 0.22) 100%),
+        var(--theme-tome-grain),
+        linear-gradient(164deg, rgba(250, 243, 226, 0.18), rgba(238, 224, 196, 0.14) 55%, rgba(218, 196, 158, 0.2)),
+        var(--theme-tome-paper);
+    background-size: cover, cover, cover, 160px 160px, cover, cover;
+    background-repeat: no-repeat, no-repeat, no-repeat, repeat, no-repeat, no-repeat;
+    background-blend-mode: normal;
+}
+
+body.theme-tome.theme-tome-night::before {
+    background-color: #19140e;
+    background-image:
+        radial-gradient(96% 82% at 20% 16%, rgba(232, 166, 78, 0.11), transparent 62%),
+        radial-gradient(138% 122% at 50% 48%, transparent 52%, rgba(6, 4, 2, 0.72) 100%),
+        var(--theme-tome-grain),
+        linear-gradient(165deg, rgba(25, 20, 14, 0.9), rgba(22, 17, 11, 0.87) 52%, rgba(15, 11, 7, 0.94)),
+        var(--theme-tome-paper);
+    background-size: cover, cover, 160px 160px, cover, cover;
+    background-repeat: no-repeat, no-repeat, repeat, no-repeat, no-repeat;
+    background-blend-mode: normal;
+}
+
+/* —— 原版环境光与浮尘（缓慢漂移柔光）；精简模式与夜间模式退回静态暖光 —— */
+body.theme-tome::after {
+    content: "";
+    position: fixed;
+    inset: -12%;
+    z-index: -1;
+    display: var(--theme-tome-ambient-display);
+    pointer-events: none;
+    opacity: var(--theme-tome-ambient-opacity);
+    background-image:
+        radial-gradient(ellipse 58% 42% at 28% 20%, rgba(255, 238, 196, 0.55), transparent 70%),
+        radial-gradient(circle 2px at 12% 22%, rgba(255, 236, 190, 0.85), transparent 100%),
+        radial-gradient(circle 1.6px at 68% 16%, rgba(255, 240, 200, 0.65), transparent 100%),
+        radial-gradient(circle 1.4px at 33% 62%, rgba(255, 226, 165, 0.6), transparent 100%),
+        radial-gradient(circle 1.8px at 84% 48%, rgba(255, 236, 190, 0.7), transparent 100%),
+        radial-gradient(circle 1.4px at 55% 78%, rgba(255, 226, 165, 0.55), transparent 100%),
+        radial-gradient(circle 1.8px at 25% 88%, rgba(255, 236, 190, 0.6), transparent 100%);
+    animation: tomeSheen 24s ease-in-out infinite alternate;
+}
+
+@keyframes tomeSheen {
+    from {
+        transform: translate3d(-2%, -1.5%, 0);
+    }
+    to {
+        transform: translate3d(2.4%, 1.6%, 0);
+    }
+}
+
+body.theme-tome.theme-fx-simplified::after {
+    inset: 0;
+    z-index: -2;
+    opacity: calc(var(--theme-tome-candle-alpha, 0.65) * 0.42);
+    background-image:
+        radial-gradient(ellipse 52% 42% at 18% 14%, rgba(255, 226, 164, 0.36), transparent 72%),
+        radial-gradient(ellipse 40% 34% at 86% 84%, rgba(212, 162, 78, 0.14), transparent 74%);
+    animation: none;
+    transform: none;
+}
+
+body.theme-tome.theme-tome-night::after {
+    inset: 0;
+    z-index: -2;
+    opacity: calc(var(--theme-tome-candle-alpha, 0.65) * 0.55);
+    background-image:
+        radial-gradient(ellipse 52% 44% at 18% 16%, rgba(246, 172, 76, 0.2), transparent 70%),
+        radial-gradient(ellipse 44% 36% at 84% 82%, rgba(188, 120, 48, 0.12), transparent 72%);
+    animation: none;
+    transform: none;
+}
+
+/* —— 极轻量 2D Canvas 烛光与金尘层（由 ThemeFxEngine 按需动态挂载） —— */
+.theme-tome-canvas {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    animation: tomeCanvasFadeIn 0.85s ease-out both;
+}
+
+@keyframes tomeCanvasFadeIn {
+    from {
+        opacity: 0;
+    }
+    to {
+        opacity: 1;
+    }
+}
+
+/* 严守层叠契约：.col-10 绝不设 z-index / transform / filter / isolation */
+body.theme-tome .col-10 {
+    position: relative;
+}
+
+body.theme-tome .chat-history,
+body.theme-tome .character-workspace {
+    background-color: transparent;
+}
+
+/* —— 全局叙事事件瞬态视觉提示（static 与 reduced-motion 下同样可用） —— */
+body.theme-tome[data-fx-pulse="san_loss"]::after,
+body.theme-tome[data-fx-pulse="madness"]::after {
+    opacity: 0.92;
+    background-image:
+        radial-gradient(ellipse 68% 58% at 50% 48%, transparent 46%, rgba(24, 28, 32, 0.42) 100%),
+        radial-gradient(ellipse 42% 34% at 18% 16%, rgba(176, 192, 198, 0.14), transparent 70%);
+    transition: opacity 0.35s ease;
+}
+
+body.theme-tome[data-fx-pulse="scene_transition"]::after {
+    opacity: 0.9;
+    background-image:
+        linear-gradient(108deg, transparent 22%, rgba(255, 232, 180, 0.24) 50%, transparent 78%);
+    transition: opacity 0.42s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    body.theme-tome::after {
+        animation: none;
+        transform: none;
+    }
+
+    .theme-tome-canvas {
+        display: none !important;
+    }
+}

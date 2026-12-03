@@ -1,45 +1,44 @@
 /**
- * 「深渊帷幕」主题 · 注视之眼
+ * 「深渊帷幕」主题 · 注视之眼（原版常驻注视 + 精简模式叙事高光）
  *
- * 方案调整：撤掉上一版法阵上方并排的三只小眼（它们像贴纸，且破坏构图）。
- * 现在只保留：
- * - 法阵中心的一只主体之眼：暗色眼窝 + 黄铜虹膜环 + 竖瞳，随指针移动、缓慢眨眼，
- *   法阵苏醒时瞳孔收缩、虹膜增亮；
- * - 右上方雾里极淡的一只远眼，平时几乎不可见，只在法阵脉冲时短暂被余光捕捉到。
- *
- * 关键：巩膜保持暗色，只有虹膜环发光——这样它躲在正文后面也不会影响阅读。
+ * - 默认（simplified = false）：沿用原版法阵中心主体之眼 + 右上方远眼，随指针注视、自然眨眼，
+ *   并在 san_loss / madness / fumble 事件时虹膜暴亮、瞳孔收窄、压迫感放大；
+ * - 精简模式（simplified = true）：平时完全隐藏，仅在 san_loss / madness / fumble 时凝聚睁开一瞬。
  */
 namespace AbyssTheme {
     interface Blinker {
-        /** 下一次眨眼的时间点。 */
         nextAt: number;
-        /** 当前这次眨眼的起始时间，-1 表示未在眨。 */
         startAt: number;
-        /** 这次眨完后是否紧接着再眨一次。 */
         doublePending: boolean;
     }
 
-    interface Distant {
-        x: number;
-        y: number;
-        size: number;
-        alpha: number;
-        blinker: Blinker;
+    interface EyeReveal {
+        kind: "fumble" | "san_loss" | "madness";
+        age: number;
+        duration: number;
+        intensity: number;
+        peakAlpha: number;
     }
 
     const BLINK_DURATION = 0.55;
-    const TAU = Math.PI * 2;
-
     const mainBlinker: Blinker = { nextAt: randomBetween(7, 14), startAt: -1, doublePending: false };
     const distantBlinker: Blinker = { nextAt: randomBetween(20, 34), startAt: -1, doublePending: false };
-    const distant: Distant = { x: 0.82, y: 0.19, size: 0.026, alpha: 0.055, blinker: distantBlinker };
 
-    /** 法阵苏醒脉冲：与 sigils.ts 的 flare 同一条曲线，眼睛据此同步呼吸。 */
+    let reveal: EyeReveal | null = null;
+    let engravedIrisCanvas: HTMLCanvasElement | null = null;
+    let engravedIrisSize = 0;
+
+    function dispose(): void {
+        reveal = null;
+        ThemeFxEngine.disposeCanvas2D(engravedIrisCanvas);
+        engravedIrisCanvas = null;
+        engravedIrisSize = 0;
+    }
+
     function flare(time: number): number {
         return Math.pow(Math.max(0, Math.sin(time * 0.285)), 22);
     }
 
-    /** 返回 1 表示完全睁开、0 表示完全闭合。 */
     function openness(blinker: Blinker, time: number, minGap: number, maxGap: number): number {
         if (blinker.startAt < 0 && time >= blinker.nextAt) {
             blinker.startAt = time;
@@ -57,7 +56,6 @@ namespace AbyssTheme {
                 }
                 return 1;
             }
-            // 缓慢闭合、快速睁开：更像爬行动物的眼睑，而不是机械缩放。
             const p = clamp(progress, 0, 1);
             const lid = p < 0.62 ? easeOutCubic(p / 0.62) : 1 - easeOutCubic((p - 0.62) / 0.38);
             return clamp(1 - lid * 0.98, 0.02, 1);
@@ -73,11 +71,7 @@ namespace AbyssTheme {
         ctx.closePath();
     }
 
-    /**
-     * 一套通用绘制：眼窝 → 暗色巩膜 → 眼睑 → 黄铜虹膜 → 竖瞳 → 高光。
-     * detail 越大，虹膜条纹与角膜反光越完整；远处的眼只保留轮廓。
-     */
-    function paintEye(
+    function paintClassicEye(
         scene: Scene,
         cx: number,
         cy: number,
@@ -93,7 +87,6 @@ namespace AbyssTheme {
         ctx.scale(1, Math.max(0.02, open));
         ctx.globalAlpha = clamp(alpha, 0, 1);
 
-        // 眼窝：比周围更深的一圈，让眼睛像是从黑暗里挖出来的。
         traceAlmond(ctx, r * 1.08);
         const socket = ctx.createRadialGradient(0, 0, r * 0.1, 0, 0, r * 1.1);
         socket.addColorStop(0, "rgba(3, 2, 5, 0.9)");
@@ -102,7 +95,6 @@ namespace AbyssTheme {
         ctx.fillStyle = socket;
         ctx.fill();
 
-        // 巩膜：上缘被月光照亮，下缘沉入阴影，整体保持暗色以免干扰正文。
         traceAlmond(ctx, r);
         const sclera = ctx.createLinearGradient(0, -r * 0.9, 0, r * 0.9);
         sclera.addColorStop(0, rgba(BONE, 0.46));
@@ -111,7 +103,6 @@ namespace AbyssTheme {
         ctx.fillStyle = sclera;
         ctx.fill();
 
-        // 巩膜血丝：极细的暗红线，从眼角向虹膜方向蔓延，让眼睛像活物。
         if (detail > 0) {
             ctx.save();
             ctx.strokeStyle = rgba(OXBLOOD, 0.16);
@@ -122,18 +113,12 @@ namespace AbyssTheme {
                 const wobble = Math.sin(i * 2.4) * r * 0.08;
                 ctx.beginPath();
                 ctx.moveTo(side * r * 0.9, startY);
-                ctx.quadraticCurveTo(
-                    side * r * 0.62,
-                    startY + wobble * 0.4,
-                    side * r * (0.48 + i * 0.02),
-                    startY + wobble,
-                );
+                ctx.quadraticCurveTo(side * r * 0.62, startY + wobble * 0.4, side * r * (0.48 + i * 0.02), startY + wobble);
                 ctx.stroke();
             }
             ctx.restore();
         }
 
-        // 上眼睑：一道更暗的弧，加上一道极细的黄铜眼线。
         ctx.beginPath();
         ctx.moveTo(-r * 0.96, 0);
         ctx.quadraticCurveTo(0, -r * 0.9, r * 0.96, 0);
@@ -147,7 +132,6 @@ namespace AbyssTheme {
         ctx.strokeStyle = rgba(BRASS, 0.26 + energy * 0.3);
         ctx.stroke();
 
-        // 虹膜：内缘血红、外缘黄铜，中心是深不见底的黑。
         const irisR = r * 0.52;
         const iris = ctx.createRadialGradient(0, 0, irisR * 0.05, 0, 0, irisR);
         iris.addColorStop(0, "rgba(4, 3, 6, 0.98)");
@@ -161,7 +145,6 @@ namespace AbyssTheme {
         ctx.fillStyle = iris;
         ctx.fill();
 
-        // 角膜缘暗环：虹膜外缘再压一圈很细的深色，眼球因此有“嵌进眼眶”的深度。
         ctx.beginPath();
         ctx.arc(0, 0, irisR * 0.995, 0, TAU);
         ctx.lineWidth = Math.max(1.6, r * 0.028);
@@ -169,7 +152,6 @@ namespace AbyssTheme {
         ctx.stroke();
 
         if (detail > 0) {
-            // 虹膜放射细丝：极慢地旋转，像冰裂纹或年轮。
             const spin = scene.time * 0.1;
             ctx.strokeStyle = rgba(BRASS, (0.1 + energy * 0.3) * detail);
             ctx.lineWidth = Math.max(0.6, r * 0.012);
@@ -183,14 +165,12 @@ namespace AbyssTheme {
             }
         }
 
-        // 角膜缘环：一圈略亮的黄铜边，让虹膜有明确边界。
         ctx.beginPath();
         ctx.arc(0, 0, irisR * 0.94, 0, TAU);
         ctx.lineWidth = Math.max(0.9, r * 0.018);
         ctx.strokeStyle = rgba(BRASS, 0.36 + energy * 0.4);
         ctx.stroke();
 
-        // 虹膜领圈：靠近瞳孔的一圈细碎波浪，模仿真实虹膜的收缩沟。
         if (detail > 0) {
             ctx.beginPath();
             for (let i = 0; i <= 64; i += 1) {
@@ -198,18 +178,13 @@ namespace AbyssTheme {
                 const ripple = 0.42 + Math.sin(angle * 9.0) * 0.014 + Math.sin(angle * 17.0) * 0.007;
                 const x = Math.cos(angle) * irisR * ripple;
                 const y = Math.sin(angle) * irisR * ripple;
-                if (i === 0) {
-                    ctx.moveTo(x, y);
-                } else {
-                    ctx.lineTo(x, y);
-                }
+                if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
             }
             ctx.lineWidth = Math.max(0.7, r * 0.011);
             ctx.strokeStyle = rgba(BRASS, 0.16 + energy * 0.24);
             ctx.stroke();
         }
 
-        // 竖瞳：随指针偏移，瞳孔越大代表越放松；脉冲时收缩。
         const pupilX = scene.pointer.x * irisR * 0.26;
         const pupilY = scene.pointer.y * irisR * 0.22;
         const pupilTall = irisR * (0.62 - energy * 0.12);
@@ -222,7 +197,6 @@ namespace AbyssTheme {
         ctx.fillStyle = "rgba(0, 0, 2, 0.99)";
         ctx.fill();
 
-        // 上眼睑压在虹膜上的阴影：让眼球有“嵌在眼眶里”的遮挡关系。
         ctx.beginPath();
         ctx.moveTo(-r * 0.85, 0);
         ctx.quadraticCurveTo(0, -r * 0.82, r * 0.85, 0);
@@ -231,12 +205,10 @@ namespace AbyssTheme {
         ctx.stroke();
 
         if (detail > 0) {
-            // 湿润高光：左上角一颗很小的骨白亮点。
             ctx.beginPath();
             ctx.arc(pupilX - irisR * 0.2, pupilY - irisR * 0.3, irisR * (0.07 + energy * 0.03), 0, TAU);
             ctx.fillStyle = rgba(BONE, 0.5 + energy * 0.3);
             ctx.fill();
-            // 角膜反光弧：只出现在上缘，提示眼球表面是湿的。
             ctx.beginPath();
             ctx.arc(0, 0, irisR * 1.16, Math.PI * 1.14, Math.PI * 1.58);
             ctx.lineWidth = Math.max(1, r * 0.02);
@@ -246,50 +218,181 @@ namespace AbyssTheme {
         ctx.restore();
     }
 
-    function drawDistant(scene: Scene): void {
-        const min = Math.min(scene.viewport.width, scene.viewport.height);
-        const energy = flare(scene.time);
-        const open = openness(distant.blinker, scene.time, 18, 46);
-        // 平时几乎不可见，法阵脉冲时才短暂浮现。
-        const alpha = (distant.alpha + energy * 0.12) * scene.intensity * tide(scene.time);
-        const x = distant.x * scene.viewport.width + scene.pointer.x * 4;
-        const y = distant.y * scene.viewport.height + scene.pointer.y * 3;
-        paintEye(scene, x, y, distant.size * min, alpha, open, 0, energy);
-        if (open > 0.6 && energy > 0.1) {
-            drawGlow(scene.ctx, BRASS, x, y, distant.size * min * 1.5, 0.04 * energy * scene.intensity);
+    function ensureEngravedIris(radius: number): HTMLCanvasElement | null {
+        const targetSize = Math.max(120, Math.ceil(radius * 2.2));
+        if (engravedIrisCanvas !== null && Math.abs(engravedIrisSize - targetSize) < 16) {
+            return engravedIrisCanvas;
+        }
+        ThemeFxEngine.disposeCanvas2D(engravedIrisCanvas);
+        const canvas = document.createElement("canvas");
+        canvas.width = targetSize;
+        canvas.height = targetSize;
+        const ctx = canvas.getContext("2d");
+        if (ctx === null) return null;
+        const cx = targetSize * 0.5;
+        const cy = targetSize * 0.5;
+        const r = targetSize * 0.46;
+
+        const iris = ctx.createRadialGradient(cx, cy, r * 0.08, cx, cy, r);
+        iris.addColorStop(0, "rgba(3, 3, 6, 0.98)");
+        iris.addColorStop(0.42, "rgba(26, 12, 16, 0.92)");
+        iris.addColorStop(0.7, rgba(OXBLOOD, 0.52));
+        iris.addColorStop(0.86, rgba(BRASS, 0.6));
+        iris.addColorStop(0.95, rgba(BRASS, 0.14));
+        iris.addColorStop(1, "rgba(0, 0, 0, 0)");
+        ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.fillStyle = iris; ctx.fill();
+
+        ctx.strokeStyle = rgba(BRASS, 0.28);
+        ctx.lineWidth = 0.85;
+        for (let i = 0; i < 36; i += 1) {
+            const a = (i / 36) * TAU;
+            ctx.beginPath();
+            ctx.moveTo(cx + Math.cos(a) * r * (0.36 + (i % 3) * 0.06), cy + Math.sin(a) * r * (0.36 + (i % 3) * 0.06));
+            ctx.lineTo(cx + Math.cos(a) * r * (0.9 + (i % 2) * 0.04), cy + Math.sin(a) * r * (0.9 + (i % 2) * 0.04));
+            ctx.stroke();
+        }
+        ctx.beginPath(); ctx.arc(cx, cy, r * 0.92, 0, TAU);
+        ctx.strokeStyle = rgba(BRASS, 0.42); ctx.lineWidth = 1.2; ctx.stroke();
+
+        engravedIrisCanvas = canvas;
+        engravedIrisSize = targetSize;
+        return canvas;
+    }
+
+    function triggerEvent(detail: ThemeFxEngine.FxEventDetail): void {
+        if (detail.type === "fumble") {
+            reveal = { kind: "fumble", age: 0, duration: 1.8, intensity: detail.intensity ?? 1, peakAlpha: 0.46 };
+        } else if (detail.type === "san_loss") {
+            reveal = { kind: "san_loss", age: 0, duration: 2.2, intensity: detail.intensity ?? 1, peakAlpha: 0.66 };
+        } else if (detail.type === "madness") {
+            reveal = { kind: "madness", age: 0, duration: 2.4, intensity: detail.intensity ?? 1, peakAlpha: 0.78 };
         }
     }
 
-    function drawMain(scene: Scene): void {
+    function drawSimplifiedReveal(scene: Scene): void {
+        if (reveal === null) return;
+        const p = clamp(reveal.age / reveal.duration, 0, 1);
+        let visibility: number;
+        let lidOpen: number;
+        if (p < 0.32) {
+            const k = easeOutCubic(p / 0.32);
+            visibility = k;
+            lidOpen = 0.06 + 0.94 * k;
+        } else if (p < 0.66) {
+            visibility = 1;
+            lidOpen = 1;
+        } else {
+            const k = (p - 0.66) / 0.34;
+            visibility = (1 - k) * (1 - k);
+            lidOpen = clamp(1 - k * 0.88, 0.04, 1);
+        }
+
         const ctx = scene.ctx;
+        const w = scene.viewport.width;
+        const h = scene.viewport.height;
+        const min = Math.min(w, h);
+        const r = Math.max(66, min * 0.135);
+        const cx = w * 0.5 + scene.pointer.x * 10;
+        const cy = h * 0.44 + scene.pointer.y * 7;
+        const masterAlpha = reveal.peakAlpha * visibility * scene.intensity;
+
+        ctx.save();
+        ctx.fillStyle = `rgba(3, 3, 7, ${(0.36 * visibility * (reveal.kind === "madness" ? 1.2 : 0.9)).toFixed(3)})`;
+        ctx.fillRect(0, 0, w, h);
+
+        const fogSprite = ThemeFxEngine.getGlowSprite({ r: 4, g: 3, b: 8 }, 96, true);
+        ctx.globalAlpha = clamp(masterAlpha * 1.15, 0, 0.92);
+        ctx.drawImage(fogSprite, cx - r * 2.1, cy - r * 1.5, r * 4.2, r * 3.0);
+
+        ctx.translate(cx, cy);
+        ctx.scale(1, lidOpen);
+        ctx.globalAlpha = clamp(masterAlpha, 0, 0.88);
+
+        traceAlmond(ctx, r);
+        ctx.fillStyle = "rgba(8, 7, 12, 0.86)";
+        ctx.fill();
+        ctx.save();
+        ctx.clip();
+        ctx.fillStyle = rgba(BONE, 0.18);
+        ctx.fillRect(-r, -r * 0.9, r * 2, r * 1.15);
+
+        const irisR = r * 0.54;
+        const irisSprite = ensureEngravedIris(irisR);
+        const pupilX = scene.pointer.x * irisR * 0.28;
+        const pupilY = scene.pointer.y * irisR * 0.22;
+        if (irisSprite !== null) {
+            ctx.save();
+            ctx.translate(pupilX * 0.45, pupilY * 0.45);
+            ctx.rotate(reveal.age * 0.12);
+            ctx.drawImage(irisSprite, -irisR, -irisR, irisR * 2, irisR * 2);
+            ctx.restore();
+        }
+        const slitW = irisR * (reveal.kind === "madness" ? 0.11 : 0.15);
+        const slitH = irisR * 0.66;
+        ctx.beginPath(); ctx.ellipse(pupilX, pupilY, slitW * 1.55, slitH * 1.1, 0, 0, TAU);
+        ctx.fillStyle = rgba(OXBLOOD, 0.26); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(pupilX, pupilY, slitW, slitH, 0, 0, TAU);
+        ctx.fillStyle = "rgba(1, 1, 3, 0.98)"; ctx.fill();
+        ctx.beginPath(); ctx.arc(pupilX - irisR * 0.2, pupilY - irisR * 0.26, irisR * 0.055, 0, TAU);
+        ctx.fillStyle = rgba(BONE, 0.42); ctx.fill();
+        ctx.restore();
+
+        ctx.beginPath();
+        ctx.moveTo(-r * 0.94, 0);
+        ctx.quadraticCurveTo(0, -r * 0.82, r * 0.94, 0);
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = rgba(BRASS, 0.36);
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    function draw(scene: Scene): void {
+        if (scene.intensity <= 0.01) return;
+        let eventEnergy = 0;
+        if (reveal !== null) {
+            reveal.age += scene.delta;
+            if (reveal.age >= reveal.duration) {
+                reveal = null;
+            } else {
+                eventEnergy = Math.sin((reveal.age / reveal.duration) * Math.PI);
+            }
+        }
+
+        if (scene.simplified) {
+            drawSimplifiedReveal(scene);
+            return;
+        }
+
+        // 原版完整：远眼 + 法阵中心主体之眼（遇 SAN / 疯狂 / 大失败时虹膜强化脉冲）
         const width = scene.viewport.width;
         const height = scene.viewport.height;
         const min = Math.min(width, height);
+        const energy = clamp(flare(scene.time) + eventEnergy * 0.9, 0, 1.3);
+
+        // 远眼
+        const distantOpen = openness(distantBlinker, scene.time, 18, 46);
+        const dx = 0.82 * width + scene.pointer.x * 4;
+        const dy = 0.19 * height + scene.pointer.y * 3;
+        paintClassicEye(scene, dx, dy, 0.026 * min, (0.055 + energy * 0.12) * scene.intensity * tide(scene.time), distantOpen, 0, energy);
+        if (distantOpen > 0.6 && energy > 0.1) {
+            drawGlow(scene.ctx, BRASS, dx, dy, 0.026 * min * 1.5, 0.04 * energy * scene.intensity);
+        }
+
+        // 主体之眼
         const r = Math.max(52, min * 0.1);
         const cx = width * 0.5 + scene.pointer.x * 8;
         const cy = height * 0.455 + scene.pointer.y * 6;
-        const open = openness(mainBlinker, scene.time, 16, 44);
-        const energy = flare(scene.time);
-
-        // 主体之眼同样压低不透明度：它是从黑暗里“浮”出来的注视，而不是贴在画面上的灯泡。
-        paintEye(scene, cx, cy, r, 0.6 * scene.intensity * tide(scene.time), open, 1, energy);
+        const mainOpen = eventEnergy > 0.15 ? 1 : openness(mainBlinker, scene.time, 16, 44);
+        paintClassicEye(scene, cx, cy, r, clamp(0.6 + eventEnergy * 0.28, 0, 0.92) * scene.intensity * tide(scene.time), mainOpen, 1, energy);
         drawGlow(
-            ctx,
+            scene.ctx,
             energy > 0.2 ? OXBLOOD : BRASS,
             cx,
             cy,
             r * 1.5,
-            (0.045 + energy * 0.06) * scene.intensity * Math.max(0.2, open),
+            (0.045 + energy * 0.065) * scene.intensity * Math.max(0.2, mainOpen),
         );
     }
 
-    function draw(scene: Scene): void {
-        if (scene.intensity <= 0.01) {
-            return;
-        }
-        drawDistant(scene);
-        drawMain(scene);
-    }
-
-    export const Eye = { draw };
+    export const Eye = { draw, triggerEvent, dispose };
 }

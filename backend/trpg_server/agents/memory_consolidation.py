@@ -39,10 +39,10 @@ from trpg_server.json_store import read_json
 logger = logging.getLogger(__name__)
 
 MEMORY_LEDGER_FILENAME = "memory_ledger.jsonl"
-MAX_RECORD_TEXT = 300
+MAX_RECORD_TEXT = 480
 MAX_LOAD_RECORDS = 2000
 MAX_ARCHIVE_ITEMS = 200
-MAX_ARCHIVE_TEXT = 240
+MAX_ARCHIVE_TEXT = 420
 
 # 分片轮转：单个账本超过条数或体积阈值后改名为 memory_ledger.<n>.jsonl，
 # 新建空账本继续追加。最旧的若干分片不再载入索引（文件保留在磁盘上）。
@@ -60,6 +60,9 @@ _KIND_LABELS = {
     "item": "物品",
     "npc": "NPC",
     "location": "地点",
+    "thread": "伏笔",
+    "check": "检定",
+    "status": "状态",
     "event": "事件",
     "dialogue": "对话",
     "summary": "摘要",
@@ -69,6 +72,8 @@ _SOURCE_LABELS = {
     "event_log": "房间事件日志",
     "agent_memory": "AI 记忆",
     "story_ledger": "关键节点",
+    "narrative_state": "剧情状态",
+    "tool_outcome": "裁定结果",
     "dialogue": "对话归档",
     "compact_summary": "历史摘要",
 }
@@ -81,7 +86,19 @@ _COMPACT_LABEL_KINDS = {
     "物品": "item",
     "地点": "location",
     "NPC": "npc",
+    "伏笔": "thread",
+    "检定": "check",
+    "状态": "status",
 }
+
+# 高频停用双字词：过滤掉纯对话虚词，避免靠「我们/一下/没有」把无关对话错召回上来。
+_MEMORY_STOPWORDS = frozenset({
+    "我们", "你们", "他们", "她们", "自己", "什么", "怎么", "为什么", "一个", "一下", "一些",
+    "这个", "那个", "这些", "那些", "这里", "那里", "没有", "已经", "现在", "时候", "可以",
+    "能够", "应该", "需要", "觉得", "知道", "看到", "听到", "说道", "然后", "因为", "所以",
+    "但是", "如果", "虽然", "不过", "还是", "就是", "只是", "这样", "那样", "开始", "继续",
+    "进行", "玩家", "调查", "房间", "系统", "回复", "一下",
+})
 
 _WORD_RE = re.compile(r"[a-z0-9_]{2,}")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -572,6 +589,86 @@ def _record_from_story_ledger(room_dir: Path | str) -> list[dict[str, Any]]:
     return records
 
 
+def _record_from_narrative_state(state: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """把图谱运行态里的已揭示线索、旗标与近期检定收编进统一记忆账本。"""
+    data = state if isinstance(state, Mapping) else {}
+    narrative = data.get("narrative") if isinstance(data.get("narrative"), Mapping) else {}
+    if not narrative:
+        return []
+    turn = _state_turn(narrative) or _state_turn(data)
+    records: list[dict[str, Any]] = []
+    for clue in (narrative.get("revealed_clues") or [])[-30:]:
+        label = str(clue.get("title") or clue.get("name") or clue.get("id") if isinstance(clue, Mapping) else clue or "").strip()
+        if label:
+            records.append(
+                _make_record(
+                    text=f"已揭示线索：{label}",
+                    kind="clue",
+                    source_type="narrative_state",
+                    source_ref=f"clue:{label[:40]}",
+                    importance=4,
+                    turn=turn,
+                )
+            )
+    flags = narrative.get("flags") if isinstance(narrative.get("flags"), Mapping) else {}
+    for flag_key, flag_val in list(flags.items())[:20]:
+        if flag_val in (None, False, "", 0):
+            continue
+        records.append(
+            _make_record(
+                text=f"剧情状态标记：{flag_key}={flag_val}",
+                kind="status",
+                source_type="narrative_state",
+                source_ref=f"flag:{str(flag_key)[:40]}",
+                importance=3,
+                turn=turn,
+            )
+        )
+    return records
+
+
+def harvest_tool_outcomes(
+    room_dir: Path | str,
+    tool_messages: Iterable[Mapping[str, Any]] | None,
+    *,
+    turn: int = 0,
+) -> int:
+    """把本轮检定、理智、战斗与触发器裁定结果自动写入长期记忆账本。"""
+    if not room_dir or not tool_messages:
+        return 0
+    candidates: list[dict[str, Any]] = []
+    for idx, msg in enumerate(tool_messages):
+        if not isinstance(msg, Mapping):
+            continue
+        text = _clip(str(msg.get("content") or ""), 280)
+        if not text:
+            continue
+        msg_type = str(msg.get("type") or "").lower()
+        meta = msg.get("metadata") if isinstance(msg.get("metadata"), Mapping) else {}
+        if msg_type == "trigger" or meta.get("trigger_id"):
+            kind, importance = "clue", 4
+        elif any(word in text for word in ("理智", "SAN", "疯狂", "重伤", "濒死", "死亡")):
+            kind, importance = "status", 4
+        elif any(word in text for word in ("检定", "成功", "失败", "伤害", "攻击")):
+            kind, importance = "check", 3
+        else:
+            kind, importance = "event", 2
+        candidates.append(
+            _make_record(
+                text=text,
+                kind=kind,
+                source_type="tool_outcome",
+                source_ref=str(meta.get("trigger_id") or f"tool:{turn}:{idx}"),
+                importance=importance,
+                turn=turn,
+            )
+        )
+    added = _append_new(room_dir, candidates)
+    if added:
+        logger.info("memory.tool_outcomes room=%s added=%d turn=%d", Path(room_dir).name, added, turn)
+    return added
+
+
 def harvest_room_memory(room_dir: Path | str, state: Mapping[str, Any] | None = None) -> int:
     """从既有记录抽取长期记忆；幂等（相同文本不会重复写入）。"""
     if not room_dir:
@@ -579,15 +676,17 @@ def harvest_room_memory(room_dir: Path | str, state: Mapping[str, Any] | None = 
     event_records = _record_from_event_log(state)
     memory_records = _record_from_agent_memory(room_dir)
     ledger_records = _record_from_story_ledger(room_dir)
-    added = _append_new(room_dir, [*event_records, *memory_records, *ledger_records])
+    narrative_records = _record_from_narrative_state(state)
+    added = _append_new(room_dir, [*event_records, *memory_records, *ledger_records, *narrative_records])
     if added:
         logger.info(
-            "memory.harvest room=%s added=%d event_log=%d agent_memory=%d ledger=%d",
+            "memory.harvest room=%s added=%d event_log=%d agent_memory=%d ledger=%d narrative=%d",
             Path(room_dir).name,
             added,
             len(event_records),
             len(memory_records),
             len(ledger_records),
+            len(narrative_records),
         )
     return added
 
@@ -677,7 +776,10 @@ def _tokens(text: str) -> set[str]:
     lowered = str(text or "").casefold()
     tokens = set(_WORD_RE.findall(lowered))
     cjk = "".join(_CJK_RE.findall(lowered))
-    tokens.update(cjk[i : i + 2] for i in range(max(0, len(cjk) - 1)))
+    for i in range(max(0, len(cjk) - 1)):
+        bigram = cjk[i : i + 2]
+        if bigram not in _MEMORY_STOPWORDS:
+            tokens.add(bigram)
     return tokens
 
 
@@ -688,7 +790,29 @@ def _token_key(record: Mapping[str, Any]) -> str:
     return "text:" + _normalize(str(record.get("text") or ""))[:120]
 
 
-def _score_record(record: Mapping[str, Any], query_tokens: set[str], token_cache: _RoomCache | None) -> float:
+def _idf_table(records: list[dict[str, Any]], token_cache: _RoomCache | None) -> dict[str, float]:
+    """基于缓存的记录分词快速计算轻量 IDF：专有人名/物品权重远高于常见泛词。"""
+    import math
+
+    total = len(records)
+    if total <= 1:
+        return {}
+    df: dict[str, int] = {}
+    for record in records:
+        toks = token_cache.remember_tokens(record) if token_cache is not None else frozenset(_tokens(str(record.get("text") or "")))
+        for tok in toks:
+            df[tok] = df.get(tok, 0) + 1
+    return {tok: math.log(1.0 + (total + 1.0) / (freq + 1.0)) for tok, freq in df.items()}
+
+
+def _score_record(
+    record: Mapping[str, Any],
+    query_tokens: set[str],
+    token_cache: _RoomCache | None,
+    *,
+    idf: Mapping[str, float] | None = None,
+    recency_ratio: float = 0.0,
+) -> float:
     if not query_tokens:
         return 0.0
     record_tokens = (
@@ -698,21 +822,49 @@ def _score_record(record: Mapping[str, Any], query_tokens: set[str], token_cache
     )
     if not record_tokens:
         return 0.0
-    overlap = len(query_tokens & record_tokens)
+    matched = query_tokens & record_tokens
+    overlap = len(matched)
     if not overlap:
         return 0.0
     # 对话归档只靠两个汉字的偶然重合很容易变成噪声，至少命中两个双字词才召回。
     if str(record.get("kind") or "") == "dialogue" and overlap < 2:
         return 0.0
+    weighted_overlap = (
+        sum(float(idf.get(tok, 1.0)) for tok in matched)
+        if idf
+        else float(overlap)
+    )
+    # 轻微长度归一，防止超长段落天然占便宜。
+    length_norm = 1.0 / (1.0 + 0.015 * max(0, len(record_tokens) - 24))
     importance = max(1, min(5, int(record.get("importance") or 1)))
-    kind_bonus = {"promise": 1.5, "decision": 1.0, "clue": 0.8, "npc": 0.5}.get(str(record.get("kind") or ""), 0.0)
-    return overlap * (1.0 + importance * 0.25) + kind_bonus
+    kind_bonus = {
+        "promise": 1.8,
+        "clue": 1.4,
+        "thread": 1.3,
+        "decision": 1.1,
+        "npc": 1.0,
+        "item": 0.9,
+        "status": 0.8,
+        "check": 0.6,
+    }.get(str(record.get("kind") or ""), 0.0)
+    return weighted_overlap * length_norm * (1.0 + importance * 0.25) + kind_bonus + recency_ratio * 0.35
 
 
 def _fallback_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """没有相关命中时，只补最近两条承诺/决策，维持基本连续性。"""
     structured = [item for item in records if str(item.get("kind") or "") in {"promise", "decision"}]
     return structured[-2:]
+
+
+def _pinned_core_records(records: list[dict[str, Any]], *, limit: int = 3) -> list[dict[str, Any]]:
+    """挑出高重要性已确立事实（承诺/关键线索/重要事件），防止长团中遗忘核心前提。"""
+    pinned = [
+        item
+        for item in records
+        if str(item.get("kind") or "") in {"promise", "clue", "thread"}
+        or (int(item.get("importance") or 1) >= 4 and str(item.get("kind") or "") != "dialogue")
+    ]
+    return pinned[-limit:]
 
 
 def _format_record(record: Mapping[str, Any]) -> str:
@@ -732,10 +884,10 @@ def build_memory_context(
     room_dir: Path | str,
     query: str,
     *,
-    budget_chars: int = 800,
-    max_items: int = 6,
+    budget_chars: int = 1600,
+    max_items: int = 8,
 ) -> str:
-    """按相关性选取少量长期记忆，渲染为可直接注入的系统消息。
+    """按相关性（IDF 加权 + 重要度 + 时效性）选取长期记忆，渲染为可直接注入的系统消息。
 
     返回空串表示本房间还没有可召回的记忆，调用方应跳过注入。
     """
@@ -744,22 +896,37 @@ def build_memory_context(
     try:
         budget = int(budget_chars)
     except (TypeError, ValueError):
-        budget = 800
+        budget = 1600
     if budget <= 0:
         return ""
     try:
         limit = max(1, int(max_items))
     except (TypeError, ValueError):
-        limit = 6
+        limit = 8
     cache = _index(room_dir)
     records = cache.recent(MAX_LOAD_RECORDS)
     if not records:
         return ""
     query_tokens = _tokens(query)
-    scored = [(_score_record(item, query_tokens, cache), index, item) for index, item in enumerate(records)]
+    idf = _idf_table(records, cache) if query_tokens else {}
+    total = max(1, len(records))
+    scored = [
+        (_score_record(item, query_tokens, cache, idf=idf, recency_ratio=index / total), index, item)
+        for index, item in enumerate(records)
+    ]
     hits = [(score, index, item) for score, index, item in scored if score > 0]
     hits.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
     selected = [item for _, _, item in hits[:limit]]
+    if selected and len(selected) < limit:
+        # 命中相关记忆时，在预算内额外固定至多 2 条高优核心事实（承诺/线索/开场前提），避免长团遗忘主线。
+        selected_keys = {_normalize(str(item.get("text") or "")) for item in selected}
+        for core_item in reversed(_pinned_core_records(records, limit=2)):
+            key = _normalize(str(core_item.get("text") or ""))
+            if key and key not in selected_keys:
+                selected.append(core_item)
+                selected_keys.add(key)
+                if len(selected) >= limit:
+                    break
     if not selected:
         selected = _fallback_records(records)
     if not selected:
@@ -797,7 +964,7 @@ def build_memory_context(
 
 
 def memory_recall(room_dir: Path | str, query: str = "", limit: int = 10) -> list[dict[str, Any]]:
-    """给房间工具使用：按相关度返回长期记忆（无查询时按重要性/时间倒序）。"""
+    """给房间工具使用：按相关度（IDF 加权）返回长期记忆（无查询时按重要性/时间倒序）。"""
     if not room_dir:
         return []
     cache = _index(room_dir)
@@ -810,7 +977,12 @@ def memory_recall(room_dir: Path | str, query: str = "", limit: int = 10) -> lis
         limit = 10
     query_tokens = _tokens(query)
     if query_tokens:
-        scored = [(_score_record(item, query_tokens, cache), index, item) for index, item in enumerate(records)]
+        idf = _idf_table(records, cache)
+        total = max(1, len(records))
+        scored = [
+            (_score_record(item, query_tokens, cache, idf=idf, recency_ratio=index / total), index, item)
+            for index, item in enumerate(records)
+        ]
         hits = [(score, index, item) for score, index, item in scored if score > 0]
         hits.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
         selected = [item for _, _, item in hits[:limit]]
@@ -829,6 +1001,7 @@ __all__ = [
     "archive_history_for_memory",
     "build_memory_context",
     "harvest_room_memory",
+    "harvest_tool_outcomes",
     "invalidate_memory_cache",
     "ledger_path",
     "load_memory_records",

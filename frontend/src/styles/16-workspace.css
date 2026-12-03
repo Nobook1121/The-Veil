@@ -1017,6 +1017,16 @@ body:has(.home-chat-body[data-room-layout="canvas"][data-ws-size="narrow"]) {
     font-size: 0.88rem;
 }
 
+.home-chat-body[data-room-layout="canvas"] .chat-target-switch {
+    padding: 2px;
+}
+
+.home-chat-body[data-room-layout="canvas"] .chat-target-option {
+    padding: 0 6px;
+    font-size: 0.72rem;
+    gap: 3px;
+}
+
 /* KP 思考气泡与长文折叠。 */
 .home-chat-body[data-room-layout="canvas"] .message.thinking .message-content-container {
     border-left: 2px solid color-mix(in srgb, var(--color-primary, #c8a35a) 42%, transparent);

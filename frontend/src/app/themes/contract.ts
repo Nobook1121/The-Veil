@@ -98,12 +98,17 @@ namespace ThemeRegistry {
     const LEGACY_ABYSS_KEY = "trpg_abyss_fx_settings";
     const LEGACY_CYBER_KEY = "trpg_cyber_fx_settings";
 
-    const TOKEN_VARS: Array<[keyof ThemeTokens, string]> = [
+    const TOKEN_VARS: Array<[string, string]> = [
         ["bg", "--theme-bg-page"],
+        ["bgPage", "--theme-bg-page"],
         ["panel", "--theme-bg-panel"],
+        ["bgPanel", "--theme-bg-panel"],
         ["text", "--theme-text-primary"],
+        ["textPrimary", "--theme-text-primary"],
         ["accent", "--theme-accent-primary"],
+        ["accentPrimary", "--theme-accent-primary"],
         ["border", "--theme-border-subtle"],
+        ["borderSubtle", "--theme-border-subtle"],
     ];
 
     function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
@@ -209,22 +214,34 @@ namespace ThemeRegistry {
         "--theme-text-secondary",
         "--theme-accent-primary",
         "--theme-accent-primary-hover",
+        "--theme-cyber-grain",
+    ];
+
+    const ABYSS_VARS = [
+        "--theme-chat-alpha",
+        "--theme-chat-panel-alpha",
+        "--theme-sidebar-alpha",
+        "--theme-rail-alpha",
+        "--theme-veil-alpha",
+        "--theme-veil-blur",
+        "--theme-abyss-grain",
     ];
 
     function applyCyberColors(values: ThemeValues): void {
+        clearBodyVars(CYBER_VARS);
         const primary = normalizeHex(values.primaryColor);
         const background = normalizeHex(values.backgroundColor);
         const text = normalizeHex(values.textColor);
-        if (primary !== null) {
+        if (primary !== null && primary !== cyberDarkTokens.accent.toLowerCase()) {
             setBodyVar("--cyber-phosphor", primary);
             setBodyVar("--theme-accent-primary", primary);
             setBodyVar("--theme-accent-primary-hover", shadeHex(primary, -0.14));
         }
-        if (background !== null) {
+        if (background !== null && background !== cyberDarkTokens.bg.toLowerCase()) {
             setBodyVar("--cyber-ink", background);
             setBodyVar("--theme-bg-page", background);
         }
-        if (text !== null) {
+        if (text !== null && text !== cyberDarkTokens.text.toLowerCase()) {
             setBodyVar("--theme-text-primary", text);
             setBodyVar("--theme-text-secondary", shadeHex(text, 0.2));
         }
@@ -274,10 +291,10 @@ namespace ThemeRegistry {
     };
 
     const cyberDarkTokens: ThemeTokens = {
-        bg: "#05080b",
-        panel: "#0a1116",
-        text: "#d7fff1",
-        accent: "#35f6c3",
+        bg: "#04090d",
+        panel: "#071117",
+        text: "#def5ee",
+        accent: "#4ef2c2",
         border: "#1d4b41",
     };
 
@@ -290,11 +307,11 @@ namespace ThemeRegistry {
     };
 
     const abyssTokens: ThemeTokens = {
-        bg: "#0b0a0c",
-        panel: "#14101a",
-        text: "#e8e0f0",
-        accent: "#b28cff",
-        border: "#3a2f49",
+        bg: "#06070c",
+        panel: "#0e0c14",
+        text: "#ece4d3",
+        accent: "#c8a45e",
+        border: "#3f3328",
     };
 
     const abyssLightTokens: ThemeTokens = {
@@ -306,19 +323,19 @@ namespace ThemeRegistry {
     };
 
     const tomeTokens: ThemeTokens = {
-        bg: "#efe2c4",
-        panel: "#fbf3dd",
-        text: "#3a2c1b",
-        accent: "#8a5a2b",
-        border: "#c9b08a",
+        bg: "#ece3d1",
+        panel: "#faf5e9",
+        text: "#3c2b1e",
+        accent: "#a6543c",
+        border: "#d8c9a8",
     };
 
     const tomeDarkTokens: ThemeTokens = {
-        bg: "#1b1710",
-        panel: "#241d14",
-        text: "#efe2c4",
-        accent: "#d1a565",
-        border: "#5a4932",
+        bg: "#19140e",
+        panel: "#231c13",
+        text: "#ede0c4",
+        accent: "#d4a85d",
+        border: "#4d3d29",
     };
 
     const colorField = (key: string, defaultValue: string): ThemeSettingField => ({
@@ -353,6 +370,25 @@ namespace ThemeRegistry {
         defaultValue,
     });
 
+    const selectField = (
+        key: string,
+        defaultValue: string,
+        options: ThemeSettingOption[],
+    ): ThemeSettingField => ({
+        key,
+        type: "select",
+        labelKey: `theme.field.${key}`,
+        defaultValue,
+        options,
+    });
+
+    const performanceModeField = (): ThemeSettingField =>
+        selectField("performanceMode", "balanced", [
+            { value: "high", labelKey: "theme.perf.high" },
+            { value: "balanced", labelKey: "theme.perf.balanced" },
+            { value: "static", labelKey: "theme.perf.static" },
+        ]);
+
     const paletteFields = (tokens: ThemeTokens, textSecondary: string): ThemeSettingField[] => [
         colorField("bgPage", tokens.bg),
         colorField("bgPanel", tokens.panel),
@@ -361,6 +397,49 @@ namespace ThemeRegistry {
         colorField("accentPrimary", tokens.accent),
         colorField("borderSubtle", tokens.border),
     ];
+
+    const TOME_DEFAULT_SECONDARY = "#58442f";
+
+    function applyTomeValues(values: ThemeValues): void {
+        const body = document.body;
+        const night = values.tomeTone === "night";
+        if (body !== null && body.classList.contains("theme-tome-night") !== night) {
+            body.classList.toggle("theme-tome-night", night);
+        }
+        // 只在用户实际自定义了非默认色板时写内联覆盖，避免日间默认值盖住夜间烛光 token。
+        const defaults: Record<string, string> = {
+            bgPage: tomeTokens.bg,
+            bgPanel: tomeTokens.panel,
+            textPrimary: tomeTokens.text,
+            textSecondary: TOME_DEFAULT_SECONDARY,
+            accentPrimary: tomeTokens.accent,
+            borderSubtle: tomeTokens.border,
+        };
+        const customColors: ThemeValues = {};
+        let hasCustomColor = false;
+        for (const [key, fallback] of Object.entries(defaults)) {
+            const hex = normalizeHex(values[key]);
+            if (hex !== null && hex !== fallback.toLowerCase()) {
+                customColors[key] = hex;
+                hasCustomColor = true;
+            }
+        }
+        clearTokenValues();
+        if (hasCustomColor) {
+            applyTokenValues(customColors);
+        }
+    }
+
+    function clearTomeValues(): void {
+        if (document.body !== null) {
+            document.body.classList.remove("theme-tome-night");
+        }
+        clearTokenValues();
+        clearBodyVars([
+            "--theme-tome-candle-alpha",
+            "--theme-tome-grain",
+        ]);
+    }
 
     const DEFINITIONS: Record<string, ThemeDefinition> = {
         light: tokenDefinition({
@@ -411,23 +490,19 @@ namespace ThemeRegistry {
             reducedMotion: "freeze",
             overlayPolicy: OVERLAY_POLICY,
             settings: [
+                toggleField("simplified", false),
+                performanceModeField(),
                 toggleField("enabled", true),
                 sliderField("intensity", 0.68, 0.2, 1, 0.01, "percent"),
                 sliderField("rainDensity", 0.8, 0.3, 1, 0.01, "percent"),
                 sliderField("rainSpeed", 1, 0.5, 2, 0.05),
-                {
-                    key: "charset",
-                    type: "select",
-                    labelKey: "theme.field.charset",
-                    defaultValue: "mixed",
-                    options: [
-                        { value: "katakana", labelKey: "theme.charset.katakana" },
-                        { value: "symbols", labelKey: "theme.charset.symbols" },
-                        { value: "hex", labelKey: "theme.charset.hex" },
-                        { value: "binary", labelKey: "theme.charset.binary" },
-                        { value: "mixed", labelKey: "theme.charset.mixed" },
-                    ],
-                },
+                selectField("charset", "mixed", [
+                    { value: "katakana", labelKey: "theme.charset.katakana" },
+                    { value: "symbols", labelKey: "theme.charset.symbols" },
+                    { value: "hex", labelKey: "theme.charset.hex" },
+                    { value: "binary", labelKey: "theme.charset.binary" },
+                    { value: "mixed", labelKey: "theme.charset.mixed" },
+                ]),
                 colorField("primaryColor", cyberDarkTokens.accent),
                 colorField("backgroundColor", cyberDarkTokens.bg),
                 colorField("textColor", cyberDarkTokens.text),
@@ -453,6 +528,8 @@ namespace ThemeRegistry {
             reducedMotion: "freeze",
             overlayPolicy: OVERLAY_POLICY,
             settings: [
+                toggleField("simplified", false),
+                performanceModeField(),
                 sliderField("chatAlpha", 0.6, 0.3, 1, 0.01, "percent"),
                 sliderField("sidebarAlpha", 0.5, 0.3, 1, 0.01, "percent"),
                 sliderField("railAlpha", 0.7, 0.3, 1, 0.01, "percent"),
@@ -470,19 +547,40 @@ namespace ThemeRegistry {
                 sliderField("sigilScale", 1, 0.7, 1.3, 0.05),
             ],
             mount: noop,
-            unmount: noop,
+            unmount(): void {
+                clearBodyVars(ABYSS_VARS);
+            },
             apply: noop,
         },
-        pattern_tome: tokenDefinition({
+        pattern_tome: {
             id: "pattern_tome",
             bodyClass: "theme-tome",
             labelKey: "profile.theme.tome",
             descriptionKey: "theme.detail.tome",
             preview: tomeTokens,
             tokens: { light: tomeTokens, dark: tomeDarkTokens },
-            supportsLightAndDark: false,
-            settings: paletteFields(tomeTokens, "#6b5636"),
-        }),
+            supportsLightAndDark: true,
+            animated: true,
+            reducedMotion: "freeze",
+            overlayPolicy: OVERLAY_POLICY,
+            settings: [
+                toggleField("simplified", false),
+                performanceModeField(),
+                selectField("tomeTone", "day", [
+                    { value: "day", labelKey: "theme.tomeTone.day" },
+                    { value: "night", labelKey: "theme.tomeTone.night" },
+                ]),
+                sliderField("candlelight", 0.65, 0, 1, 0.05, "percent"),
+                sliderField("dustDensity", 0.7, 0, 1, 0.05, "percent"),
+                toggleField("lanternFollow", true),
+                ...paletteFields(tomeTokens, TOME_DEFAULT_SECONDARY),
+            ],
+            mount: noop,
+            unmount: clearTomeValues,
+            apply(values: ThemeValues): void {
+                applyTomeValues(values);
+            },
+        },
     };
 
     const ORDER = ["light", "dark", "system", "pattern_cyber_2", "pattern_coc", "pattern_tome"];

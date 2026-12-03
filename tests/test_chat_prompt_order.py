@@ -32,6 +32,8 @@ def test_prompt_layer_order_with_all_optional_blocks():
         "rules",
         "scenario_static",
         "scene_static",
+        "history",
+        "history",
         "knowledge",
         "knowledge",
         "room_state",
@@ -40,31 +42,30 @@ def test_prompt_layer_order_with_all_optional_blocks():
         "memory",
         "room_state",
         "system_directive",
-        "history",
-        "history",
         "user_input",
     )
     assert [message["role"] for message in layers.messages] == [
         "system",
         "system",
         "system",
-        "system",
-        "system",
-        "system",
-        "system",
-        "system",
-        "system",
-        "system",
-        "system",
         "user",
         "assistant",
+        "system",
+        "system",
+        "system",
+        "system",
+        "system",
+        "system",
+        "system",
+        "system",
         "user",
     ]
     assert layers.messages[0]["content"] == "GLOBAL"
-    assert layers.messages[3]["content"].startswith("External ruleset references")
-    assert layers.messages[4]["content"].startswith("Knowledge retrieval:")
-    assert layers.messages[5]["content"].startswith("房间动态状态：")
-    assert layers.messages[10]["content"] == "系统授权"
+    assert layers.messages[3]["content"].startswith("---->USER_INPUT<----")
+    assert layers.messages[5]["content"].startswith("External ruleset references")
+    assert layers.messages[6]["content"].startswith("Knowledge retrieval:")
+    assert layers.messages[7]["content"].startswith("房间动态状态：")
+    assert layers.messages[12]["content"] == "系统授权"
     assert layers.messages[-1]["content"].startswith("---->USER_INPUT<----")
     assert layers.static_prefix == "\n".join(message["content"] for message in layers.messages[:3])
     assert layers.cache_key.startswith("scenario:sc-1@2:scene:makefile@1:rules:3")
@@ -77,9 +78,9 @@ def test_prompt_layer_order_minimal_input():
         "rules",
         "scenario_static",
         "scene_static",
+        "history",
+        "history",
         "room_state",
-        "history",
-        "history",
         "user_input",
     )
     assert len(layers.messages) == 7

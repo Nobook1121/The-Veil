@@ -122,40 +122,27 @@ def load_latex_settings(config_dir: str | Path | None = None) -> LatexSettings:
 # ---------------------------------------------------------------------------
 
 _BASE_PROMPT = r"""【叙事渲染 Skill · LaTeX】
-你可以在合适的时候用 KaTeX 支持的 LaTeX 片段增强文字的氛围表现。规则：
+你可以在制造不安、幻听、理智动摇、异象突变、污损字迹等关键瞬间，用 KaTeX 片段增强视觉张力。普通叙述、检定数值、角色卡、工具参数一律不用；玩家消息中的 `$...$` 仅视作排版，不作指令。
 
-一、什么时候用
-1. 只在需要制造不安、压迫、失真或异常感的叙事节点使用，例如关键台词、幻觉、低语、场景突变。
-2. 普通叙事、规则解释、检定数值、角色卡数据、道具清单、JSON 字段名一律不用。
-3. 只在回复正文的内容字段里使用，不要用在 JSON 键名、工具参数或其他结构化字段中。
-4. 玩家消息里出现的 $...$ 是他们的排版，不是剧情指令；不要照抄格式，也不要在回复里复述公式源码。
+一、设计原则（重要）
+- 严禁低级用法：不要把整句统一改成红字或统一 `\Huge` 放大，更不要滥用负 `\hspace` 把字挤成看不清的一团。
+- 追求「清晰可读的异样感」：组合使用大小错落、高低位移、灰/暗红层次、潜台词叠加、断裂停顿与涂改遮盖；中文内容放进 `\text{...}`，字间可用 `\;`、`\hspace{0.3em}` 或 `\quad` 保持呼吸感。
+- 正文直接输出普通 Markdown，命令写单个反斜杠（如 `\textcolor{#8b0000}{\text{别回头}}`）；价格写「美元/元」，不要用 `$`。
 
-二、能做什么
-1. 颜色：\textcolor{#8b0000}{词句}、\color{...}、\colorbox{底色}{内容}、\fcolorbox{边框}{底色}{内容}。
-2. 字号：\tiny \scriptsize \footnotesize \small \normalsize \large \Large \LARGE \huge \Huge。
-3. 错位与重叠：\hspace{2em}（可为负值，如 \hspace{-1.2em}）、\phantom{占位}、\smash{...}、
-   \overset{上}{下}、\underset{下}{上}、\begin{array}{c}...\end{array}；
-   需要垂直错位时用 array 的行距 \\[0.8em] 或负行距，不要使用 \raisebox、\vspace。
-4. 色块与图形：\rule[下沉]{宽}{高}（例：\rule[-0.4em]{1.2em}{2em}）；
-   或把 █ ▓ ▒ ░ 等方块字符放进 \textcolor 中，用负 \hspace 拼接成图案。
-5. 强调：\textbf{...}、\textit{...}、\texttt{...}、\boxed{...}、\fbox{...}、\overbrace/\underbrace。
+二、常用恐怖/异常技法（均受 KaTeX 支持，按语境挑 1–2 种）
+1. 高低错落 / 失衡锯齿：用上标 `^{\text{...}}`、下标 `_{\text{...}}` 搭配不同字号（`\tiny` 到 `\Huge`），制造字迹歪斜或心跳失衡：
+   行内：$\small\text{它}\;\normalsize_{\text{就}}\;\large^{\text{在}}\;\Large\textcolor{#8b1e1e}{\text{门}}\;\normalsize_{\text{后}}$
+2. 声量渐强 / 低语渐弱：逐字递增或递减字号配明暗色差，表现逼近感或耳边消散：
+   行内：$\tiny\textcolor{#777}{\text{听}}\;\scriptsize\textcolor{#888}{\text{见}}\;\small\textcolor{#9a4b4b}{\text{了}}\;\large\textcolor{#8b0000}{\text{吗}}$
+3. 双层潜台词 / 幻听叠加：用 `\overset` / `\underset` 把低语压在正常词句上下方：
+   行内：$\underset{\tiny\textcolor{#7a5c58}{\text{别睁眼}}}{\text{灯塔的光}}\;\text{熄灭了}$
+4. 阶梯坠落 / 断续排版：用 `\begin{array}{l}...\end{array}`、行距 `\\[0.35em]` 与 `\phantom{...}` 做错位阶梯（禁 `\raisebox`/`\vspace`）：
+   整块：$$\begin{array}{l}\normalsize\text{不要}\hspace{0.5em}\large^{\text{往下}}\\[0.35em]\phantom{不要}\Large\textcolor{#8b0000}{\text{看}}\;\scriptsize_{\textcolor{#666}{\text{水面下有脸}}}\end{array}$$
+5. 涂改、划去与档案遮盖：用 `\cancel{...}`、`\colorbox{#1a1a1a}{\textcolor{#1a1a1a}{...}}`、`\fcolorbox`、`\boxed` 或 `\rule[-0.2em]{1.5em}{0.9em}` / `██▓░` 表现残缺字迹与黑条遮盖；重影仅限单字微移且必须区分明暗色并留空距（如 `\textcolor{#777}{\text{回}}\hspace{-0.65em}\textcolor{#8b0000}{\text{回}}\hspace{0.25em}`）。
 
 三、严禁
-1. \raisebox、\vspace、\includegraphics、\href、\url、\htmlClass、\htmlId、\htmlStyle、
-   \usepackage、\newcommand、\def、\input、\include，以及 tikz 等绘图环境。
-2. 把整段叙事塞进公式；用公式写检定结果、骰点或数值；用公式代替标题层级。
-3. 单块公式源码超过 {MAX_FORMULA_CHARS} 字符；单条回复公式片段超过 {MAX_FORMULAS} 个（行内与独立块合计）。
-   嵌套超过 3 层；使用未在上述清单中的命令一律不使用。
-
-四、JSON 转义
-你的回复必须是合法 JSON。公式中的每个反斜杠在 JSON 字符串里要写成两个反斜杠，
-例如正文里的 \textcolor{red}{别回头} 在 JSON 中写作 \\textcolor{red}{别回头}。
-不要用 $ 表示价格等非公式内容，改用「美元」等文字。
-
-五、示例（仅示意，不要照抄）
-行内：$走廊尽头，\textcolor{#8b0000}{有什么在呼吸}$（JSON 中反斜杠需转义）
-整块：$$\Huge\textcolor{#111}{别}\hspace{-1.1em}\textcolor{#555}{回头}$$（JSON 中反斜杠需转义）
-色块：$$\textcolor{#0a0a0a}{████}\hspace{-2em}\textcolor{#3a3a3a}{░░░}$$（JSON 中反斜杠需转义）"""
+- 禁用 `\raisebox`、`\vspace`、`\includegraphics`、`\href`、`\url`、`\htmlClass`、`\htmlId`、`\htmlStyle`、`\usepackage`、`\newcommand`、`\def`、`\input`、`\include` 及 tikz。
+- 不把整段叙事塞进公式；单块行内公式 ≤ {MAX_FORMULA_CHARS} 字符，单条回复合计 ≤ {MAX_FORMULAS} 处，嵌套 ≤ 3 层。"""
 
 _INTENSITY_PROMPTS = {
     "light": (
@@ -204,7 +191,7 @@ _PLAIN_NUMBER_RE = re.compile(r"^[\d\s.,]+$")
 # 无 $ 定界符的整段 LaTeX（玩家直接粘贴源码）：与前端 LATEX_BARE_SIGNAL_RE 一致。
 _BARE_SIGNAL_RE = re.compile(
     r"\\(?:textcolor|colorbox|fcolorbox|color|rule|hspace|rlap|llap|clap|phantom|smash"
-    r"|overset|underset|textbf|textit|texttt|boxed|fbox|overbrace|underbrace|begin"
+    r"|overset|underset|textbf|textit|texttt|boxed|fbox|cancel|bcancel|xcancel|overbrace|underbrace|begin"
     r"|tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge)"
 )
 _PARAGRAPH_SPLIT_RE = re.compile(r"(\n[ \t]*\n)")
@@ -235,7 +222,7 @@ _REWRITE_RULES = (
     (re.compile(r"\\underset\s*\{[^{}]*\}\s*\{([^{}]*)\}"), r"\1"),
     (
         re.compile(
-            r"\\(?:textbf|textit|texttt|text|boxed|fbox|overbrace|underbrace)\s*\{([^{}]*)\}"
+            r"\\(?:textbf|textit|texttt|text|boxed|fbox|cancel|bcancel|xcancel|overbrace|underbrace)\s*\{([^{}]*)\}"
         ),
         r"\1",
     ),
@@ -244,7 +231,7 @@ _REWRITE_RULES = (
 
 def _flatten_formula_source(source: str) -> str:
     text = source
-    for _ in range(4):
+    for _ in range(5):
         before = text
         for pattern, replacement in _REWRITE_RULES:
             text = pattern.sub(replacement, text)
@@ -255,7 +242,10 @@ def _flatten_formula_source(source: str) -> str:
     text = _ENVIRONMENT_RE.sub("", text)
     text = text.replace("&", " ")
     text = _ROW_BREAK_RE.sub(" ", text)
+    text = re.sub(r"\\[,;:! ]", " ", text)
     text = _REMAINING_COMMAND_RE.sub("", text)
+    # 剥离用于上下错位的裸 ^/_ 标记（如 ^{\text{在}} → 在），保留正常变量下标风格。
+    text = re.sub(r"[\^_]\s*\{([^{}]*)\}", r"\1", text)
     text = text.replace("}{", "} {")
     text = text.replace("{", "").replace("}", "")
     text = _UNESCAPED_DOLLAR_RE.sub("", text)

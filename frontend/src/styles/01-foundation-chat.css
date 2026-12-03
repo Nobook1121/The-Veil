@@ -930,6 +930,110 @@ h1, h2, h3, h4, h5, h6 {
     background-color: var(--color-panel);
 }
 
+/* 发送对象切换胶囊（发给 KP / 玩家群聊）：双段并列避免单按钮语义歧义。 */
+.chat-target-switch {
+    display: inline-flex;
+    align-items: stretch;
+    flex: 0 0 auto;
+    padding: 3px;
+    gap: 2px;
+    background-color: var(--theme-bg-panel-muted);
+    border: 1px solid var(--theme-border-subtle);
+    border-right: 0;
+    user-select: none;
+}
+
+.chat-target-switch[hidden] {
+    display: none;
+}
+
+.chat-target-option {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: calc(var(--theme-radius-sm, 6px) - 2px);
+    background: transparent;
+    color: var(--theme-text-muted);
+    font-size: 0.78rem;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.chat-target-option:hover:not(:disabled):not(.is-active) {
+    color: var(--theme-text-primary);
+    background-color: color-mix(in srgb, var(--theme-text-primary) 7%, transparent);
+}
+
+.chat-target-option:focus-visible {
+    outline: 2px solid var(--theme-focus-ring);
+    outline-offset: -1px;
+}
+
+.chat-target-option:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.chat-target-option.is-kp.is-active {
+    background-color: var(--theme-accent-primary);
+    color: var(--theme-text-inverse, #fff);
+    box-shadow: 0 1px 4px color-mix(in srgb, var(--theme-accent-primary) 38%, transparent);
+}
+
+.chat-target-option.is-players.is-active {
+    background-color: var(--theme-bg-elevated, var(--theme-bg-panel));
+    color: var(--theme-text-primary);
+    border-color: var(--theme-border-strong, var(--theme-border-subtle));
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.chat-input[data-chat-target="kp"] #chatInput {
+    border-color: color-mix(in srgb, var(--theme-accent-primary) 46%, var(--theme-input-border, var(--theme-border-subtle)));
+}
+
+.chat-input[data-chat-target="kp"] #chatInput:focus {
+    border-color: var(--theme-accent-primary);
+    box-shadow: 0 0 0 0.2rem var(--theme-focus-ring);
+}
+
+.chat-input[data-chat-target="players"] #sendButton[data-chat-target="players"] {
+    background-color: var(--theme-bg-panel-muted);
+    border-color: var(--theme-border-strong, var(--theme-border-subtle));
+    color: var(--theme-text-primary);
+}
+
+.chat-input[data-chat-target="players"] #sendButton[data-chat-target="players"]:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--theme-text-primary) 10%, var(--theme-bg-panel-muted));
+    border-color: var(--theme-border-strong, var(--theme-border-subtle));
+    color: var(--theme-text-primary);
+}
+
+@media (max-width: 640px) {
+    .chat-target-option {
+        padding: 0 7px;
+        font-size: 0.74rem;
+        gap: 3px;
+    }
+
+    .chat-target-option span {
+        max-width: 4.5em;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .chat-target-option {
+        transition: none;
+    }
+}
+
 /* 输入区右侧的配乐 / 环境音开关：两个按钮独立开关，关闭态降低不透明度。 */
 .chat-input .immersive-audio-toggle {
     flex: 0 0 auto;
@@ -1474,6 +1578,28 @@ input[type="search"] {
 .message-ai-badge.is-player {
     background-color: color-mix(in srgb, var(--color-warning, #f0ad4e) 18%, transparent);
     color: var(--color-warning, #b26b00);
+}
+
+.message-target-badge {
+    flex: 0 0 auto;
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: 0.68rem;
+    font-weight: 600;
+    line-height: 1.55;
+    letter-spacing: 0.01em;
+}
+
+.message-target-badge.is-kp {
+    background-color: color-mix(in srgb, var(--theme-accent-primary) 15%, transparent);
+    color: var(--theme-accent-primary);
+    border: 1px solid color-mix(in srgb, var(--theme-accent-primary) 28%, transparent);
+}
+
+.message-target-badge.is-players {
+    background-color: color-mix(in srgb, var(--theme-text-muted) 14%, transparent);
+    color: var(--theme-text-muted);
+    border: 1px solid color-mix(in srgb, var(--theme-text-muted) 22%, transparent);
 }
 
 .home-room-member-card {

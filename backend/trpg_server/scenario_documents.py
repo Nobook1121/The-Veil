@@ -141,11 +141,126 @@ def _docx_document(raw: bytes, filename: str) -> ParsedDocument:
     return _text_document("\n".join(lines).encode("utf-8"), filename)
 
 
+_PDF_BULLET_ONLY_RE = re.compile(r"^\s*[\uf06c\uf0b7\uf0a7\uf0d8\uf0a8\u2022•●▪▫]+\s*$")
+_PDF_BULLET_PREFIX_RE = re.compile(r"^\s*[\uf06c\uf0b7\uf0a7\uf0d8\uf0a8\u2022•●▪▫]+\s*(.+)$")
+_PDF_PAGE_NUM_RE = re.compile(r"^[-—–\s]*(?:第\s*)?(\d{1,4})\s*(?:页)?[-—–\s]*$")
+_PDF_SENTENCE_END_CHARS = frozenset("。！？：；…!?：:;”」』】》)>]")
+_PDF_SHORT_LABEL_RE = re.compile(r"^[\u4e00-\u9fffA-Za-z0-9·・\s]{1,16}[：:]\s*\S")
+_PDF_STAT_LINE_RE = re.compile(r"(?:HP|MP|SAN|STR|CON|SIZ|DEX|APP|INT|POW|EDU|MOV|DB|护甲|理智|生命|伤害)\s*[：:]", re.I)
+
+
+def _is_pdf_page_number_line(line: str, page_number: int, total_pages: int) -> bool:
+    """只剥离位于页首/页尾的孤立页码，避免误删正文或怪物卡里的数字。"""
+    match = _PDF_PAGE_NUM_RE.match(line.strip())
+    if not match:
+        return False
+    value = int(match.group(1))
+    return 1 <= value <= max(total_pages + 6, page_number + 6)
+
+
+def _should_reflow_join(prev_line: str, next_line: str) -> bool:
+    """判断两行是否是 PDF 窄栏强制折断的同一句话（仅合并断行，不改任何文字）。"""
+    prev = prev_line.strip()
+    nxt = next_line.strip()
+    if not prev or not nxt:
+        return False
+    if len(prev) < 12:
+        return False
+    if prev[-1] in _PDF_SENTENCE_END_CHARS:
+        return False
+    if _heading(prev) or _heading(nxt):
+        return False
+    if _TOC_HEADING_RE.match(prev) or _TOC_HEADING_RE.match(nxt):
+        return False
+    if _TOC_LEADER_RE.search(prev) or _TOC_LEADER_RE.search(nxt):
+        return False
+    if nxt.startswith(("- ", "* ", "• ", "— ")):
+        return False
+    if _PDF_STAT_LINE_RE.search(prev) or _PDF_STAT_LINE_RE.search(nxt):
+        return False
+    # 脚注行（如「1 见压缩包中……」「2 面团」）与短独立标题（如「模组概述」「灯塔小屋」）绝不拼接。
+    if re.match(r"^\d{1,2}\s+\S", prev) and len(prev) <= 32:
+        return False
+    if len(nxt) <= 12 and nxt[-1] not in _PDF_SENTENCE_END_CHARS and not re.search(r"[，,、；;]", nxt):
+        return False
+    # 下一行若本身是简短标题或「标签：值」行，不强行拼到前一句末尾。
+    if _PDF_SHORT_LABEL_RE.match(nxt) and len(nxt) <= 32:
+        return False
+    # 只在 CJK 断行场景拼接，避免误拼英文诗歌/表格/代码行。
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", prev[-3:]) and re.search(r"[\u4e00-\u9fff0-9A-Za-z，。、；：！？）》」』”]", nxt[:3]))
+    return has_cjk
+
+
+def _normalize_pdf_page_text(text: str, page_number: int, total_pages: int) -> str:
+    """无损清洗单页 PDF 抽取文本：剥离页首/页尾孤立页码、归一项目符号、合并栏宽断行。"""
+    raw_lines = [line.rstrip() for line in text.splitlines()]
+    # 去掉页首与页尾的空行和孤立页码（最多检查边缘 2 行，绝不碰正文中间的纯数字）。
+    while raw_lines and not raw_lines[0].strip():
+        raw_lines.pop(0)
+    if raw_lines and _is_pdf_page_number_line(raw_lines[0], page_number, total_pages):
+        raw_lines.pop(0)
+    while raw_lines and not raw_lines[-1].strip():
+        raw_lines.pop()
+    if raw_lines and _is_pdf_page_number_line(raw_lines[-1], page_number, total_pages):
+        raw_lines.pop()
+
+    # 1. 归一私有区/符号项目符（\uf06c 等）：孤立符号行与紧随的正文行合成「- 正文」。
+    normalized: list[str] = []
+    pending_bullet = False
+    for raw in raw_lines:
+        stripped = raw.strip()
+        if not stripped:
+            if not pending_bullet:
+                normalized.append("")
+            continue
+        if _PDF_BULLET_ONLY_RE.match(stripped):
+            pending_bullet = True
+            continue
+        bullet_match = _PDF_BULLET_PREFIX_RE.match(stripped)
+        if bullet_match:
+            pending_bullet = False
+            normalized.append(f"- {bullet_match.group(1).strip()}")
+            continue
+        if pending_bullet:
+            pending_bullet = False
+            normalized.append(f"- {stripped}")
+        else:
+            normalized.append(stripped)
+
+    # 2. 合并被 PDF 栏宽硬折断的中文自然句，保留所有空行、标题、目录和条目边界。
+    reflowed: list[str] = []
+    for line in normalized:
+        if not line:
+            reflowed.append("")
+            continue
+        if reflowed and reflowed[-1] and _should_reflow_join(reflowed[-1], line):
+            reflowed[-1] = reflowed[-1] + line
+        else:
+            reflowed.append(line)
+    return "\n".join(reflowed).strip()
+
+
+def _join_pdf_pages(pages: list[str]) -> str:
+    """跨页拼接：如果上一页以未完的中文句子结尾、下一页以续句开头，无缝续接。"""
+    if not pages:
+        return ""
+    merged = pages[0]
+    for page in pages[1:]:
+        prev_lines = merged.splitlines()
+        next_lines = page.splitlines()
+        if prev_lines and next_lines and _should_reflow_join(prev_lines[-1], next_lines[0]):
+            merged = "\n".join(prev_lines[:-1] + [prev_lines[-1] + next_lines[0]] + next_lines[1:])
+        else:
+            merged = merged + "\n\n" + page
+    return merged
+
+
 def _pdf_document(raw: bytes, filename: str, ocr_provider=None) -> ParsedDocument:
     if fitz is None:
         raise ScenarioDocumentError("PDF support requires PyMuPDF")
     try:
         document = fitz.open(stream=raw, filetype="pdf")
+        total_pages = len(document)
         pages: list[str] = []
         blocks: list[DocumentBlock] = []
         for page_number, page in enumerate(document, 1):
@@ -159,16 +274,20 @@ def _pdf_document(raw: bytes, filename: str, ocr_provider=None) -> ParsedDocumen
                     text = ""
             if not text:
                 continue
-            pages.append(text)
-            for line in text.splitlines():
+            cleaned_page = _normalize_pdf_page_text(text, page_number, total_pages)
+            if not cleaned_page:
+                continue
+            pages.append(cleaned_page)
+            for line in cleaned_page.splitlines():
                 line = line.strip()
                 if line:
                     heading = _heading(line)
                     blocks.append(DocumentBlock(line, page_number, heading[0] if heading else None, []))
         if not "".join(pages).strip():
             raise ScenarioDocumentError("PDF appears scanned; OCR is required")
-        parsed = _text_document("\n\n".join(pages).encode("utf-8"), filename)
-        return ParsedDocument(filename, parsed.markdown, [DocumentBlock(b.text, blocks[i].page if i < len(blocks) else None, b.heading_level, b.chapter_path) for i, b in enumerate(parsed.blocks)], len(document))
+        joined = _join_pdf_pages(pages)
+        parsed = _text_document(joined.encode("utf-8"), filename)
+        return ParsedDocument(filename, parsed.markdown, [DocumentBlock(b.text, blocks[i].page if i < len(blocks) else None, b.heading_level, b.chapter_path) for i, b in enumerate(parsed.blocks)], total_pages)
     except ScenarioDocumentError:
         raise
     except Exception as exc:

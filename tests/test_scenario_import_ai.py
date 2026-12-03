@@ -487,3 +487,100 @@ def test_normalize_card_fields_defaults_weapon_damage() -> None:
     weapons = card["weapons"]
     assert [item["damage"] for item in weapons] == ["1D3", "1D3", "2D6"]
     assert weapons[2]["skill"] == "射击"
+
+
+def test_locate_exclusion_never_deletes_gameplay_lines_on_format_drift():
+    """复现《无光的灯塔》误删：模型想删孤立符号/页码却借用相邻检定行作 prefix，绝不能误删正文。"""
+    lines = [
+        "起点：波浪起伏的水面",
+        "守秘人此时应要求知识和侦查的联合检定。",
+        "",
+        "\uf06c",
+        "成功的知识检定会表明，这些废铁可能是一部分船体。",
+        "材料：无光3",
+        "目录",
+        "简介 ............ 5",
+    ]
+    # 场景 1：line_start=4（孤立符号）却借用了第 2 行的文字当 prefix -> 绝不能跳到第 2 行去删正文。
+    assert locate_exclusion(
+        lines,
+        {"prefix": "守秘人此时应要求知识和侦查的联合检定。", "line_start": 4, "line_end": 4, "category": "format"},
+        window_start=1,
+        window_end=len(lines),
+    ) is None
+    # 场景 2：材料引用被错标成 format -> 必须被玩法保护规则拦住。
+    assert locate_exclusion(
+        lines,
+        {"prefix": "材料：无光3", "line_start": 6, "line_end": 6, "category": "format"},
+        window_start=1,
+        window_end=len(lines),
+    ) is None
+    # 场景 3：真正的目录页仍能正常剔除。
+    toc = locate_exclusion(
+        lines,
+        {"prefix": "目录", "line_start": 7, "line_end": 8, "category": "toc", "reason": "目录"},
+        window_start=1,
+        window_end=len(lines),
+    )
+    assert toc is not None
+    assert (toc["line_start"], toc["line_end"]) == (7, 8)
+
+
+def test_request_json_rejects_mismatched_inner_object_and_salvages_truncated_modules():
+    """复现《无光的灯塔》segment 截断：外层 {"modules":[...]} 未闭合时不能误把内层子对象当整批结果返回。"""
+    truncated = (
+        '{"modules":['
+        '{"title":"导入","module_type":"opening","start_line":1,"end_line":3,"summary":"开场读白","visibility":"public"},'
+        '{"title":"波浪起伏的水面","module_type":"scene","start_line":4,"end_line":8,"summary":"沙坝废铁","visibility":"public"},'
+        '{"title":"熄灭的灯塔","module_type":"scene","start_line":9'
+    )
+    report = AnalysisReport()
+    data = _request_json(lambda _prompt: truncated, "prompt", report=report, stage="segment", attempts=2)
+    assert data is not None
+    assert data.get("partial") is True
+    assert len(data["modules"]) == 2
+    assert data["modules"][0]["title"] == "导入"
+    assert data["modules"][1]["title"] == "波浪起伏的水面"
+
+
+def test_segment_fallback_always_populates_content_and_slices_long_detail_batches():
+    """回归：兜底切分（TOC/标题/全篇）必须带 content，否则 _detail_batches 为空会直接炸 GraphGenerationError。"""
+    from trpg_server.scenario_import_ai import MAX_GRAPH_DETAIL_CHARS, segment_modules
+
+    doc = "\n".join(
+        [
+            "简介",
+            "这是模组简介正文。",
+            "导入",
+            "向玩家朗读或复述：",
+            "现在是1926年4月12日。",
+            "起点：波浪起伏的水面",
+            "一片漆黑中，调查员的划艇撞到了沙坝上的废铁。",
+            "结局",
+            "天亮后救援船赶到。",
+        ]
+    )
+    report = AnalysisReport()
+    # 模拟 AI 在 segment 阶段完全不可用（抛 EmptyAIResponse），走目录兜底。
+    def _always_empty(_prompt: str) -> str:
+        raise EmptyAIResponse("completion_tokens=8192")
+
+    modules = segment_modules(
+        doc,
+        _always_empty,
+        report,
+        toc_entries=["简介", "导入", "起点：波浪起伏的水面", "结局"],
+    )
+    assert [m["title"] for m in modules] == ["简介", "导入", "起点：波浪起伏的水面", "结局"]
+    assert modules[1]["module_type"] == "opening"
+    assert modules[3]["module_type"] == "ending"
+    assert all(m.get("content") for m in modules)
+
+    # 即便没有任何目录/标题退到「全篇」，也必须带 content 且能被 _detail_batches 切成多批。
+    huge = "守秘人笔记：灯塔看守人卡西迪藏匿了金币。\n" * 400
+    whole_modules = segment_modules(huge, _always_empty, AnalysisReport())
+    assert len(whole_modules) == 1
+    assert whole_modules[0]["content"]
+    batches = _detail_batches(whole_modules)
+    assert len(batches) >= 2
+    assert all(len(item["content"]) <= MAX_GRAPH_DETAIL_CHARS for batch in batches for item in batch)

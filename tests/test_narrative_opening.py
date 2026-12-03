@@ -253,3 +253,38 @@ def test_validate_reports_broken_start_config() -> None:
     codes = {issue.code for issue in report.issues}
     assert "start.unknown_location" in codes
     assert "start.missing_asset" in codes
+
+
+def test_read_aloud_opening_strips_heading_and_separates_kp_prep_instructions(tmp_path: Path) -> None:
+    """《无光的灯塔》导入模块：逐字保留盒装读白，剥掉标题，且把建卡/骰幸运的 KP 备忘隔离到 kp_truth。"""
+    scenario = {
+        "modules": [
+            {
+                "id": "module_013",
+                "module_type": "scene",
+                "title": "导入",
+                "content": (
+                    "导入\n"
+                    "向玩家朗读或复述：\n\n"
+                    "现在是1926 年四月十二日，晚上八点十五分左右。\n"
+                    "航标岛上，临近马萨诸塞州愚角，那照亮这片危险而多岩\n"
+                    "水域的灯塔，在大约十五分钟前熄灭了。\n\n"
+                    "如果要用预设调查员的话，应向玩家简单描述，让每人选择。\n"
+                    "别忘了让玩家骰幸运值（3D6*5），和调查员姓名一起写到人物卡上。\n"
+                    "现在你已经准备好开始冒险了。"
+                ),
+            }
+        ]
+    }
+    plan = begin_scenario(tmp_path / "room_beacon", _bundle(intro=[]), scenario)
+
+    assert plan.missing_intro is False
+    intro_text = "\n\n".join(plan.pack["public_intro"])
+    assert "导入" not in plan.pack["public_intro"]
+    assert "现在是1926 年四月十二日，晚上八点十五分左右。" in intro_text
+    assert "那照亮这片危险而多岩水域的灯塔，在大约十五分钟前熄灭了。" in intro_text
+    # KP 备忘绝不能泄露进玩家可见开场白。
+    assert "预设调查员" not in intro_text
+    assert "幸运值" not in intro_text
+    assert "预设调查员" in plan.pack["kp_truth"]
+    assert "幸运值" in plan.pack["kp_truth"]

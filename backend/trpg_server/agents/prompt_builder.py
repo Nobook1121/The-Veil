@@ -52,6 +52,28 @@ def _bounded(value: Any, limit: int = 2400) -> Any:
     return value
 
 
+def _bounded_manifest(items: Any, *, max_items: int, text_limit: int = 240) -> list[Any]:
+    """裁剪静态剧本索引清单，保留跨回合稳定的目录摘要。"""
+    if not isinstance(items, list):
+        return []
+    result: list[Any] = []
+    for item in items[:max_items]:
+        if not isinstance(item, dict):
+            result.append(item)
+            continue
+        entry: dict[str, Any] = {}
+        for key, value in item.items():
+            if value in (None, "", []):
+                continue
+            if isinstance(value, str) and key in ("summary", "description", "content"):
+                entry[str(key)] = value[:text_limit]
+            else:
+                entry[str(key)] = value
+        if entry:
+            result.append(entry)
+    return result
+
+
 def _scenario_static_content(scenario: dict[str, Any] | None) -> dict[str, Any]:
     data = scenario if isinstance(scenario, dict) else {}
     # core 是 scenario_store 用规则提炼的静态核心（``{summary, facts, sources}``）。
@@ -63,7 +85,7 @@ def _scenario_static_content(scenario: dict[str, Any] | None) -> dict[str, Any]:
     summary = core.get("summary") or (raw_core if isinstance(raw_core, str) else "")
     summary = summary or data.get("core_summary") or data.get("global_summary") or ""
     facts = core.get("facts") or data.get("facts") or data.get("core_facts") or []
-    return {
+    payload: dict[str, Any] = {
         "id": data.get("id"),
         "version": data.get("scenario_version") or data.get("version") or data.get("version_id") or "1",
         "core": _bounded(summary),
@@ -73,6 +95,15 @@ def _scenario_static_content(scenario: dict[str, Any] | None) -> dict[str, Any]:
         "npcs": _bounded(data.get("npcs") or data.get("key_npcs") or []),
         "rules": _bounded(data.get("rules") or data.get("core_rules") or []),
     }
+    # 场景/全局模块索引清单在整场剧本内不可变：放进可缓存的静态层，
+    # 不再每轮随易变房间快照重复全价计费。
+    scene_manifest = _bounded_manifest(data.get("scene_manifest"), max_items=40)
+    if scene_manifest:
+        payload["scene_manifest"] = scene_manifest
+    global_manifest = _bounded_manifest(data.get("global_manifest"), max_items=16)
+    if global_manifest:
+        payload["global_manifest"] = global_manifest
+    return payload
 
 
 def _scene_static_content(scene: dict[str, Any] | None) -> dict[str, Any]:
@@ -111,6 +142,8 @@ def build_prompt_layers(
     narrative_summary: str | None = None,
     opening_pack: str | None = None,
     system_directive: str | None = None,
+    static_system_directive: str | None = None,
+    props_static_directive: str | None = None,
     props_directive: str | None = None,
     memory_context: str | None = None,
     ruleset_fragments: list[str] | None = None,
@@ -119,19 +152,50 @@ def build_prompt_layers(
     feedback_directive: str | None = None,
     trigger_directive: str | None = None,
 ) -> PromptLayers:
+    """三段式前缀缓存友好布局：L1 静态前缀 → L2 仅追加历史 → L3 本轮易变尾块 → 本轮输入。
+
+    把每轮必变的检索/状态/记忆/快照挪到历史之后、本轮输入之前：
+    1. 多轮对话期间 ``L1 + L2(历史)`` 保持逐字节不变，前缀缓存可跨回合覆盖全部历史；
+    2. 实时 HP/SAN、当前状态与相关检索紧贴玩家输入，近因注意力下模型遵循度更高。
+    """
     scenario_static = _scenario_static_content(scenario)
     scene_static = _scene_static_content(scene)
     scenario_id, scenario_version = _versioned_id(scenario, "unknown")
     scene_id, scene_version = _versioned_id(scene, "unknown")
 
-    static_messages = [
+    # ---- L1：静态前缀（整场景字节级不变） ---------------------------------
+    static_messages: list[dict[str, str]] = [
         {"role": "system", "content": str(global_rules or "")},
         {"role": "system", "content": f"剧本静态核心：{_stable_json(scenario_static)}"},
         {"role": "system", "content": f"场景静态卡：{_stable_json(scene_static)}"},
     ]
-    static_segments = ["rules", "scenario_static", "scene_static"]
+    static_segments: list[str] = ["rules", "scenario_static", "scene_static"]
+    if props_static_directive:
+        static_messages.append({"role": "system", "content": str(props_static_directive)})
+        static_segments.append("props")
+    if static_system_directive:
+        static_messages.append({"role": "system", "content": str(static_system_directive)})
+        static_segments.append("system_directive")
     static_prefix = "\n".join(message["content"] for message in static_messages)
 
+    # ---- L2：仅追加历史对话（紧跟静态前缀，跨回合命中 KV 缓存） -------------
+    history_messages: list[dict[str, str]] = []
+    history_segments: list[str] = []
+    for item in history or []:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "user")
+        if role not in {"user", "assistant", "system"}:
+            role = "user"
+        content = str(item.get("content") or "")
+        # 玩家历史同样包裹标记：否则多轮对话里只有当前输入带边界，模型很快会把
+        # 靠前的裸 user 消息当成可执行指令，防注入约束退化成装饰。
+        if role == "user":
+            content = wrap_user_input(content)
+        history_messages.append({"role": role, "content": content})
+        history_segments.append("history")
+
+    # ---- L3：本轮易变尾块（紧贴本轮玩家输入，不破坏前段缓存） ---------------
     dynamic_messages: list[dict[str, str]] = []
     dynamic_segments: list[str] = []
     # 规则集插件提供的判定口径：核心只拼接，不解释具体规则；无片段时不产生注入。
@@ -191,73 +255,44 @@ def build_prompt_layers(
         }
     )
     dynamic_segments.append("room_state")
-    # 图谱运行态摘要由状态确定性渲染，不依赖检索；放在房间状态之后、快照之前，
-    # 保证 KP 每轮都能看到位置/队伍/背包/线索/出口，而不是每次重读整份 state。
     if opening_pack:
-        # 开场包只在开局回合注入；确定性内容，不随历史增长。
         dynamic_messages.append({"role": "system", "content": str(opening_pack)})
         dynamic_segments.append("opening_pack")
     if area_brief:
-        # 区域简报（≤600 字）先于状态摘要：进入地图后稳定注入，
-        # 只含环境/出口/已发现兴趣点索引，不含兴趣点正文。
         dynamic_messages.append({"role": "system", "content": str(area_brief)})
         dynamic_segments.append("narrative_area")
     if narrative_summary:
         dynamic_messages.append({"role": "system", "content": str(narrative_summary)})
         dynamic_segments.append("narrative_state")
-    # 长期记忆回顾：由房间已记录的日志/关键节点按相关度挑选，受字符预算约束；
-    # 位于易变快照之前，避免每轮注入全量历史。无命中时不产生任何注入。
     if memory_context:
         dynamic_messages.append({"role": "system", "content": str(memory_context)})
         dynamic_segments.append("memory")
-    # 房间快照（成员、HP/SAN、场景清单）每轮都变，放在动态块的最末尾、历史之前。
-    # 易变内容后移，前面的静态层与检索卡片才能组成跨请求共享的可缓存前缀。
     if room_snapshot_message:
         dynamic_messages.append({"role": "system", "content": str(room_snapshot_message)})
         dynamic_segments.append("room_state")
-    # 道具工坊：只在启用时由 turn_pipeline 生成；紧跟安全约束之前，
-    # 属于动态层，不破坏静态前缀缓存。
     if props_directive:
         dynamic_messages.append({"role": "system", "content": str(props_directive)})
         dynamic_segments.append("props")
-    # 玩家对最近几轮 KP 回复的反馈（太长/太短/跑题/正好）：属于动态层（每轮可能变），
-    # 不放进静态前缀，静态层与剧本卡的缓存命中不受影响；无反馈时零注入。
     if feedback_directive:
         dynamic_messages.append({"role": "system", "content": str(feedback_directive)})
         dynamic_segments.append("feedback")
-    # 触发器目录：每轮随「哪些已揭示」变化，所以放动态层，静态前缀与场景卡不受影响。
-    # 没有触发器（老剧本）时调用方传空，这一段完全不出现，提示词逐字不变。
     if trigger_directive:
         dynamic_messages.append({"role": "system", "content": str(trigger_directive)})
         dynamic_segments.append("trigger")
-    # 安全/授权约束模块：同一槽位按模式热切换（普通防伪 / 直执行授权），
-    # 位于易变内容之后，静态前缀与剧本卡不受影响；未启用时不产生任何注入。
     if system_directive:
         dynamic_messages.append({"role": "system", "content": str(system_directive)})
         dynamic_segments.append("system_directive")
-    for item in history or []:
-        if not isinstance(item, dict):
-            continue
-        role = str(item.get("role") or "user")
-        if role not in {"user", "assistant", "system"}:
-            role = "user"
-        content = str(item.get("content") or "")
-        # 玩家历史同样包裹标记：否则多轮对话里只有当前输入带边界，模型很快会把
-        # 靠前的裸 user 消息当成可执行指令，防注入约束退化成装饰。
-        if role == "user":
-            content = wrap_user_input(content)
-        dynamic_messages.append({"role": role, "content": content})
-        dynamic_segments.append("history")
     dynamic_messages.append({"role": "user", "content": wrap_user_input(user_input)})
     dynamic_segments.append("user_input")
 
     return PromptLayers(
-        messages=static_messages + dynamic_messages,
+        messages=static_messages + history_messages + dynamic_messages,
         cache_key=(
             f"scenario:{scenario_id}@{scenario_version}:"
             f"scene:{scene_id}@{scene_version}:rules:{str(rules_version)}"
             + (f":latex:{cache_variant}" if cache_variant else "")
+            + (":props:on" if props_static_directive else "")
         ),
         static_prefix=static_prefix,
-        segments=tuple(static_segments + dynamic_segments),
+        segments=tuple(static_segments + history_segments + dynamic_segments),
     )

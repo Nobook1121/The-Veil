@@ -48,14 +48,11 @@ body.theme-coc {
     --theme-dice-accent: #dcb877;
     --theme-dice-table-text: #f3ead2;
 
-    /* 聊天面板不透明度：由「个人设置 → 网站设置」调节，默认值保证底部触手 / 法阵仍能透出来。 */
+    /* 聊天面板不透明度：默认沿用原版通透比例，让底部触手 / 法阵清晰透出。 */
     --theme-chat-alpha: 0.6;
     --theme-chat-panel-alpha: 0.75;
-    /* 左右侧栏不透明度：同样在个人设置里单独调节；左侧默认更透，让左侧的触手能透出来。 */
     --theme-sidebar-alpha: 0.5;
     --theme-rail-alpha: 0.7;
-    /* 世界意志遮罩：半透明 + 背景模糊。由「个人设置 → 网站设置」调节，
-       默认值让背后的深渊场景隐约可见，同时保证弹窗文字对比度。 */
     --theme-veil-alpha: 0.55;
     --theme-veil-blur: 10px;
     --theme-chat-other-bg: rgba(20, 17, 25, var(--theme-chat-alpha));
@@ -125,11 +122,8 @@ body.theme-coc {
     --abyss-bone: #e9e1cf;
     --abyss-bone-soft: rgba(233, 225, 207, 0.14);
 
-    /* 深海噪声颗粒：分辨率无关的无缝 SVG 噪声，避免大面积纯色发闷 */
-    --theme-abyss-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch' seed='9'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23n)' opacity='0.32'/%3E%3C/svg%3E");
-    /* 全屏颗粒专用：极低不透明度。颗粒层叠在透明的暗角层上时，混合模式对
-       透明底退化为普通叠加，若沿用面板用的高不透明度噪声，会把整屏提亮成灰雾。 */
-    --theme-abyss-grain-fine: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch' seed='17'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23n)' opacity='0.12'/%3E%3C/svg%3E");
+    /* 离屏预烘焙静态铜版画肌理 PNG（由 abyss/fx.ts 一次性生成注入，零实时 SVG feTurbulence） */
+    --theme-abyss-grain: none;
 
     /* 旧别名同步：确保使用 --color-* 的既有组件自动继承新配色 */
     --color-bg: var(--theme-bg-page);
@@ -164,7 +158,55 @@ body.theme-coc {
     background-size: cover;
 }
 
-/* —— 背景层 1：暗角 + 深海颗粒 —— */
+/* —— 精简模式覆盖：黑曜石高可读面板与克制静止景深 —— */
+body.theme-coc.theme-fx-simplified {
+    --theme-bg-page: #06070c;
+    --theme-bg-page-layer: #0a0912;
+    --theme-bg-panel: rgba(14, 12, 20, 0.90);
+    --theme-bg-panel-muted: rgba(20, 17, 27, 0.92);
+    --theme-bg-elevated: rgba(20, 17, 26, 0.96);
+
+    --theme-text-primary: #ece4d3;
+    --theme-text-secondary: #c5baa4;
+    --theme-text-muted: #988e7c;
+    --theme-text-link: #ddbd7e;
+
+    --theme-border-subtle: rgba(200, 164, 94, 0.18);
+    --theme-border-strong: rgba(224, 192, 130, 0.42);
+    --theme-focus-ring: rgba(200, 164, 94, 0.32);
+
+    --theme-accent-primary: #c8a45e;
+    --theme-accent-secondary: #a8443d;
+    --theme-accent-soft: rgba(200, 164, 94, 0.12);
+    --theme-danger: #d46258;
+    --theme-danger-soft: rgba(212, 98, 88, 0.14);
+    --theme-dice-table: #0a0810;
+
+    --theme-chat-alpha: 0.78;
+    --theme-chat-panel-alpha: 0.88;
+    --theme-sidebar-alpha: 0.76;
+    --theme-rail-alpha: 0.82;
+    --theme-veil-alpha: 0.58;
+    --theme-chat-other-bg: rgba(16, 14, 22, var(--theme-chat-alpha));
+    --theme-chat-player-bg: rgba(74, 34, 38, calc(var(--theme-chat-alpha) + 0.08));
+    --theme-chat-player-text: #f4eadc;
+    --theme-chat-kp-bg: rgba(21, 18, 30, calc(var(--theme-chat-alpha) + 0.08));
+    --theme-chat-kp-text: #ece4d3;
+    --theme-chat-dice-bg: rgba(34, 27, 18, calc(var(--theme-chat-alpha) + 0.08));
+    --theme-chat-dice-text: #f3e6c8;
+
+    --abyss-brass: #c8a45e;
+    --abyss-brass-light: #e2c484;
+    --abyss-brass-soft: rgba(200, 164, 94, 0.16);
+    --abyss-oxblood: #a8443d;
+    --abyss-oxblood-soft: rgba(168, 68, 61, 0.16);
+    --abyss-plum: #6c598a;
+    --abyss-plum-soft: rgba(108, 89, 138, 0.14);
+    --abyss-bone: #ece4d3;
+    --abyss-bone-soft: rgba(236, 228, 211, 0.14);
+}
+
+/* —— 背景层 1：暗角 + 一次性离屏铜版颗粒 —— */
 body.theme-coc::before {
     content: "";
     position: fixed;
@@ -173,13 +215,18 @@ body.theme-coc::before {
     pointer-events: none;
     background-image:
         radial-gradient(ellipse 72% 60% at 50% 42%, transparent 34%, rgba(0, 0, 0, 0.62) 100%),
-        var(--theme-abyss-grain-fine);
-    background-size: cover, 240px 240px;
+        var(--theme-abyss-grain);
+    background-size: cover, 160px 160px;
     background-repeat: no-repeat, repeat;
-    background-blend-mode: normal, overlay;
 }
 
-/* —— 背景层 2：缓慢漂移的水下焦散光斑 —— */
+body.theme-coc.theme-fx-simplified::before {
+    background-image:
+        radial-gradient(ellipse 74% 62% at 50% 42%, transparent 34%, rgba(0, 0, 0, 0.66) 100%),
+        var(--theme-abyss-grain);
+}
+
+/* —— 背景层 2：默认缓慢漂移水下焦散光斑；精简模式切换为静止深海景深微光 —— */
 body.theme-coc::after {
     content: "";
     position: fixed;
@@ -192,6 +239,7 @@ body.theme-coc::after {
         radial-gradient(ellipse 40% 30% at 18% 78%, rgba(176, 74, 66, 0.04), transparent 74%);
     animation: abyssCaustics 42s ease-in-out infinite alternate;
     will-change: transform, opacity;
+    transition: opacity 0.45s ease;
 }
 
 @keyframes abyssCaustics {
@@ -203,6 +251,25 @@ body.theme-coc::after {
         transform: translate3d(2.5%, 1.8%, 0) scale(1.08);
         opacity: 1;
     }
+}
+
+body.theme-coc.theme-fx-simplified::after {
+    inset: 0;
+    background-image:
+        radial-gradient(ellipse 40% 30% at 26% 18%, rgba(200, 164, 94, 0.04), transparent 72%),
+        radial-gradient(ellipse 36% 28% at 76% 64%, rgba(78, 118, 122, 0.045), transparent 74%),
+        radial-gradient(ellipse 42% 32% at 18% 82%, rgba(168, 68, 61, 0.035), transparent 76%);
+    animation: none;
+    will-change: auto;
+}
+
+/* SAN 损失 / 疯狂 / 大失败时的渊墨暗角收紧（static 与 reduced-motion 下同样可用） */
+body.theme-coc[data-fx-pulse="fumble"]::after,
+body.theme-coc[data-fx-pulse="san_loss"]::after,
+body.theme-coc[data-fx-pulse="madness"]::after {
+    background-image:
+        radial-gradient(ellipse 56% 48% at 50% 46%, transparent 32%, rgba(2, 2, 6, 0.62) 100%),
+        radial-gradient(ellipse 42% 34% at 50% 44%, rgba(168, 68, 61, 0.08), transparent 70%);
 }
 
 /* —— WebGL 体积氛围层：体积雾 / 光柱 / 焦散 / 暗角 / 颗粒 ——

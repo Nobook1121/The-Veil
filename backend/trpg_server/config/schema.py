@@ -72,11 +72,10 @@ class AIRuntimeConfig:
     ai_request_log_mode: str = "all"
     # 保留天数（1-30）：进程内首次写入时清理更早的 *.jsonl。
     ai_request_log_retention_days: int = 7
-    # 所有平台的「最大输出 token」默认值。开启约束时，未在请求模板里自行声明的请求
-    # 一律按此值下发 max_tokens；模板里显式写了 max_tokens 的则以模板为准。
-    # 默认取一个足够宽裕的值，避免用压缩输出预算的方式省 token（那样容易截断回复或挤空
-    # 推理正文）；探针/连通性测试始终使用极小值，不受此影响。
-    constrain_max_tokens: bool = True
+    # 所有平台的「最大输出 token」策略：默认不限制（不下发 max_tokens，把输出上限交给
+    # 平台自身，避免推理模型因思考过程撞死上限而截断正文）；仅当管理员显式开启开关或在
+    # 请求模板里声明时才下发 max_tokens。探针/连通性测试始终使用极小值，不受此影响。
+    constrain_max_tokens: bool = False
     max_tokens: int = 16384
     # 是否把每次请求的提示词按分段估算 token 并记入用量日志，供成本归因与仪表盘展示。
     record_prompt_segments: bool = True
@@ -127,8 +126,8 @@ class AIRuntimeConfig:
     # 长期记忆巩固：从房间事件日志/AI 记忆/关键节点/对话归档中按相关性挑选少量回顾，
     # 每轮注入受字符预算约束，不注入全量历史。预算为 0 表示关闭注入。
     memory_enabled: bool = True
-    memory_inject_budget_chars: int = 800
-    memory_inject_max_items: int = 6
+    memory_inject_budget_chars: int = 1600
+    memory_inject_max_items: int = 8
 
 
 _AI_DEFAULTS = AIRuntimeConfig()

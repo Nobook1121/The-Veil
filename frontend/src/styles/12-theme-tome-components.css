@@ -1,0 +1,606 @@
+/* ==========================================================================
+   「羊皮纸·秘典」主题 — 组件视觉层（原版经典暖古籍 + 精简模式书房手稿）
+   - 默认（body.theme-tome）：完整沿用改之前的羊皮纸卷边面板、砖红主按钮、描金侧栏与自然排版；
+   - 精简模式（body.theme-tome.theme-fx-simplified）：深鞣皮革书脊 + 书签选中条、KP 烫金插页、
+     钢笔便签玩家卡与火漆印章检定卡；
+   - 全界面零 backdrop-filter、零实时 SVG 滤镜。
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   默认原版：纸片面板 + 边角卷曲阴影
+   -------------------------------------------------------------------------- */
+body.theme-tome .card,
+body.theme-tome .modal-content,
+body.theme-tome .tool-panel {
+    background-color: var(--theme-bg-panel);
+    background-image: var(--theme-tome-grain);
+    background-size: 160px 160px;
+    background-blend-mode: soft-light;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--theme-radius-md);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.55),
+        inset 0 -1px 0 rgba(150, 120, 74, 0.12),
+        0 18px 30px -22px rgba(86, 60, 28, 0.62),
+        -7px 11px 20px -18px rgba(86, 60, 28, 0.5),
+        0 4px 10px -6px rgba(86, 60, 28, 0.34);
+}
+
+/* --------------------------------------------------------------------------
+   默认原版：平铺展开的羊皮纸片按钮 + 砖红主按钮
+   -------------------------------------------------------------------------- */
+body.theme-tome .btn {
+    position: relative;
+    border: 1px solid rgba(138, 106, 58, 0.42);
+    border-radius: var(--theme-radius-sm);
+    color: #3c2b1e;
+    text-shadow: 0 1px 0 rgba(255, 255, 255, 0.5);
+    background-color: #f4e8cd;
+    background-image:
+        var(--theme-tome-grain),
+        linear-gradient(180deg, #fdf9ee, #f2e7cd 58%, #e7d6b4);
+    background-repeat: repeat, no-repeat;
+    background-size: 160px 160px, 100% 100%;
+    background-blend-mode: soft-light, normal;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.68),
+        inset 0 -2px 6px rgba(122, 90, 46, 0.16),
+        0 6px 13px -9px rgba(86, 60, 28, 0.66),
+        0 1px 2px rgba(86, 60, 28, 0.28);
+    transition: transform 0.2s ease, box-shadow 0.2s ease, filter 0.2s ease, background-color 0.2s ease;
+}
+
+body.theme-tome .btn:not(:disabled):hover {
+    transform: translateY(-1px);
+    color: #3c2b1e;
+    background-color: #f9f0dd;
+    filter: saturate(1.02) brightness(1.015);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.76),
+        inset 0 -2px 7px rgba(122, 90, 46, 0.18),
+        0 11px 20px -12px rgba(86, 60, 28, 0.7),
+        0 2px 4px rgba(86, 60, 28, 0.3);
+}
+
+body.theme-tome .btn:not(:disabled):active {
+    transform: translateY(0) scale(0.99);
+    box-shadow: inset 0 2px 7px rgba(86, 60, 28, 0.34);
+}
+
+body.theme-tome .btn-primary {
+    color: #fdf7e8;
+    border-color: rgba(92, 40, 24, 0.55);
+    text-shadow: 0 1px 1px rgba(60, 20, 10, 0.4);
+    background-color: #a6543c;
+    background-image:
+        var(--theme-tome-grain),
+        linear-gradient(180deg, #bf6a4d, #a0503a 58%, #8a442f);
+    background-repeat: repeat, no-repeat;
+    background-size: 160px 160px, 100% 100%;
+    background-blend-mode: soft-light, normal;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 214, 182, 0.3),
+        inset 0 -2px 7px rgba(58, 22, 12, 0.28),
+        0 8px 16px -9px rgba(92, 36, 22, 0.72),
+        0 1px 2px rgba(92, 36, 22, 0.32);
+}
+
+body.theme-tome .btn-primary:not(:disabled):hover,
+body.theme-tome .btn-primary:not(:disabled):focus {
+    color: #fffaf0;
+    border-color: rgba(112, 46, 28, 0.72);
+    background-image:
+        var(--theme-tome-grain),
+        linear-gradient(180deg, #cb7456, #ab563e 58%, #914730);
+}
+
+body.theme-tome .btn-outline-primary { --tome-outline-color: var(--theme-accent-primary); }
+body.theme-tome .btn-outline-secondary { --tome-outline-color: var(--theme-text-secondary); }
+body.theme-tome .btn-outline-success { --tome-outline-color: var(--theme-success); }
+body.theme-tome .btn-outline-warning { --tome-outline-color: var(--theme-warning); }
+body.theme-tome .btn-outline-danger { --tome-outline-color: var(--theme-danger); }
+
+body.theme-tome .btn-outline-primary,
+body.theme-tome .btn-outline-secondary,
+body.theme-tome .btn-outline-success,
+body.theme-tome .btn-outline-warning,
+body.theme-tome .btn-outline-danger {
+    color: var(--tome-outline-color);
+    text-shadow: none;
+    border-color: color-mix(in srgb, var(--tome-outline-color) 62%, transparent);
+    background-color: rgba(253, 249, 238, 0.62);
+    background-image: var(--theme-tome-grain);
+    background-repeat: repeat;
+    background-size: 160px 160px;
+    background-blend-mode: soft-light;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.5),
+        0 3px 8px -6px rgba(86, 60, 28, 0.55);
+}
+
+body.theme-tome .btn-outline-primary:not(:disabled):hover,
+body.theme-tome .btn-outline-secondary:not(:disabled):hover,
+body.theme-tome .btn-outline-success:not(:disabled):hover,
+body.theme-tome .btn-outline-warning:not(:disabled):hover,
+body.theme-tome .btn-outline-danger:not(:disabled):hover {
+    color: var(--tome-outline-color);
+    border-color: color-mix(in srgb, var(--tome-outline-color) 88%, transparent);
+    background-color: rgba(253, 249, 238, 0.8);
+}
+
+/* --------------------------------------------------------------------------
+   默认原版：古籍标题、侧栏描金与对话对象切换器
+   -------------------------------------------------------------------------- */
+body.theme-tome .page-command-header h2,
+body.theme-tome .character-command-header h2,
+body.theme-tome .sidebar-title {
+    letter-spacing: 0.02em;
+}
+
+body.theme-tome .page-command-header h2::after,
+body.theme-tome .character-command-header h2::after {
+    content: "";
+    display: block;
+    width: 68px;
+    height: 2px;
+    margin-top: 10px;
+    border-radius: 2px;
+    background: linear-gradient(90deg, var(--theme-accent-primary), transparent);
+}
+
+body.theme-tome .page-kicker,
+body.theme-tome .character-kicker {
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--theme-accent-primary);
+}
+
+body.theme-tome .markdown-body {
+    line-height: 1.78;
+    letter-spacing: 0.004em;
+}
+
+body.theme-tome .markdown-body h1,
+body.theme-tome .markdown-body h2,
+body.theme-tome .markdown-body h3 {
+    letter-spacing: 0.015em;
+}
+
+body.theme-tome #sidebar .nav-link.active,
+body.theme-tome #sidebar .dropdown-btn.active {
+    border-left-color: var(--theme-accent-secondary);
+}
+
+body.theme-tome .chat-target-switch {
+    background-color: #ece0c7;
+    border-color: var(--theme-border-strong);
+}
+
+body.theme-tome .chat-target-option.is-kp.is-active {
+    background-color: #a6543c;
+    background-image: linear-gradient(180deg, #bf6a4d, #9b4b35);
+    color: #fdf7e8;
+    text-shadow: 0 1px 1px rgba(48, 16, 8, 0.35);
+}
+
+body.theme-tome .chat-target-option.is-players.is-active {
+    background-color: #faf4e6;
+    border-color: var(--theme-border-strong);
+    color: var(--theme-text-primary);
+}
+
+body.theme-tome .dice-verdict.success {
+    color: var(--theme-success);
+    font-weight: 700;
+}
+
+body.theme-tome .dice-verdict.failure {
+    color: var(--theme-danger);
+    font-weight: 700;
+}
+
+/* ==========================================================================
+   精简模式（body.theme-tome.theme-fx-simplified）
+   深鞣皮革装订书脊、KP 手抄插页、钢笔便签与绛红火漆印章
+   ========================================================================== */
+body.theme-tome.theme-fx-simplified #sidebar {
+    background-color: var(--theme-sidebar-bg);
+    background-image:
+        linear-gradient(90deg, rgba(0, 0, 0, 0.26) 0%, transparent 12%, transparent 86%, rgba(0, 0, 0, 0.32) 100%),
+        linear-gradient(180deg, rgba(184, 136, 59, 0.1), transparent 22%, transparent 82%, rgba(0, 0, 0, 0.22)),
+        var(--theme-tome-grain);
+    background-size: 100% 100%, 100% 100%, 160px 160px;
+    border-right: 1px solid rgba(184, 136, 59, 0.36);
+    box-shadow:
+        inset -3px 0 0 rgba(212, 168, 93, 0.14),
+        inset -8px 0 14px -8px rgba(0, 0, 0, 0.55),
+        8px 0 24px -16px rgba(32, 20, 10, 0.55);
+}
+
+body.theme-tome.theme-fx-simplified #sidebar::after {
+    content: "";
+    position: absolute;
+    top: 14px;
+    right: 6px;
+    bottom: 14px;
+    width: 1px;
+    background: linear-gradient(
+        180deg,
+        transparent,
+        rgba(212, 168, 93, 0.42) 14%,
+        rgba(212, 168, 93, 0.16) 50%,
+        rgba(212, 168, 93, 0.42) 86%,
+        transparent
+    );
+    pointer-events: none;
+}
+
+body.theme-tome.theme-fx-simplified .sidebar-title {
+    color: #f6e7c8;
+    font-family: var(--theme-font-family-display);
+    letter-spacing: 0.08em;
+    text-shadow: 0 1px 2px rgba(18, 10, 4, 0.65);
+}
+
+body.theme-tome.theme-fx-simplified #sidebar .nav-link,
+body.theme-tome.theme-fx-simplified #sidebar .dropdown-btn {
+    position: relative;
+    margin: 3px 10px 3px 8px;
+    border-left: 0 solid transparent;
+    border-radius: 4px;
+    color: var(--theme-sidebar-text);
+    transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+body.theme-tome.theme-fx-simplified #sidebar .nav-link:hover,
+body.theme-tome.theme-fx-simplified #sidebar .dropdown-btn:hover {
+    color: var(--theme-sidebar-text-active);
+    background-color: var(--theme-sidebar-hover-bg);
+}
+
+body.theme-tome.theme-fx-simplified #sidebar .nav-link.active,
+body.theme-tome.theme-fx-simplified #sidebar .dropdown-btn.active {
+    color: var(--theme-sidebar-text-active);
+    background-color: var(--theme-sidebar-active-bg);
+    background-image: linear-gradient(90deg, rgba(158, 59, 46, 0.42), rgba(184, 136, 59, 0.18) 65%, transparent);
+    border-left: 3px solid var(--tome-gold);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 236, 196, 0.18),
+        inset 0 -1px 0 rgba(0, 0, 0, 0.28),
+        0 4px 12px -6px rgba(0, 0, 0, 0.55);
+}
+
+body.theme-tome.theme-fx-simplified #sidebar .nav-link.active::after {
+    content: "✦";
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 9px;
+    color: var(--tome-gold);
+    opacity: 0.85;
+    pointer-events: none;
+}
+
+body.theme-tome.theme-fx-simplified .card,
+body.theme-tome.theme-fx-simplified .modal-content,
+body.theme-tome.theme-fx-simplified .tool-panel,
+body.theme-tome.theme-fx-simplified .character-inspector,
+body.theme-tome.theme-fx-simplified .character-detail-band,
+body.theme-tome.theme-fx-simplified .home-room-members,
+body.theme-tome.theme-fx-simplified .auth-modal-content,
+body.theme-tome.theme-fx-simplified .user-card-popover,
+body.theme-tome.theme-fx-simplified .profile-panel-section,
+body.theme-tome.theme-fx-simplified .profile-settings-sidebar {
+    background-color: var(--theme-bg-panel);
+    background-image:
+        linear-gradient(180deg, rgba(255, 252, 240, 0.36), transparent 28%),
+        var(--theme-tome-grain);
+    background-size: 100% 100%, 160px 160px;
+    background-repeat: no-repeat, repeat;
+    background-blend-mode: normal;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--theme-radius-md);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.52),
+        inset 0 -1px 0 rgba(138, 104, 58, 0.14),
+        0 14px 28px -20px rgba(74, 50, 22, 0.45),
+        0 2px 6px -3px rgba(74, 50, 22, 0.22);
+}
+
+body.theme-tome.theme-fx-simplified .page-command-header h2,
+body.theme-tome.theme-fx-simplified .character-command-header h2 {
+    font-family: var(--theme-font-family-display);
+    letter-spacing: 0.04em;
+    color: var(--theme-text-primary);
+}
+
+body.theme-tome.theme-fx-simplified .page-command-header h2::after,
+body.theme-tome.theme-fx-simplified .character-command-header h2::after {
+    width: 96px;
+    background: linear-gradient(90deg, var(--tome-wax), var(--tome-gold) 52%, transparent);
+}
+
+body.theme-tome.theme-fx-simplified .page-kicker,
+body.theme-tome.theme-fx-simplified .character-kicker {
+    letter-spacing: 0.16em;
+    font-weight: 600;
+}
+
+body.theme-tome.theme-fx-simplified .markdown-body {
+    line-height: 1.8;
+    letter-spacing: 0.005em;
+}
+
+body.theme-tome.theme-fx-simplified .markdown-body h1,
+body.theme-tome.theme-fx-simplified .markdown-body h2,
+body.theme-tome.theme-fx-simplified .markdown-body h3 {
+    font-family: var(--theme-font-family-display);
+    letter-spacing: 0.02em;
+}
+
+body.theme-tome.theme-fx-simplified .markdown-body blockquote {
+    border-left: 3px solid var(--tome-gold);
+    background: rgba(184, 136, 59, 0.08);
+    padding: 6px 12px;
+    border-radius: 0 6px 6px 0;
+}
+
+body.theme-tome.theme-fx-simplified .chat-input {
+    background-color: var(--theme-bg-panel);
+    background-image:
+        linear-gradient(180deg, rgba(184, 136, 59, 0.06), transparent 40%),
+        var(--theme-tome-grain);
+    background-size: 100% 100%, 160px 160px;
+    border-top: 1px solid var(--theme-border-strong);
+    box-shadow: 0 -10px 24px -18px rgba(72, 48, 22, 0.3);
+}
+
+body.theme-tome.theme-fx-simplified .chat-target-switch {
+    background-color: var(--theme-bg-panel-muted);
+}
+
+body.theme-tome.theme-fx-simplified .chat-target-option.is-kp.is-active {
+    background-color: var(--tome-wax);
+    background-image: linear-gradient(180deg, #b84a39, var(--tome-wax));
+}
+
+body.theme-tome.theme-fx-simplified .chat-target-option.is-players.is-active {
+    background-color: var(--theme-bg-elevated);
+}
+
+body.theme-tome.theme-fx-simplified .message.kp-message .message-content {
+    position: relative;
+    background-color: var(--theme-chat-kp-bg);
+    background-image:
+        linear-gradient(180deg, rgba(184, 136, 59, 0.09), transparent 26%),
+        var(--theme-tome-grain);
+    background-size: 100% 100%, 160px 160px;
+    border: 1px solid var(--theme-border-strong);
+    border-left: 3px solid var(--tome-gold);
+    border-radius: 3px 10px 10px 10px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 252, 240, 0.45),
+        var(--theme-chat-shadow);
+    padding-top: 14px;
+}
+
+body.theme-tome.theme-fx-simplified .message.kp-message .message-content::before {
+    content: "";
+    position: absolute;
+    top: 5px;
+    left: 14px;
+    right: 14px;
+    height: 1px;
+    background: linear-gradient(90deg, var(--tome-gold), rgba(184, 136, 59, 0.25) 55%, transparent);
+    opacity: 0.65;
+    pointer-events: none;
+}
+
+body.theme-tome.theme-fx-simplified .message.player-message .message-content {
+    background-color: var(--theme-chat-player-bg);
+    background-image:
+        linear-gradient(135deg, rgba(158, 59, 46, 0.07), transparent 58%),
+        var(--theme-tome-grain);
+    background-size: 100% 100%, 160px 160px;
+    color: var(--theme-chat-player-text);
+    border: 1px solid var(--theme-border-strong);
+    border-right: 3px solid var(--tome-wax);
+    border-radius: 10px 3px 10px 10px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 252, 244, 0.55),
+        var(--theme-chat-shadow);
+}
+
+body.theme-tome.theme-fx-simplified .message.other-message .message-content {
+    background-color: var(--theme-chat-other-bg);
+    background-image: var(--theme-tome-grain);
+    background-size: 160px 160px;
+    border: 1px solid var(--theme-border-subtle);
+    box-shadow: var(--theme-chat-shadow);
+}
+
+body.theme-tome.theme-fx-simplified .message.dice-message .message-content,
+body.theme-tome.theme-fx-simplified .dice-table-card {
+    position: relative;
+    background-color: var(--theme-chat-dice-bg);
+    background-image:
+        radial-gradient(circle at calc(100% - 22px) 20px, rgba(158, 59, 46, 0.16), transparent 44%),
+        var(--theme-tome-grain);
+    background-size: 100% 100%, 160px 160px;
+    border: 1px solid var(--theme-border-strong);
+    border-left: 3px solid var(--tome-wax);
+    box-shadow:
+        inset 0 0 0 2px rgba(184, 136, 59, 0.12),
+        var(--theme-chat-shadow);
+}
+
+body.theme-tome.theme-fx-simplified .message.dice-message .message-content::after {
+    content: "✦";
+    position: absolute;
+    top: 8px;
+    right: 10px;
+    width: 22px;
+    height: 22px;
+    line-height: 22px;
+    text-align: center;
+    font-size: 10px;
+    color: #fdf4df;
+    border-radius: 50%;
+    background: radial-gradient(circle at 36% 32%, #c95645, var(--tome-wax) 62%, var(--tome-wax-deep));
+    box-shadow:
+        inset 0 1px 1px rgba(255, 224, 200, 0.4),
+        0 2px 5px rgba(72, 24, 16, 0.36);
+    pointer-events: none;
+}
+
+body.theme-tome.theme-fx-simplified .btn-primary {
+    border-color: rgba(96, 36, 24, 0.62);
+    background-color: var(--tome-wax);
+    background-image:
+        linear-gradient(180deg, #ba4d3c, var(--tome-wax) 56%, var(--tome-wax-deep)),
+        var(--theme-tome-grain);
+    background-blend-mode: normal;
+}
+
+body.theme-tome.theme-fx-simplified .btn-primary:not(:disabled):hover,
+body.theme-tome.theme-fx-simplified .btn-primary:not(:disabled):focus {
+    border-color: rgba(132, 46, 30, 0.78);
+    background-image:
+        linear-gradient(180deg, #c95947, #aa4233 56%, #822b1f),
+        var(--theme-tome-grain);
+}
+
+/* --------------------------------------------------------------------------
+   夜间烛光组件适配（双态通用）
+   -------------------------------------------------------------------------- */
+body.theme-tome.theme-tome-night .card,
+body.theme-tome.theme-tome-night .modal-content,
+body.theme-tome.theme-tome-night .tool-panel,
+body.theme-tome.theme-tome-night .character-inspector,
+body.theme-tome.theme-tome-night .character-detail-band,
+body.theme-tome.theme-tome-night .home-room-members,
+body.theme-tome.theme-tome-night .auth-modal-content,
+body.theme-tome.theme-tome-night .user-card-popover,
+body.theme-tome.theme-tome-night .profile-panel-section,
+body.theme-tome.theme-tome-night .profile-settings-sidebar {
+    background-image:
+        linear-gradient(180deg, rgba(212, 168, 93, 0.055), transparent 32%),
+        var(--theme-tome-grain);
+    background-blend-mode: normal;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 232, 186, 0.08),
+        inset 0 -1px 0 rgba(0, 0, 0, 0.36),
+        0 18px 34px -20px rgba(0, 0, 0, 0.85);
+}
+
+body.theme-tome.theme-tome-night .btn {
+    color: var(--theme-text-primary);
+    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.45);
+    background-color: #2f2419;
+    background-image:
+        linear-gradient(180deg, #3a2d1f, #2c2116 62%, #231a11),
+        var(--theme-tome-grain);
+    background-blend-mode: normal;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 232, 186, 0.12),
+        0 4px 10px -6px rgba(0, 0, 0, 0.75);
+}
+
+body.theme-tome.theme-tome-night .btn:not(:disabled):hover {
+    color: #fff6e2;
+    border-color: rgba(212, 168, 93, 0.6);
+    background-color: #3b2e20;
+}
+
+body.theme-tome.theme-tome-night .chat-target-switch {
+    background-color: var(--theme-bg-panel-muted);
+}
+
+body.theme-tome.theme-tome-night .chat-target-option.is-players.is-active {
+    background-color: var(--theme-bg-elevated);
+}
+
+body.theme-tome.theme-tome-night.theme-fx-simplified .message.kp-message .message-content,
+body.theme-tome.theme-tome-night.theme-fx-simplified .message.player-message .message-content {
+    box-shadow:
+        inset 0 1px 0 rgba(255, 232, 186, 0.08),
+        var(--theme-chat-shadow);
+}
+
+/* --------------------------------------------------------------------------
+   叙事事件瞬态组件反馈（大成功烫金光晕 / 大失败焦痕墨晕 / KP 淡墨渐显）
+   -------------------------------------------------------------------------- */
+body.theme-tome [data-trpg-fx="critical_success"] {
+    animation: tomeCritGlow 0.65s ease-out both;
+}
+
+@keyframes tomeCritGlow {
+    0% {
+        box-shadow: 0 0 0 0 rgba(184, 136, 59, 0.55), inset 0 0 0 1px rgba(212, 168, 93, 0.72);
+    }
+    45% {
+        box-shadow: 0 0 24px 2px rgba(212, 168, 93, 0.42), inset 0 0 14px rgba(212, 168, 93, 0.24);
+    }
+    100% {
+        box-shadow: var(--theme-chat-shadow);
+    }
+}
+
+body.theme-tome [data-trpg-fx="fumble"] {
+    animation: tomeFumbleInk 0.7s ease-out both;
+}
+
+@keyframes tomeFumbleInk {
+    0% {
+        box-shadow: inset 0 0 26px rgba(42, 22, 16, 0.48), 0 0 0 1px rgba(158, 59, 46, 0.65);
+    }
+    60% {
+        box-shadow: inset 0 0 16px rgba(116, 38, 28, 0.26), 0 0 18px rgba(116, 38, 28, 0.22);
+    }
+    100% {
+        box-shadow: var(--theme-chat-shadow);
+    }
+}
+
+body.theme-tome [data-trpg-fx="kp_arrival"] {
+    animation: tomeKpInkIn 0.55s ease-out both;
+}
+
+@keyframes tomeKpInkIn {
+    from {
+        opacity: 0.42;
+        transform: translateY(4px);
+    }
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+/* --------------------------------------------------------------------------
+   无障碍与减少动态降级
+   -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+    body.theme-tome .btn {
+        transition: none;
+    }
+
+    body.theme-tome .btn:not(:disabled):hover {
+        transform: none;
+    }
+
+    body.theme-tome [data-trpg-fx="critical_success"],
+    body.theme-tome [data-trpg-fx="fumble"],
+    body.theme-tome [data-trpg-fx="kp_arrival"] {
+        animation: none;
+    }
+
+    body.theme-tome [data-trpg-fx="critical_success"] {
+        outline: 2px solid var(--tome-gold);
+    }
+
+    body.theme-tome [data-trpg-fx="fumble"] {
+        outline: 2px solid var(--tome-wax);
+    }
+}

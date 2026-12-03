@@ -43,6 +43,9 @@ BUNDLE_VERSION = 1
 _TREE = set(TREE_KINDS)
 _ASSET = set(ASSET_KINDS)
 _MODULE_TYPES = {
+    "opening": "opening",
+    "intro": "opening",
+    "prologue": "opening",
     "scene": "scene",
     "location": "scene",
     "room": "scene",
@@ -486,6 +489,7 @@ def normalize_bundle(
     edges: list[dict[str, Any]] = []
     seen_edges: set[tuple[str, str, str]] = set()
     frm_to_parent: dict[str, str] = {}
+    node_vis = {node["id"]: normalize_visibility(node.get("visibility")) for node in nodes}
     for index, item in enumerate(edges_raw, 1):
         if not isinstance(item, Mapping):
             continue
@@ -516,6 +520,13 @@ def normalize_bundle(
             continue
         seen_edges.add(key)
         hard_default = edge_type in {"portal", "next", "leads_to"}
+        raw_edge_vis = _text(item.get("visibility"))
+        if raw_edge_vis:
+            edge_vis = normalize_visibility(raw_edge_vis)
+        elif node_vis.get(from_id) == "kp_only" or node_vis.get(to_id) == "kp_only":
+            edge_vis = "kp_only"
+        else:
+            edge_vis = "public"
         edge = {
             "id": _text(item.get("id")) or f"edge_{from_id}__{to_id}__{edge_type}",
             "from": from_id,
@@ -524,7 +535,7 @@ def normalize_bundle(
             "hard": _bool(item.get("hard"), hard_default),
             "condition": dict(item["condition"]) if isinstance(item.get("condition"), Mapping) else None,
             "label": _text(item.get("label"))[:80],
-            "visibility": normalize_visibility(item.get("visibility")),
+            "visibility": edge_vis,
             "evidence": dict(item["evidence"]) if isinstance(item.get("evidence"), Mapping) else None,
             "source": _text(item.get("source")) or "ai_import",
         }
@@ -588,9 +599,24 @@ def normalize_bundle(
         entries = entries or [node["id"] for node in nodes if node["kind"] in _TREE]
         start_id = entries[0] if entries else ""
     start: dict[str, Any] = {"location_id": start_id} if start_id else {}
-    for key in ("opening_mode", "opening_text", "opening_assets"):
-        if start_raw.get(key):
+    for key in (
+        "opening_module_id",
+        "opening_mode",
+        "opening_text",
+        "opening_assets",
+        "public_intro",
+        "opening_attachments",
+        "kp_truth",
+        "allow_enter_triggers",
+        "allow_model_continuation",
+    ):
+        if start_raw.get(key) is not None and start_raw.get(key) != "":
             start[key] = start_raw[key]
+    if not start.get("opening_module_id"):
+        opening_mod = next((item for item in modules if item.get("module_type") == "opening"), None)
+        if opening_mod is not None:
+            start["opening_module_id"] = opening_mod["id"]
+            start.setdefault("opening_mode", "hybrid")
 
     topology = _text(narrative_raw.get("topology")).lower()
     if topology not in {"linear", "hub", "sandbox", "hybrid"}:

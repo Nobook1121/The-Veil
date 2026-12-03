@@ -138,15 +138,19 @@ def test_every_registered_theme_declares_reduced_motion():
             continue
         match = re.search(r'reducedMotion:\s*"(freeze|none)"', block)
         assert match, f"主题 {theme_id} 未声明 reducedMotion"
-    for theme_id in ("pattern_cyber_2", "pattern_coc"):
+    for theme_id in ("pattern_cyber_2", "pattern_coc", "pattern_tome"):
         block = blocks[theme_id]
-        assert re.search(r'animated:\s*true', block), f"主题 {theme_id} 应带动画"
+        assert re.search(r'animated:\s*true', block), f"特效主题 {theme_id} 应带动画"
         assert re.search(r'reducedMotion:\s*"freeze"', block), (
             f"动画主题 {theme_id} 在 reduced-motion 下必须 freeze"
         )
-    for theme_id in ("light", "dark", "system", "pattern_tome"):
+        assert "performanceModeField()" in block, f"特效主题 {theme_id} 必须暴露三档性能模式"
+        assert 'toggleField("simplified", false)' in block, (
+            f"特效主题 {theme_id} 必须暴露默认关闭的精简开关 simplified"
+        )
+    for theme_id in ("light", "dark", "system"):
         block = blocks[theme_id]
-        assert not re.search(r"animated:\s*true", block), f"配色主题 {theme_id} 不应带动画"
+        assert not re.search(r"animated:\s*true", block), f"基础主题 {theme_id} 不应带动画"
 
 
 def test_slider_fields_have_default_range_and_step():
@@ -202,19 +206,23 @@ def test_abyss_theme_exposes_tentacle_trail_and_veil_controls():
 
 def _abyss_fields() -> list[str]:
     block = _definition_blocks()["pattern_coc"]
-    return re.findall(r'(?:sliderField|colorField|selectField|toggleField)\(\s*"(\w+)"', block)
+    fields = re.findall(r'(?:sliderField|colorField|selectField|toggleField)\(\s*"(\w+)"', block)
+    if "performanceModeField()" in block:
+        fields.insert(0, "performanceMode")
+    return fields
 
 
 def test_abyss_setting_count_matches_schema():
     """深渊可调项数量变化时同步这里的断言。
 
-    全量 15 项 = 3 个面板不透明度（chat/sidebar/rail）+ 12 个画面参数；
-    用户口径的「深渊可调项 12 项」指后者，两者都锁定，避免后续增删静默漂移。
+    全量 17 项 = 1 项精简开关 + 1 项性能档位 + 3 个面板不透明度（chat/sidebar/rail）+ 12 个画面参数。
     """
     fields = _abyss_fields()
-    assert len(fields) == 15, f"深渊全量可调项应为 15，实际 {fields}"
+    assert len(fields) == 17, f"深渊全量可调项应为 17，实际 {fields}"
+    assert "simplified" in fields
+    assert "performanceMode" in fields
     canvas_fields = [
-        key for key in fields if key not in {"chatAlpha", "sidebarAlpha", "railAlpha"}
+        key for key in fields if key not in {"simplified", "performanceMode", "chatAlpha", "sidebarAlpha", "railAlpha"}
     ]
     assert len(canvas_fields) == 12, f"深渊画面参数应为 12，实际 {canvas_fields}"
     assert "tentacleSize" in canvas_fields
@@ -302,8 +310,127 @@ def test_theme_scripts_and_styles_are_wired():
     scripts = SCRIPTS.read_text(encoding="utf-8")
     contract_pos = scripts.index("js/themes/contract.js")
     settings_pos = scripts.index("js/themes/settings-ui.js")
+    engine_types_pos = scripts.index("js/themes/engine/types.js")
+    engine_host_pos = scripts.index("js/themes/engine/host.js")
+    tome_pos = scripts.index("js/themes/tome/main.js")
     cyber_pos = scripts.index("js/themes/cyber/core.js")
     abyss_pos = scripts.index("js/themes/abyss/core.js")
-    assert contract_pos < settings_pos < cyber_pos
-    assert contract_pos < abyss_pos
-    assert "12-theme-settings.css" in APP_CSS.read_text(encoding="utf-8")
+    assert contract_pos < settings_pos < engine_types_pos < engine_host_pos
+    assert engine_host_pos < tome_pos < cyber_pos < abyss_pos
+    app_css = APP_CSS.read_text(encoding="utf-8")
+    assert "11-theme-tome-tokens.css" in app_css
+    assert "12-theme-tome-components.css" in app_css
+    assert "12-theme-settings.css" in app_css
+
+
+def test_tome_theme_exposes_day_night_candle_and_performance_controls():
+    block = _definition_blocks()["pattern_tome"]
+    for key in ("tomeTone", "candlelight", "dustDensity", "lanternFollow"):
+        assert re.search(rf'"{key}"', block), f"羊皮纸主题缺少可调项 {key}"
+    assert re.search(r'value:\s*"day"', block)
+    assert re.search(r'value:\s*"night"', block)
+    assert "supportsLightAndDark: true" in block
+
+
+def test_shared_theme_fx_engine_enforces_lazy_mount_hard_dispose_and_event_bus():
+    host_src = (ROOT / "frontend" / "src" / "app" / "themes" / "engine" / "host.ts").read_text(encoding="utf-8")
+    types_src = (ROOT / "frontend" / "src" / "app" / "themes" / "engine" / "types.ts").read_text(encoding="utf-8")
+    bus_src = (ROOT / "frontend" / "src" / "app" / "themes" / "engine" / "bus.ts").read_text(encoding="utf-8")
+
+    assert "WEBGL_lose_context" in types_src, "WebGL 销毁必须显式调用 WEBGL_lose_context"
+    assert "hardDisposeRuntime" in host_src, "ThemeFxHost 必须提供硬销毁路径"
+    assert "IDLE_THRESHOLD_MS = 8000" in host_src, "闲置降频阈值应为 8 秒"
+    assert 'FX_EVENT_NAME = "trpg:fx-event"' in bus_src, "叙事事件总线事件名必须为 trpg:fx-event"
+    for event_type in ("critical_success", "fumble", "san_loss", "madness", "kp_arrival", "scene_transition"):
+        assert f'"{event_type}"' in types_src, f"事件总线缺少类型 {event_type}"
+
+    # 三大主题均通过 ThemeFxEngine.register 真按需挂载，不再在启动时直接创建常驻 Canvas。
+    for rel in ("tome/main.ts", "cyber/main.ts", "abyss/main.ts"):
+        src = (ROOT / "frontend" / "src" / "app" / "themes" / rel).read_text(encoding="utf-8")
+        assert "ThemeFxEngine.register(" in src, f"{rel} 必须接入统一底座 ThemeFxEngine.register"
+        assert "document.createElement(\"canvas\")" not in src, f"{rel} 不得绕过 Host 在启动时自建 Canvas"
+
+
+def test_theme_stylesheets_have_no_live_svg_turbulence_or_main_ui_backdrop_blur():
+    styles_dir = ROOT / "frontend" / "src" / "styles"
+    theme_files = [
+        "00-theme-tokens.css",
+        "07-theme-abyss-tokens.css",
+        "08-theme-abyss-components.css",
+        "09-theme-cyber-tokens.css",
+        "10-theme-cyber-components.css",
+        "11-theme-tome-tokens.css",
+        "12-theme-tome-components.css",
+    ]
+    for name in theme_files:
+        css = re.sub(r"/\*.*?\*/", "", (styles_dir / name).read_text(encoding="utf-8"), flags=re.S)
+        assert "feTurbulence" not in css, f"{name} 不得使用耗性能的实时 SVG feTurbulence 滤镜"
+
+    # 羊皮纸主题完全零 backdrop-filter
+    for name in ("11-theme-tome-tokens.css", "12-theme-tome-components.css"):
+        css = re.sub(r"/\*.*?\*/", "", (styles_dir / name).read_text(encoding="utf-8"), flags=re.S)
+        assert "backdrop-filter" not in css, f"{name} 不得使用 backdrop-filter"
+
+    # 深渊主界面零常驻 backdrop-filter（仅允许已停绘背景画布的 .modal-backdrop 遮罩）
+    abyss_css = re.sub(
+        r"/\*.*?\*/",
+        "",
+        (styles_dir / "08-theme-abyss-components.css").read_text(encoding="utf-8"),
+        flags=re.S,
+    )
+    for match in re.finditer(r"([^{}]+)\{([^{}]*backdrop-filter[^{}]*)\}", abyss_css, re.S):
+        selector = match.group(1)
+        assert "modal-backdrop" in selector or "@supports" in selector, (
+            f"08-theme-abyss-components.css 存在非模态遮罩的常驻 backdrop-filter: {selector.strip()}"
+        )
+
+    # 赛博主题默认保留原版磨砂玻璃，精简模式（.theme-fx-simplified）必须显式关闭主界面 backdrop-filter
+    cyber_css = re.sub(
+        r"/\*.*?\*/",
+        "",
+        (styles_dir / "10-theme-cyber-components.css").read_text(encoding="utf-8"),
+        flags=re.S,
+    )
+    assert re.search(
+        r"body\.theme-cyber-2\.theme-fx-simplified[^{}]*\{[^{}]*backdrop-filter:\s*none",
+        cyber_css,
+        re.S,
+    ), "赛博主题精简模式必须显式关闭主界面 backdrop-filter"
+
+
+def test_all_effects_themes_support_simplified_toggle_and_host_class():
+    host_src = (ROOT / "frontend" / "src" / "app" / "themes" / "engine" / "host.ts").read_text(encoding="utf-8")
+    assert "theme-fx-simplified" in host_src, "ThemeFxHost 必须统一同步 body.theme-fx-simplified"
+    for rel in ("tome/main.ts", "cyber/main.ts", "abyss/main.ts"):
+        src = (ROOT / "frontend" / "src" / "app" / "themes" / rel).read_text(encoding="utf-8")
+        assert "isSimplified(): boolean" in src, f"{rel} 必须实现 isSimplified()"
+    for css_name in (
+        "07-theme-abyss-tokens.css",
+        "08-theme-abyss-components.css",
+        "09-theme-cyber-tokens.css",
+        "10-theme-cyber-components.css",
+        "11-theme-tome-tokens.css",
+        "12-theme-tome-components.css",
+    ):
+        css = (ROOT / "frontend" / "src" / "styles" / css_name).read_text(encoding="utf-8")
+        assert "theme-fx-simplified" in css, f"{css_name} 必须提供精简模式覆盖样式"
+
+
+def _contrast_ratio(fg: str, bg: str) -> float:
+    def lum(hex_color: str) -> float:
+        rgb = [int(hex_color[i:i + 2], 16) / 255.0 for i in (1, 3, 5)]
+        lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+    l1, l2 = lum(fg), lum(bg)
+    return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
+
+def test_all_registered_theme_tokens_meet_wcag_aa_contrast():
+    source = _contract_source()
+    for name, body in re.findall(r"const (\w+Tokens): ThemeTokens = \{([^}]*)\}", source):
+        values = dict(re.findall(r'(\w+):\s*"(#[0-9a-fA-F]{6})"', body))
+        ratio_panel = _contrast_ratio(values["text"], values["panel"])
+        ratio_bg = _contrast_ratio(values["text"], values["bg"])
+        assert ratio_panel >= 4.5, f"{name} 正文/面板对比度 {ratio_panel:.2f}:1 低于 WCAG AA 4.5:1"
+        assert ratio_bg >= 4.5, f"{name} 正文/背景对比度 {ratio_bg:.2f}:1 低于 WCAG AA 4.5:1"

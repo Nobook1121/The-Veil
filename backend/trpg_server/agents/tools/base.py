@@ -30,6 +30,8 @@ class AgentTool:
     handler: Callable[[dict[str, Any], Any], dict[str, Any]]
     # 插件工具可按规则集限定下发范围；空元组表示所有规则集通用。
     rulesets: tuple[str, ...] = ()
+    # 兼容旧名的别名工具：执行阶段仍可按名解析，但不重复下发 schema 占用前缀 token。
+    hidden_alias: bool = False
 
     def schema(self) -> dict[str, Any]:
         return {

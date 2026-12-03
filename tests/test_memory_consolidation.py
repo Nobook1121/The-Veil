@@ -262,3 +262,40 @@ def test_truncated_tail_line_is_not_skipped_permanently(tmp_path):
     with ledger.open("a", encoding="utf-8") as handle:
         handle.write('的记录"}\n')
     assert len(load_memory_records(tmp_path)) == 3
+
+
+def test_trim_persisted_history_never_drops_pinned_compact_summary():
+    from trpg_server.routes.chat_helpers import _trim_persisted_history
+
+    compact = {"role": "system", "content": "历史压缩摘要：核心记忆", "compact": True}
+    turns = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"第{i}条消息"} for i in range(30)]
+    trimmed = _trim_persisted_history([compact, *turns], max_recent=20)
+
+    assert trimmed[0] == compact
+    assert len(trimmed) == 21
+    assert trimmed[-1]["content"] == "第29条消息"
+
+
+def test_harvest_tool_outcomes_and_idf_prefers_specific_entities(tmp_path):
+    from trpg_server.agents.memory_consolidation import harvest_tool_outcomes
+
+    added = harvest_tool_outcomes(
+        tmp_path,
+        [
+            {"type": "tool", "content": "侦查检定成功（22/60）：发现灯塔看守人卡西迪藏匿的金币。"},
+            {"type": "tool", "content": "理智检定失败，损失 4 点理智。"},
+        ],
+        turn=5,
+    )
+    assert added == 2
+    # 写入若干带通用停用词的无关对话噪声，验证 IDF + 停用词过滤能精准命中「卡西迪 金币」。
+    archive_history_for_memory(
+        tmp_path,
+        [
+            {"role": "user", "content": "我们现在可以继续进行调查，看看这里有没有什么东西。"},
+            {"role": "assistant", "content": "你们环顾四周，这里暂时没有发现什么特别的变化。"},
+        ],
+    )
+    recalls = memory_recall(tmp_path, "我们刚才查到的卡西迪金币", limit=3)
+    assert recalls
+    assert "卡西迪" in recalls[0]["text"] and "金币" in recalls[0]["text"]

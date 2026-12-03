@@ -156,7 +156,7 @@ def test_build_messages_includes_room_snapshot_context():
 
     assert messages[0] == {"role": "system", "content": "KP prompt"}
     assert messages[1]["role"] == "system"
-    assert "room.get_room_snapshot" in messages[1]["content"]
+    assert "【当前房间快照】" in messages[1]["content"] and "room.get_scenario_context" in messages[1]["content"]
     assert "长生俑" in messages[1]["content"]
     assert "吴明山" in messages[1]["content"]
     assert messages[-1]["role"] == "user"
@@ -192,7 +192,7 @@ def test_room_snapshot_system_message_omits_large_character_and_scenario_details
 
     message = _room_snapshot_system_message(snapshot)
 
-    assert "room.get_room_snapshot" in message
+    assert "【当前房间快照】" in message and "room.get_scenario_context" in message
     assert "\u957f\u751f\u4fd1" in message
     assert "\u5434\u660e\u5c71" in message
     assert "skills" not in message
