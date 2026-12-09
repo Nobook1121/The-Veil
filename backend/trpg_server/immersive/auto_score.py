@@ -40,16 +40,16 @@ PROFILE_TEMPO: dict[str, int] = {
     "aftermath": 54,
 }
 
-# 和弦：相对主音的半音偏移 + 色彩。按档位选配，不追求功能解决。
+# 和弦：相对主音的半音偏移 + 色彩。按档位调式选配，保证和声统一与情绪色彩清晰。
 PROFILE_CHORDS: dict[str, list[tuple[int, str]]] = {
-    "daily": [(0, "major"), (4, "minor"), (5, "minor"), (7, "major"), (9, "minor"), (4, "sus2"), (2, "minor"), (5, "sus4")],
-    "suspense": [(0, "minor"), (6, "half_dim"), (1, "major"), (4, "minor"), (0, "min_maj7"), (5, "min7"), (3, "major"), (6, "tritone")],
+    "daily": [(0, "major"), (9, "minor"), (5, "major"), (7, "major"), (2, "minor"), (0, "sus2"), (5, "maj7"), (7, "sus4")],
+    "suspense": [(0, "minor"), (2, "minor"), (5, "major"), (7, "minor"), (0, "min7"), (3, "major"), (10, "major"), (6, "half_dim")],
     "unease": [(0, "minor"), (1, "major"), (6, "half_dim"), (5, "dim7"), (0, "min_maj7"), (7, "tritone"), (3, "cluster"), (1, "major")],
     "horror": [(0, "half_dim"), (6, "dim7"), (1, "major"), (7, "tritone"), (0, "min_maj7"), (5, "half_dim"), (3, "cluster"), (6, "dim7")],
-    "urgency": [(0, "minor"), (4, "minor"), (7, "tritone"), (0, "minor"), (5, "half_dim"), (4, "minor"), (6, "dim7"), (0, "minor")],
-    "sorrow": [(0, "minor"), (4, "minor"), (6, "half_dim"), (5, "minor"), (0, "min7"), (3, "major"), (6, "minor"), (4, "sus2")],
+    "urgency": [(0, "minor"), (5, "minor"), (7, "major"), (8, "major"), (0, "minor"), (2, "half_dim"), (11, "dim7"), (7, "tritone")],
+    "sorrow": [(0, "minor"), (8, "major"), (5, "minor"), (7, "minor"), (3, "major"), (10, "major"), (0, "min7"), (2, "half_dim")],
     "awe": [(0, "major"), (5, "major"), (7, "major"), (9, "minor"), (0, "maj7"), (4, "minor"), (2, "minor"), (7, "sus4")],
-    "aftermath": [(0, "minor"), (5, "minor"), (4, "minor"), (6, "half_dim"), (0, "min7"), (3, "major"), (6, "minor"), (4, "sus2")],
+    "aftermath": [(0, "minor"), (5, "major"), (10, "major"), (7, "minor"), (3, "major"), (0, "min7"), (2, "minor"), (0, "sus2")],
 }
 
 PROFILE_INSTRUMENTS: dict[str, list[str]] = {
@@ -87,13 +87,13 @@ PROFILE_MOTIFS: dict[str, list[dict[str, Any]]] = {
     ],
     "urgency": [
         {"degrees": [0, 3, 5, 3, 0], "rhythm": [0.5, 0.5, 1, 0.5, 0.5], "role": "statement"},
-        {"degrees": [0, -2, 4, -2], "rhythm": [1, 0.5, 1, 0.5], "role": "answer"},
-        {"degrees": [0, 4, 7, 12], "rhythm": [1, 0.5, 0.5, 1], "role": "climax"},
+        {"degrees": [0, -1, 3, -1], "rhythm": [1, 0.5, 1, 0.5], "role": "answer"},
+        {"degrees": [0, 3, 7, 12], "rhythm": [1, 0.5, 0.5, 1], "role": "climax"},
     ],
     "sorrow": [
         {"degrees": [0, -2, -4, -7], "rhythm": [1.5, 1, 1.5, 1], "role": "statement"},
-        {"degrees": [0, 2, -2, 4], "rhythm": [1, 1.5, 1, 1.5], "role": "answer"},
-        {"degrees": [0, -2, -4], "rhythm": [2, 1, 1], "role": "fragment"},
+        {"degrees": [0, 2, -2, 3], "rhythm": [1, 1.5, 1, 1.5], "role": "answer"},
+        {"degrees": [0, -2, -5], "rhythm": [2, 1, 1], "role": "fragment"},
     ],
     "awe": [
         {"degrees": [0, 4, 7, 11], "rhythm": [1.5, 1, 1.5, 1], "role": "statement"},
@@ -101,7 +101,7 @@ PROFILE_MOTIFS: dict[str, list[dict[str, Any]]] = {
         {"degrees": [0, 7, 4, 12], "rhythm": [1, 1.5, 1, 1], "role": "climax"},
     ],
     "aftermath": [
-        {"degrees": [0, 3, 6, 3], "rhythm": [2, 1, 1.5, 1.5], "role": "statement"},
+        {"degrees": [0, 3, 5, 3], "rhythm": [2, 1, 1.5, 1.5], "role": "statement"},
         {"degrees": [0, -3, 2, -5], "rhythm": [1, 1.5, 1, 1.5], "role": "answer"},
         {"degrees": [0, -3, 2], "rhythm": [2, 1, 1], "role": "fragment"},
     ],

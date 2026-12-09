@@ -49,18 +49,72 @@ interface Dice3DSnapshot {
     candidates?: number[];
 }
 
+interface Dice3DCollideEvent {
+    kind: "table" | "wall" | "die" | "obstacle";
+    speed: number;
+    dieType: string;
+}
+
+/** 预留给后续骰塔 / 木块等桌面物理障碍物的契约（见 docs/todolist.md）。 */
+interface Dice3DObstacleSpec {
+    id?: string;
+    kind: string;
+    position?: [number, number, number];
+    size?: [number, number, number];
+    rotation?: [number, number, number];
+    material?: string;
+}
+
+interface Dice3DThrowImpulse {
+    x?: number;
+    y?: number;
+    z?: number;
+    torque?: number;
+    power?: number;
+    kind?: "button" | "shake" | "slap" | "throw";
+}
+
+interface Dice3DRollOptions {
+    plan?: Dice3DPlan;
+    impulse?: Dice3DThrowImpulse | null;
+}
+
+interface Dice3DAppearanceUpdate {
+    body?: string;
+    text?: string;
+    table?: string;
+    edge?: string;
+    tableSkinUrl?: string;
+    faceUrls?: Record<string, string>;
+    backgroundTransparent?: boolean;
+}
+
 interface Dice3DOptions {
     plan: Dice3DPlan;
     faceUrls?: Record<string, string>;
     tableSkinUrl?: string;
     colors?: { body?: string; text?: string; table?: string; edge?: string };
+    /** 物理碰撞回调：可用于驱动按撞击速度缩放的投骰音效。 */
+    onCollide?: (event: Dice3DCollideEvent) => void;
+    /** 铺满视口模式：将四面物理围墙同步扩展到可视桌面边缘（适合独立全屏骰桌）。 */
+    fitViewport?: boolean;
+    /** 透明桌面：仅投射真实阴影，透出下层自定义背景图或动态主题。 */
+    backgroundTransparent?: boolean;
+    /** 显式桌面物理尺寸（世界单位）。 */
+    tableSize?: { width: number; depth: number };
+    /** 覆盖单次投掷的 3D 骰子数量上限。 */
+    maxDice?: number;
+    /** 预留障碍物配置槽位（骰塔 / 木块等，待后续实现）。 */
+    obstacles?: Dice3DObstacleSpec[];
 }
 
 interface Dice3DInstance {
     /** 骰子落定后返回各骰子朝上面的原始点数（按骰组顺序）。 */
-    roll(snapshot: Dice3DSnapshot, seed?: number | null): Promise<number[]>;
+    roll(snapshot: Dice3DSnapshot, seed?: number | null, rollOptions?: Dice3DRollOptions): Promise<number[]>;
     setStatic(snapshot: Dice3DSnapshot): void;
     showTable(): void;
+    clearDice(): void;
+    setAppearance(update: Dice3DAppearanceUpdate): void;
     freeze(): string | null;
     dispose(): void;
 }
@@ -512,10 +566,20 @@ function layoutDice(plan: Dice3DPlan, snapshot: Dice3DSnapshot | null, limit: nu
 
 function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance {
     const colors = options.colors || {};
-    const bodyColor = color(colors.body, "#f6f1e7");
-    const textColor = color(colors.text, "#2b2a33");
-    const tableColor = color(colors.table, "#1d3a34");
-    const edgeColor = color(colors.edge, "#d8b56d");
+    let bodyColor = color(colors.body, "#f6f1e7");
+    let textColor = color(colors.text, "#2b2a33");
+    let tableColor = color(colors.table, "#1d3a34");
+    let edgeColor = color(colors.edge, "#d8b56d");
+    let faceUrls: Record<string, string> = { ...(options.faceUrls || {}) };
+    let currentPlan: Dice3DPlan = options.plan;
+    let backgroundTransparent = Boolean(options.backgroundTransparent);
+    let currentTableSkinUrl = typeof options.tableSkinUrl === "string" ? options.tableSkinUrl : "";
+    let activeTableTexture: THREE.Texture | null = null;
+    const fitViewport = Boolean(options.fitViewport);
+    const onCollide = typeof options.onCollide === "function" ? options.onCollide : null;
+    // 预留给后续骰塔 / 木块障碍物的刚体容器（docs/todolist.md）。
+    const obstacleBodies: CANNON.Body[] = [];
+    void options.obstacles;
 
     const renderer = new THREE.WebGLRenderer({
         antialias: true,
@@ -568,7 +632,9 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
         restitution: 0.3,
     }));
 
-    let tableMaterial = new THREE.MeshStandardMaterial({ color: tableColor, roughness: 0.9, metalness: 0.05 });
+    let tableMaterial: THREE.MeshStandardMaterial | THREE.ShadowMaterial = backgroundTransparent
+        ? new THREE.ShadowMaterial({ opacity: 0.36 })
+        : new THREE.MeshStandardMaterial({ color: tableColor, roughness: 0.9, metalness: 0.05 });
     const table = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), tableMaterial);
     table.rotation.x = -Math.PI / 2;
     table.receiveShadow = true;
@@ -583,6 +649,9 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
     let layout: DiceLayout = { slots: [], width: 6, depth: 4, selectedIndex: -1 };
     let disposed = false;
     let frame = 0;
+    let activeRollCancel: (() => void) | null = null;
+    let wallSet = new Set<CANNON.Body>();
+    let obstacleSet = new Set<CANNON.Body>();
 
     function geometryFor(type: string): DieGeometry {
         const cached = geometryCache.get(type);
@@ -633,7 +702,7 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
         value: number,
         material: THREE.MeshStandardMaterial,
     ): THREE.Texture {
-        const skin = options.faceUrls?.[String(value)];
+        const skin = faceUrls[String(value)];
         if (skin) {
             const cached = textureCache.get(skin);
             if (cached) return cached;
@@ -819,8 +888,8 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
 
         walls.forEach((wall) => world.removeBody(wall));
         walls.length = 0;
-        const thickness = 0.4;
-        const height = 3;
+        const thickness = 0.6;
+        const height = 8;
         const addWall = (x: number, z: number, sizeX: number, sizeZ: number): void => {
             const body = new CANNON.Body({
                 mass: 0,
@@ -835,13 +904,42 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
         addWall(0, depth / 2 + thickness / 2, width + thickness * 2, thickness);
         addWall(-width / 2 - thickness / 2, 0, thickness, depth + thickness * 2);
         addWall(width / 2 + thickness / 2, 0, thickness, depth + thickness * 2);
+        wallSet = new Set(walls);
+        obstacleSet = new Set(obstacleBodies);
+    }
+
+    function attachCollisionAudio(body: CANNON.Body, dieType: string): void {
+        if (!onCollide) return;
+        body.addEventListener("collide", (rawEvent: unknown) => {
+            const event = rawEvent as { body?: CANNON.Body; contact?: { getImpactVelocityAlongNormal?: () => number } };
+            const impact = Math.abs(Number(event?.contact?.getImpactVelocityAlongNormal?.() || 0));
+            if (!Number.isFinite(impact) || impact < 0.45) return;
+            const other = event?.body;
+            const kind: Dice3DCollideEvent["kind"] = other === groundBody
+                ? "table"
+                : other && wallSet.has(other)
+                    ? "wall"
+                    : other && obstacleSet.has(other)
+                        ? "obstacle"
+                        : "die";
+            try {
+                onCollide({ kind, speed: impact, dieType });
+            } catch {
+                // 音效回调异常绝不中断物理步进。
+            }
+        });
     }
 
     function rebuild(plan: Dice3DPlan, snapshot: Dice3DSnapshot | null): void {
         disposeActors();
-        const limit = window.innerWidth < 720 ? 10 : 20;
+        const defaultLimit = window.innerWidth < 720 ? 10 : 20;
+        const limit = typeof options.maxDice === "number" && options.maxDice > 0 ? Math.floor(options.maxDice) : defaultLimit;
         const aspect = Math.max(160, container.clientWidth || 360) / Math.max(160, container.clientHeight || 180);
         layout = layoutDice(plan, snapshot, limit, aspect);
+        if (options.tableSize && options.tableSize.width > 0 && options.tableSize.depth > 0) {
+            layout.width = Math.max(layout.width, options.tableSize.width);
+            layout.depth = Math.max(layout.depth, options.tableSize.depth);
+        }
         updateTable(layout.width, layout.depth);
 
         layout.slots.forEach((slot) => {
@@ -859,6 +957,7 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
             const bodyShape = makeBody(slot.type, geometry);
             bodyShape.position.set(slot.x, geometry.inradius * DIE_RADIUS + 2, slot.z);
             bodyShape.quaternion.set(mesh.quaternion.x, mesh.quaternion.y, mesh.quaternion.z, mesh.quaternion.w);
+            attachCollisionAudio(bodyShape, slot.type);
             world.addBody(bodyShape);
 
             actors.push({
@@ -881,8 +980,21 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
         const height = Math.max(160, container.clientHeight || 180);
         renderer.setSize(width, height, false);
         const aspect = width / height;
-        const viewHeight = Math.max(layout.depth + 1.6, (layout.width + 1.6) / aspect);
-        const viewWidth = viewHeight * aspect;
+        let viewHeight: number;
+        let viewWidth: number;
+        if (fitViewport) {
+            const minWidth = Math.max(layout.width + 1.8, aspect < 1 ? 6.2 : 9.4);
+            const minDepth = Math.max(layout.depth + 1.8, aspect < 1 ? 8.8 : 6.0);
+            viewHeight = Math.max(minDepth, minWidth / aspect);
+            viewWidth = viewHeight * aspect;
+            // 将物理围墙扩展到实际可见桌面边缘（预留半个骰子边距），让骰子在整张桌面上自由反弹。
+            const arenaWidth = Math.max(4.4, viewWidth - DIE_RADIUS * 1.1);
+            const arenaDepth = Math.max(4.4, viewHeight - DIE_RADIUS * 1.1);
+            updateTable(arenaWidth, arenaDepth);
+        } else {
+            viewHeight = Math.max(layout.depth + 1.6, (layout.width + 1.6) / aspect);
+            viewWidth = viewHeight * aspect;
+        }
         camera.left = -viewWidth / 2;
         camera.right = viewWidth / 2;
         camera.top = viewHeight / 2;
@@ -894,10 +1006,12 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
         table.geometry = new THREE.PlaneGeometry(viewWidth, viewHeight);
         table.position.set(0, 0, 0);
 
-        keyLight.shadow.camera.left = -layout.width;
-        keyLight.shadow.camera.right = layout.width;
-        keyLight.shadow.camera.top = layout.depth;
-        keyLight.shadow.camera.bottom = -layout.depth;
+        const shadowHalfW = Math.max(layout.width, viewWidth * 0.65);
+        const shadowHalfD = Math.max(layout.depth, viewHeight * 0.65);
+        keyLight.shadow.camera.left = -shadowHalfW;
+        keyLight.shadow.camera.right = shadowHalfW;
+        keyLight.shadow.camera.top = shadowHalfD;
+        keyLight.shadow.camera.bottom = -shadowHalfD;
         keyLight.shadow.camera.updateProjectionMatrix();
     }
 
@@ -914,14 +1028,148 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
         renderer.render(scene, camera);
     }
 
-    function animateRoll(): Promise<void> {
+    function applyTableSurface(skinUrl?: string): void {
+        if (skinUrl !== undefined) {
+            currentTableSkinUrl = skinUrl;
+        }
+        const effectiveUrl = currentTableSkinUrl;
+        if (activeTableTexture !== null) {
+            activeTableTexture.dispose();
+            ownedTextures.delete(activeTableTexture);
+            activeTableTexture = null;
+        }
+        tableMaterial.dispose();
+        if (backgroundTransparent) {
+            tableMaterial = new THREE.ShadowMaterial({ opacity: 0.36 });
+            table.material = tableMaterial;
+            renderer.render(scene, camera);
+            return;
+        }
+        const std = new THREE.MeshStandardMaterial({ color: tableColor, roughness: 0.9, metalness: 0.05 });
+        tableMaterial = std;
+        table.material = std;
+        if (effectiveUrl) {
+            const texture = textureLoader.load(effectiveUrl, (loaded) => {
+                if (disposed || tableMaterial !== std) {
+                    if (loaded !== activeTableTexture) {
+                        loaded.dispose();
+                    }
+                    return;
+                }
+                loaded.colorSpace = THREE.SRGBColorSpace;
+                std.map = loaded;
+                std.color.set(0xffffff);
+                std.needsUpdate = true;
+                renderer.render(scene, camera);
+            }, undefined, () => console.warn("texture_load_failed", effectiveUrl));
+            activeTableTexture = texture;
+            ownedTextures.add(texture);
+            std.map = texture;
+            std.color.set(0xffffff);
+            std.needsUpdate = true;
+        }
+        renderer.render(scene, camera);
+    }
+
+    function setAppearance(update: Dice3DAppearanceUpdate): void {
+        if (disposed || !update) return;
+        let rebuildDiceMaterials = false;
+        if (typeof update.body === "string") {
+            const next = color(update.body, "#f6f1e7");
+            if (next !== bodyColor) {
+                bodyColor = next;
+                rebuildDiceMaterials = true;
+            }
+        }
+        if (typeof update.text === "string") {
+            const next = color(update.text, "#2b2a33");
+            if (next !== textColor) {
+                textColor = next;
+                rebuildDiceMaterials = true;
+            }
+        }
+        if (typeof update.edge === "string") {
+            const next = color(update.edge, "#d8b56d");
+            if (next !== edgeColor) {
+                edgeColor = next;
+                rebuildDiceMaterials = true;
+            }
+        }
+        if (update.faceUrls && typeof update.faceUrls === "object") {
+            faceUrls = { ...update.faceUrls };
+            rebuildDiceMaterials = true;
+        }
+        if (typeof update.table === "string") {
+            tableColor = color(update.table, "#1d3a34");
+        }
+        if (typeof update.backgroundTransparent === "boolean") {
+            backgroundTransparent = update.backgroundTransparent;
+        }
+        if (rebuildDiceMaterials && actors.length) {
+            const cachedSet = new Set<THREE.Texture>(textureCache.values());
+            actors.forEach((actor) => {
+                const geometry = geometryFor(actor.type);
+                const nextMaterials = makeMaterials(actor.type, actor.role, geometry);
+                actor.materials.forEach((material) => {
+                    const map = material.map;
+                    if (map && !cachedSet.has(map)) {
+                        map.dispose();
+                        ownedTextures.delete(map);
+                    }
+                    material.dispose();
+                });
+                actor.materials = nextMaterials;
+                actor.mesh.material = nextMaterials;
+            });
+            applySelection();
+        }
+        if (update.table !== undefined || update.backgroundTransparent !== undefined || update.tableSkinUrl !== undefined) {
+            applyTableSurface(update.tableSkinUrl);
+        } else {
+            renderer.render(scene, camera);
+        }
+    }
+
+    function clampActorsInsideArena(): void {
+        if (!fitViewport || !actors.length) return;
+        const maxX = Math.max(0.5, layout.width / 2 - DIE_RADIUS * 0.9);
+        const maxZ = Math.max(0.5, layout.depth / 2 - DIE_RADIUS * 0.9);
+        actors.forEach((actor) => {
+            actor.body.position.x = Math.max(-maxX, Math.min(maxX, actor.body.position.x));
+            actor.body.position.z = Math.max(-maxZ, Math.min(maxZ, actor.body.position.z));
+            syncMesh(actor);
+        });
+    }
+
+    function cancelActiveAnimation(): void {
+        if (activeRollCancel) {
+            const cancel = activeRollCancel;
+            activeRollCancel = null;
+            cancel();
+        }
+        cancelAnimationFrame(frame);
+        frame = 0;
+    }
+
+    function animateRoll(): Promise<boolean> {
+        cancelActiveAnimation();
         let steps = 0;
         let calmFrames = 0;
+        let finished = false;
 
         return new Promise((resolve) => {
+            const finish = (completed: boolean): void => {
+                if (finished) return;
+                finished = true;
+                activeRollCancel = null;
+                cancelAnimationFrame(frame);
+                frame = 0;
+                resolve(completed);
+            };
+            activeRollCancel = () => finish(false);
             const step = (): void => {
-                if (disposed) {
-                    resolve();
+                if (disposed || finished) {
+                    finish(false);
                     return;
                 }
                 // 固定步长、每帧只推进一步：不使用墙钟时间，保证不同客户端
@@ -937,7 +1185,7 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
                     actors.forEach((actor) => actor.body.sleep());
                     applySelection();
                     renderer.render(scene, camera);
-                    resolve();
+                    finish(true);
                     return;
                 }
                 renderer.render(scene, camera);
@@ -947,9 +1195,13 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
         });
     }
 
-    function roll(snapshot: Dice3DSnapshot, seed?: number | null): Promise<number[]> {
+    function roll(snapshot: Dice3DSnapshot, seed?: number | null, rollOptions?: Dice3DRollOptions): Promise<number[]> {
         if (disposed) return Promise.resolve([]);
-        rebuild(options.plan, snapshot);
+        cancelActiveAnimation();
+        if (rollOptions?.plan) {
+            currentPlan = rollOptions.plan;
+        }
+        rebuild(currentPlan, snapshot);
         const seeded = typeof seed === "number" && Number.isFinite(seed);
         const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
         if (reducedMotion) {
@@ -961,21 +1213,93 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
             return Promise.resolve(readUpFaceValues());
         }
         const random = seeded ? mulberry32(seed as number) : Math.random;
+        const impulse = rollOptions?.impulse || null;
+        const maxSpawnX = Math.max(0.8, layout.width / 2 - DIE_RADIUS * 1.4);
+        const maxSpawnZ = Math.max(0.8, layout.depth / 2 - DIE_RADIUS * 1.4);
+        const clampSpawn = (value: number, limit: number): number => Math.max(-limit, Math.min(limit, value));
+
         actors.forEach((actor, index) => {
             const slot = layout.slots[index]!;
-            // 抖动 + 朝向桌面中心的初速度：所有骰子在同一片桌面里相互碰撞，
-            // 而不是每个骰子在自己的小格子里垂直落下。
-            actor.body.position.set(
-                slot.x + (random() - 0.5) * DIE_RADIUS * 3.2,
-                2.1 + random() * 0.9,
-                slot.z + (random() - 0.5) * DIE_RADIUS * 2.6,
-            );
-            actor.body.velocity.set(
-                -slot.x * 0.55 + (random() - 0.5) * 2.8,
-                -6 - random() * 2,
-                -slot.z * 0.55 + (random() - 0.5) * 2.8,
-            );
-            actor.body.angularVelocity.set((random() - 0.5) * 22, (random() - 0.5) * 22, (random() - 0.5) * 22);
+            if (impulse) {
+                const power = Math.max(0.6, Math.min(2.4, Number(impulse.power) || 1.1));
+                const torque = Math.max(12, Math.min(48, Number(impulse.torque) || 26 * power));
+                const ix = Math.max(-1.5, Math.min(1.5, Number(impulse.x) || 0));
+                const iz = Math.max(-1.5, Math.min(1.5, Number(impulse.z) || 0));
+                if (impulse.kind === "slap") {
+                    // 拍动桌面：从桌面附近弹起并带随机翻滚
+                    actor.body.position.set(
+                        clampSpawn(slot.x + (random() - 0.5) * DIE_RADIUS * 2.8, maxSpawnX),
+                        DIE_RADIUS * 1.1 + random() * 0.45,
+                        clampSpawn(slot.z + (random() - 0.5) * DIE_RADIUS * 2.8, maxSpawnZ),
+                    );
+                    actor.body.velocity.set(
+                        (ix * 2.4) + (random() - 0.5) * 4.2 * power,
+                        (4.8 + random() * 2.8) * Math.min(1.7, power),
+                        (iz * 2.4) + (random() - 0.5) * 4.2 * power,
+                    );
+                } else if (impulse.kind === "throw") {
+                    // 挥动投掷：沿手机甩动方向从桌边抛入并在桌面/围墙反弹
+                    const dirLen = Math.hypot(ix, iz) || 1;
+                    const nx = Math.hypot(ix, iz) > 0.15 ? ix / dirLen : (random() - 0.5) * 0.4;
+                    const nz = Math.hypot(ix, iz) > 0.15 ? iz / dirLen : -1;
+                    const spread = (index - (actors.length - 1) / 2) * DIE_RADIUS * 1.65;
+                    actor.body.position.set(
+                        clampSpawn(-nx * maxSpawnX * 0.68 - nz * spread * 0.6 + (random() - 0.5) * 0.8, maxSpawnX),
+                        2.3 + random() * 1.1,
+                        clampSpawn(-nz * maxSpawnZ * 0.68 + nx * spread * 0.6 + (random() - 0.5) * 0.8, maxSpawnZ),
+                    );
+                    const speed = (6.8 + random() * 3.2) * power;
+                    actor.body.velocity.set(
+                        nx * speed + (random() - 0.5) * 2.6,
+                        -3.8 - random() * 2.0,
+                        nz * speed + (random() - 0.5) * 2.6,
+                    );
+                } else if (impulse.kind === "shake") {
+                    // 摇动手机：高能量旋涡式抛洒与强烈自旋
+                    const angle = random() * Math.PI * 2;
+                    const radial = (3.4 + random() * 3.8) * power;
+                    actor.body.position.set(
+                        clampSpawn(slot.x * 0.8 + (random() - 0.5) * maxSpawnX * 0.7, maxSpawnX),
+                        2.4 + random() * 1.4,
+                        clampSpawn(slot.z * 0.8 + (random() - 0.5) * maxSpawnZ * 0.7, maxSpawnZ),
+                    );
+                    actor.body.velocity.set(
+                        Math.cos(angle) * radial + ix * 3.2,
+                        -5.2 - random() * 2.6,
+                        Math.sin(angle) * radial + iz * 3.2,
+                    );
+                } else {
+                    // 按钮物理投掷（宽桌面略微增加水平初速度，翻滚更舒展）
+                    actor.body.position.set(
+                        clampSpawn(slot.x + (random() - 0.5) * DIE_RADIUS * 3.4, maxSpawnX),
+                        2.3 + random() * 1.1,
+                        clampSpawn(slot.z + (random() - 0.5) * DIE_RADIUS * 2.8, maxSpawnZ),
+                    );
+                    actor.body.velocity.set(
+                        -slot.x * 0.65 + (random() - 0.5) * 5.4 * power,
+                        -5.6 - random() * 2.4,
+                        -slot.z * 0.65 + (random() - 0.5) * 5.4 * power,
+                    );
+                }
+                actor.body.angularVelocity.set(
+                    (random() - 0.5) * torque,
+                    (random() - 0.5) * torque,
+                    (random() - 0.5) * torque,
+                );
+            } else {
+                // 保持原有随机序列逐位一致，确保房间内多人 seed 同步轨迹零漂移。
+                actor.body.position.set(
+                    slot.x + (random() - 0.5) * DIE_RADIUS * 3.2,
+                    2.1 + random() * 0.9,
+                    slot.z + (random() - 0.5) * DIE_RADIUS * 2.6,
+                );
+                actor.body.velocity.set(
+                    -slot.x * 0.55 + (random() - 0.5) * 2.8,
+                    -6 - random() * 2,
+                    -slot.z * 0.55 + (random() - 0.5) * 2.8,
+                );
+                actor.body.angularVelocity.set((random() - 0.5) * 22, (random() - 0.5) * 22, (random() - 0.5) * 22);
+            }
             const orientation = new THREE.Quaternion().setFromEuler(new THREE.Euler(
                 random() * Math.PI * 2,
                 random() * Math.PI * 2,
@@ -984,7 +1308,8 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
             actor.body.quaternion.set(orientation.x, orientation.y, orientation.z, orientation.w);
             actor.body.wakeUp();
         });
-        return animateRoll().then(() => {
+        return animateRoll().then((completed) => {
+            if (!completed || disposed) return [];
             if (!seeded) {
                 applyLegacyResultFaces();
                 // 贴面发生在最后一帧渲染之后，必须补一次渲染才能让旧生成器的结果可见。
@@ -997,6 +1322,7 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
     /** 仅渲染空骰桌：玩家点击投掷前就能看到完整的桌子。 */
     function showTable(): void {
         if (disposed) return;
+        cancelActiveAnimation();
         disposeActors();
         layout = { slots: [], width: 6.4, depth: 4.4, selectedIndex: -1 };
         updateTable(layout.width, layout.depth);
@@ -1006,7 +1332,8 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
 
     function setStatic(snapshot: Dice3DSnapshot): void {
         if (disposed) return;
-        rebuild(options.plan, snapshot);
+        cancelActiveAnimation();
+        rebuild(currentPlan, snapshot);
         placeStatic();
     }
 
@@ -1025,14 +1352,19 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
     function dispose(): void {
         if (disposed) return;
         disposed = true;
-        cancelAnimationFrame(frame);
+        cancelActiveAnimation();
         disposeActors();
         walls.forEach((wall) => world.removeBody(wall));
         walls.length = 0;
+        wallSet.clear();
+        obstacleBodies.forEach((body) => world.removeBody(body));
+        obstacleBodies.length = 0;
+        obstacleSet.clear();
         geometryCache.forEach((geometry) => geometry.buffer.dispose());
         geometryCache.clear();
         ownedTextures.forEach((texture) => texture.dispose());
         ownedTextures.clear();
+        activeTableTexture = null;
         textureCache.clear();
         table.geometry.dispose();
         tableMaterial.dispose();
@@ -1048,27 +1380,20 @@ function create(container: HTMLElement, options: Dice3DOptions): Dice3DInstance 
     }
 
     const observer = new ResizeObserver(() => {
+        if (disposed) return;
         updateCamera();
+        clampActorsInsideArena();
         renderer.render(scene, camera);
     });
     observer.observe(container);
 
-    if (options.tableSkinUrl) {
-        const texture = textureLoader.load(options.tableSkinUrl, (loaded) => {
-            loaded.colorSpace = THREE.SRGBColorSpace;
-            tableMaterial.map = loaded;
-            tableMaterial.needsUpdate = true;
-            renderer.render(scene, camera);
-        }, undefined, () => console.warn("texture_load_failed", options.tableSkinUrl));
-        ownedTextures.add(texture);
-        tableMaterial.map = texture;
-        tableMaterial.color.set(0xffffff);
-        tableMaterial.needsUpdate = true;
+    if (options.tableSkinUrl && !backgroundTransparent) {
+        applyTableSurface(options.tableSkinUrl);
     }
 
     showTable();
 
-    return { roll, setStatic, showTable, freeze, dispose };
+    return { roll, setStatic, showTable, clearDice: showTable, setAppearance, freeze, dispose };
 }
 
 (window as unknown as { TrpgDice3D?: { create: typeof create } }).TrpgDice3D = { create };

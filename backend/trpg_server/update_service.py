@@ -397,14 +397,11 @@ def check_for_update(force: bool = False, app: Flask | None = None) -> dict[str,
 def _expected_sha256(url: str, timeout: float) -> str:
     if not url:
         return ""
-    try:
-        response = requests.get(url, timeout=timeout)
-        if not response.ok:
-            return ""
-        match = re.search(r"\b([a-fA-F0-9]{64})\b", response.text)
-        return match.group(1).lower() if match else ""
-    except requests.RequestException:
+    response = requests.get(url, timeout=timeout)
+    if not response.ok:
         return ""
+    match = re.search(r"\b([a-fA-F0-9]{64})\b", response.text)
+    return match.group(1).lower() if match else ""
 
 
 def download_update(app: Flask | None = None) -> dict[str, Any]:
@@ -423,7 +420,21 @@ def download_update(app: Flask | None = None) -> dict[str, Any]:
         return _public_state(state, True)
 
     _download_progress = 0
-    target = _downloads_dir(app) / str(download.get("file") or f"the-veil-{state.get('tag') or 'latest'}.zip")
+    raw_file = str(download.get("file") or f"the-veil-{state.get('tag') or 'latest'}.zip")
+    downloads_root = _downloads_dir(app).resolve()
+    if not re.fullmatch(r"[0-9A-Za-z._-]+", raw_file) or ".." in raw_file:
+        state["state"] = "error"
+        state["message"] = "更新包文件名非法，已中止下载"
+        _write_state(app, state)
+        _download_lock.release()
+        return _public_state(state, True)
+    target = (downloads_root / raw_file).resolve()
+    if not target.is_relative_to(downloads_root) or target == downloads_root:
+        state["state"] = "error"
+        state["message"] = "更新包路径非法，已中止下载"
+        _write_state(app, state)
+        _download_lock.release()
+        return _public_state(state, True)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         state["state"] = "downloading"
@@ -431,6 +442,11 @@ def download_update(app: Flask | None = None) -> dict[str, Any]:
         _write_state(app, state)
 
         expected = _expected_sha256(str(download.get("sha256_url") or ""), config["timeout"])
+        if not expected:
+            state["state"] = "error"
+            state["message"] = "缺少有效的 SHA-256 校验文件，已中止下载"
+            _download_progress = 0
+            return _public_state(state, True)
         digest = hashlib.sha256()
         with requests.get(url, stream=True, timeout=(10, 60)) as response:
             response.raise_for_status()
@@ -450,7 +466,7 @@ def download_update(app: Flask | None = None) -> dict[str, Any]:
                     if written % DOWNLOAD_PROGRESS_STEP == 0:
                         logger.debug("update download progress=%s%%", _download_progress)
         _download_progress = 100
-        if expected and digest.hexdigest() != expected:
+        if not expected or digest.hexdigest() != expected:
             target.unlink(missing_ok=True)
             state["state"] = "error"
             state["message"] = "更新包校验失败，已删除损坏文件"

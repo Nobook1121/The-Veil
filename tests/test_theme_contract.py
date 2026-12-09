@@ -9,7 +9,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -434,3 +436,103 @@ def test_all_registered_theme_tokens_meet_wcag_aa_contrast():
         ratio_bg = _contrast_ratio(values["text"], values["bg"])
         assert ratio_panel >= 4.5, f"{name} 正文/面板对比度 {ratio_panel:.2f}:1 低于 WCAG AA 4.5:1"
         assert ratio_bg >= 4.5, f"{name} 正文/背景对比度 {ratio_bg:.2f}:1 低于 WCAG AA 4.5:1"
+
+
+def _assemble_index_html() -> str:
+    index_dir = ROOT / "frontend" / "src" / "index"
+    parts = json.loads((index_dir / "index.parts.json").read_text(encoding="utf-8"))
+    return "\n".join(
+        (index_dir / part).read_text(encoding="utf-8").lstrip("\ufeff")
+        for part in parts
+    )
+
+
+def test_all_modals_and_top_level_overlays_are_direct_children_of_body():
+    """所有 Bootstrap 弹窗与全局浮层必须直挂 body，避免被内容区层叠上下文困在遮罩之下。"""
+    void_tags = {
+        "area", "base", "br", "col", "embed", "hr", "img",
+        "input", "link", "meta", "param", "source", "track", "wbr",
+    }
+    overlay_ids = {
+        "createSaveModal",
+        "roomTransferOwnerModal",
+        "roomHouseRulesModal",
+        "auth-modal",
+        "force-password-modal",
+        "user-card-popover",
+        "memberProfileCard",
+    }
+
+    class OverlayHostParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stack: list[tuple[str, str, str]] = []
+            self.non_body_modals: list[tuple[str, list[tuple[str, str, str]]]] = []
+            self.seen_ids: set[str] = set()
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            if tag in void_tags:
+                return
+            attr_map = {k: (v or "") for k, v in attrs}
+            elem_id = attr_map.get("id", "")
+            cls = attr_map.get("class", "")
+            classes = set(cls.split())
+            parent = self.stack[-1] if self.stack else None
+            if "modal" in classes or elem_id in overlay_ids:
+                if elem_id:
+                    self.seen_ids.add(elem_id)
+                if parent is None or parent[0] != "body":
+                    self.non_body_modals.append((elem_id or cls, list(self.stack)))
+            self.stack.append((tag, elem_id, cls))
+
+        def handle_endtag(self, tag: str) -> None:
+            while self.stack:
+                top_tag, _, _ = self.stack.pop()
+                if top_tag == tag:
+                    break
+
+    parser = OverlayHostParser()
+    parser.feed(_assemble_index_html())
+
+    missing = overlay_ids - parser.seen_ids
+    assert not missing, f"首页缺少预期的弹窗/浮层元素: {sorted(missing)}"
+    assert not parser.non_body_modals, (
+        "以下弹窗/浮层未直接挂在 <body> 下，会因祖先层叠上下文被 .modal-backdrop 遮住: "
+        f"{parser.non_body_modals}"
+    )
+
+
+def test_main_content_column_never_creates_stacking_context():
+    """所有样式表不得在 .col-10 或 #mainContent 上声明禁止的层叠上下文属性。"""
+    styles_dir = ROOT / "frontend" / "src" / "styles"
+    forbidden = re.compile(
+        r"\b(?:z-index|transform|filter|backdrop-filter|perspective|isolation|will-change|contain)\s*:",
+        re.I,
+    )
+    for css_file in sorted(styles_dir.glob("*.css")):
+        css = re.sub(r"/\*.*?\*/", "", css_file.read_text(encoding="utf-8"), flags=re.S)
+        for match in re.finditer(r"([^{}@]+)\{([^{}]*)\}", css, re.S):
+            selector_group = match.group(1)
+            body = match.group(2)
+            # 仅检查直接选中 .col-10 或 #mainContent 本身的选择器（不含其后代选择器）。
+            targets_container = any(
+                re.search(r"(?:\.col-10|#mainContent)(?:[.:#\[]|\s*$)", part.strip())
+                and not re.search(r"(?:\.col-10|#mainContent)\s+[^\s]", part.strip())
+                for part in selector_group.split(",")
+            )
+            if not targets_container:
+                continue
+            bad = forbidden.search(body)
+            assert bad is None, (
+                f"{css_file.name} 在容器选择器 `{selector_group.strip()}` 上使用了禁止属性 `{bad.group(0)}`"
+            )
+
+
+def test_modal_lifecycle_guards_portal_and_instance_reuse():
+    main_ts = (ROOT / "frontend" / "src" / "app" / "main.ts").read_text(encoding="utf-8")
+    rooms_ts = (ROOT / "frontend" / "src" / "app" / "rooms.ts").read_text(encoding="utf-8")
+
+    assert "target.parentElement !== document.body" in main_ts
+    assert "document.body.appendChild(target)" in main_ts
+    assert "bootstrap.Modal.getOrCreateInstance(modalElement).show()" in rooms_ts
+    assert 'element.addEventListener("shown.bs.modal", retryHideOnShown, { once: true })' in rooms_ts

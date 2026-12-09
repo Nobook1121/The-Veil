@@ -21,7 +21,11 @@ from trpg_server.agents.ai_request import PROBE_MAX_TOKENS
 from trpg_server.agents.config import load_ai_runtime_config
 from trpg_server.agents.http_retry import post_with_retry
 from trpg_server.ai_capabilities import chat_completions_endpoint
-from trpg_server.ai_platform_config import load_platform_config, ordered_platform_paths
+from trpg_server.ai_platform_config import (
+    LOCAL_PLACEHOLDER_API_KEY,
+    load_platform_config,
+    ordered_platform_paths,
+)
 from trpg_server.settings import CONFIG_DIR
 
 logger = logging.getLogger(__name__)
@@ -254,7 +258,7 @@ def probe_enabled_platform(
     base_url = section.get("base_url")
     api_key = section.get("api_key")
     if not api_key and resolved_id == "lmstudio":
-        api_key = "lm-studio"
+        api_key = LOCAL_PLACEHOLDER_API_KEY
     model = select_platform_model(config)
 
     result = probe_prefix_cache(

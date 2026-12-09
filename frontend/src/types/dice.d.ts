@@ -210,6 +210,9 @@ interface TrpgDiceTableApi {
     forceRequest(requestId: string): Promise<boolean>;
     effectiveLevel(): DiceAnimationLevel;
     baseLevel(): DiceAnimationLevel;
+    hasPendingTargetRoll(): boolean;
+    isRolling(): boolean;
+    defaultExpression(): Promise<string>;
 }
 
 interface TrpgDice3DApi {
@@ -217,8 +220,12 @@ interface TrpgDice3DApi {
         container: HTMLElement,
         options: Record<string, unknown>,
     ): {
-        roll(snapshot: DiceResultSnapshot, seed?: number | null): Promise<number[]>;
+        roll(snapshot: DiceResultSnapshot, seed?: number | null, rollOptions?: Record<string, unknown>): Promise<number[]>;
         setStatic(snapshot: DiceResultSnapshot): void;
+        showTable(): void;
+        clearDice?(): void;
+        setAppearance?(appearance: Record<string, unknown>): void;
+        freeze(): string | null;
         dispose(): void;
     };
 }

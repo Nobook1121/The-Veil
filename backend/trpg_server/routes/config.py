@@ -13,6 +13,7 @@ from trpg_server.ai_capabilities import chat_completions_endpoint, probe_respons
 from trpg_server.ai_platform_config import (
     DEFAULT_RATE_LIMIT_CONCURRENCY,
     DEFAULT_RATE_LIMIT_PER_MINUTE,
+    LOCAL_PLACEHOLDER_API_KEY,
     MAX_RATE_LIMIT_CONCURRENCY,
     MAX_RATE_LIMIT_PER_MINUTE,
     apply_rate_limit_fields,
@@ -399,7 +400,7 @@ def test_ai_platform_api(platform):
         if not base_url:
             return error_response("Base URL is not set", 400)
         if not api_key and platform == "lmstudio":
-            api_key = "lm-studio"
+            api_key = LOCAL_PLACEHOLDER_API_KEY
 
         headers = {
             "Content-Type": "application/json",
@@ -463,7 +464,7 @@ def detect_responses_api_support(platform):
         if not base_url:
             return error_response("Base URL is not set", 400)
         if not api_key and platform == "lmstudio":
-            api_key = "lm-studio"
+            api_key = LOCAL_PLACEHOLDER_API_KEY
 
         models = config.get("models") if isinstance(config.get("models"), list) else []
         model = next((item for item in models if isinstance(item, dict) and item.get("enabled", True)), None)

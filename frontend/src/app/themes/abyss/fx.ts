@@ -1,10 +1,10 @@
 /**
- * 「深渊帷幕」主题 · 个人设置同步、离屏纹理与符文图集（原版完整 + 精简模式双态）
+ * 「深渊帷幕」主题 · 个人设置同步、离屏纹理、符文图集与点击仪式波纹（高级版 + 精简模式双态）
  *
- * - 一次性离屏烘焙静态铜版画噪声 PNG 写入 `--theme-abyss-grain`（两种模式均零实时 SVG feTurbulence）；
+ * - 一次性离屏烘焙静态铜版画噪声 PNG 写入 `--theme-abyss-grain`（零实时 SVG feTurbulence）；
  * - 背景漂移符文与指针拖尾符文使用单一预烘焙 GlyphAtlas，零逐帧 fillText；
- * - 默认（simplified = false）：沿用原版全屏 24 枚漂移符文与饱满指针拖尾/点击爆裂；
- * - 精简模式（simplified = true）：退守左右两侧的 12–16 枚淡符文与克制指针反馈。
+ * - 高级版（simplified = false）：28 枚呼吸漂移符文 + 指针符文拖尾与暖金星屑 + 点击双环黄铜仪式印记波纹；
+ * - 精简模式（simplified = true）：保持左右侧退隐 12–16 枚淡符文与克制指针反馈不变。
  */
 namespace AbyssTheme {
     export interface FxSettings {
@@ -38,6 +38,7 @@ namespace AbyssTheme {
         phase: number;
         angle: number;
         spin: number;
+        lit: boolean;
     }
 
     interface FxParticle {
@@ -53,6 +54,15 @@ namespace AbyssTheme {
         angle: number;
         spin: number;
         warm: boolean;
+        brass: boolean;
+    }
+
+    interface SealRipple {
+        x: number;
+        y: number;
+        age: number;
+        duration: number;
+        rotation: number;
     }
 
     const RUNES = "ᚠᚢᚦᚨᚱᚲᚷᚹᚺᚾᛁᛃᛇᛈᛉᛊᛏᛒᛖᛗᛚᛜᛞᛟ";
@@ -82,6 +92,7 @@ namespace AbyssTheme {
     let isSimplified = false;
     let driftRunes: DriftRune[] = [];
     let particles: FxParticle[] = [];
+    let ripples: SealRipple[] = [];
     let lastTrailX = 0;
     let lastTrailY = 0;
     let hasTrailOrigin = false;
@@ -100,7 +111,7 @@ namespace AbyssTheme {
             fontSize: 16,
             fontFamily,
             fontWeight: "600",
-            color: rgba(BRASS, 0.92),
+            color: rgba(BRASS, 0.94),
             ratio: 2,
         });
         boneAtlas = ThemeFxEngine.createGlyphAtlas({
@@ -116,7 +127,7 @@ namespace AbyssTheme {
             fontSize: 16,
             fontFamily,
             fontWeight: "600",
-            color: rgba(OXBLOOD, 0.92),
+            color: rgba(OXBLOOD, 0.94),
             ratio: 2,
         });
     }
@@ -238,33 +249,36 @@ namespace AbyssTheme {
                     phase: seeded() * TAU,
                     angle: (seeded() - 0.5) * 0.45,
                     spin: (seeded() - 0.5) * 0.03,
+                    lit: false,
                 });
             }
         } else {
-            const count = narrow ? 14 : 24;
+            const count = narrow ? 16 : 28;
             for (let i = 0; i < count; i += 1) {
                 list.push({
                     x: seeded() * viewWidth,
                     y: seeded() * viewHeight,
                     scale: (9 + seeded() * 15) / 16,
                     glyph: RUNES.charAt(Math.floor(seeded() * RUNES.length)) || "ᚠ",
-                    alpha: 0.03 + seeded() * 0.09,
-                    speed: 3 + seeded() * 12,
+                    alpha: 0.035 + seeded() * 0.1,
+                    speed: 3.2 + seeded() * 11.5,
                     sway: 6 + seeded() * 20,
                     phase: seeded() * TAU,
                     angle: (seeded() - 0.5) * 0.5,
-                    spin: (seeded() - 0.5) * 0.04,
+                    spin: (seeded() - 0.5) * 0.045,
+                    lit: i % 6 === 0,
                 });
             }
         }
 
         driftRunes = list;
         particles = [];
+        ripples = [];
         hasTrailOrigin = false;
     }
 
     function drawAmbient(scene: Scene): void {
-        if (!settings.driftRunes || driftRunes.length === 0 || brassAtlas === null) {
+        if (!settings.driftRunes || driftRunes.length === 0 || brassAtlas === null || boneAtlas === null) {
             return;
         }
         const ctx = scene.ctx;
@@ -274,10 +288,10 @@ namespace AbyssTheme {
         }
         for (const rune of driftRunes) {
             rune.y -= rune.speed * scene.delta;
-            rune.x += Math.sin(scene.time * (scene.simplified ? 0.32 : 0.35) + rune.phase)
+            rune.x += Math.sin(scene.time * (scene.simplified ? 0.32 : 0.36) + rune.phase)
                 * rune.sway
                 * scene.delta
-                * (scene.simplified ? 0.14 : 0.12);
+                * (scene.simplified ? 0.14 : 0.13);
             rune.angle += rune.spin * scene.delta;
             if (rune.y < -40) {
                 rune.y = viewHeight + 30;
@@ -293,26 +307,30 @@ namespace AbyssTheme {
             if (!scene.simplified) {
                 const cx = (rune.x - viewWidth * 0.5) / Math.max(1, viewWidth * 0.5);
                 const cy = (rune.y - viewHeight * 0.46) / Math.max(1, viewHeight * 0.5);
-                const centerBias = clamp(Math.hypot(cx, cy) * 0.5, 0, 1);
-                alpha *= 0.55 + centerBias * 0.45;
+                const centerBias = clamp(Math.hypot(cx, cy) * 0.52, 0, 1);
+                const pulse = 0.64 + 0.36 * Math.sin(scene.time * 1.1 + rune.phase * 1.9);
+                alpha *= (0.48 + centerBias * 0.52) * pulse;
+                if (rune.lit) {
+                    drawGlow(ctx, BRASS, rune.x, rune.y, 16 * rune.scale, alpha * 0.48);
+                }
             }
             ctx.save();
             ctx.translate(rune.x, rune.y);
             ctx.rotate(rune.angle);
             ctx.globalAlpha = clamp(alpha, 0, scene.simplified ? 0.28 : 1);
-            brassAtlas.draw(ctx, rune.glyph, 0, 0, rune.scale);
+            (rune.lit && !scene.simplified ? boneAtlas : brassAtlas).draw(ctx, rune.glyph, 0, 0, rune.scale);
             ctx.restore();
         }
         ctx.restore();
     }
 
-    function spawnParticle(x: number, y: number, burst: boolean): void {
-        const maxParticles = isSimplified ? 48 : 90;
+    function spawnParticle(x: number, y: number, burst: boolean, burstAngle?: number): void {
+        const maxParticles = isSimplified ? 48 : 96;
         if (!settings.trail || particles.length >= maxParticles) {
             return;
         }
         const strength = settings.trailStrength;
-        const angle = Math.random() * TAU;
+        const angle = burstAngle ?? Math.random() * TAU;
         if (isSimplified) {
             const speed = burst ? 16 + Math.random() * 32 * strength : 3 + Math.random() * 10;
             particles.push({
@@ -328,23 +346,27 @@ namespace AbyssTheme {
                 angle: (Math.random() - 0.5) * 1,
                 spin: (Math.random() - 0.5) * 1.8,
                 warm: Math.random() < 0.16,
+                brass: false,
             });
             return;
         }
-        const speed = burst ? 20 + Math.random() * 42 * strength : 4 + Math.random() * 14;
+        const speed = burst ? 36 + Math.random() * 44 * strength : 4 + Math.random() * 14;
+        const ringOffset = burst ? 18 + Math.random() * 14 : 0;
+        const roll = Math.random();
         particles.push({
-            x,
-            y,
+            x: x + Math.cos(angle) * ringOffset,
+            y: y + Math.sin(angle) * ringOffset,
             vx: Math.cos(angle) * speed,
-            vy: Math.sin(angle) * speed - (burst ? 0 : 6),
-            scale: ((burst ? 12 : 9) + Math.random() * 12 * strength) / 16,
+            vy: Math.sin(angle) * speed - (burst ? 0 : 7),
+            scale: ((burst ? 11 : 9) + Math.random() * 9 * strength) / 16,
             glyph: randomRune(),
             age: 0,
-            life: (burst ? 0.7 : 0.5) + Math.random() * 0.6,
-            alpha: (burst ? 0.32 : 0.15) + 0.32 * strength,
-            angle: (Math.random() - 0.5) * 1.2,
-            spin: (Math.random() - 0.5) * 2.4,
-            warm: Math.random() < 0.14,
+            life: (burst ? 0.82 : 0.54) + Math.random() * 0.52,
+            alpha: (burst ? 0.30 : 0.16) + 0.28 * strength,
+            angle: burst ? angle + Math.PI * 0.5 : (Math.random() - 0.5) * 1.2,
+            spin: (Math.random() - 0.5) * 2.1,
+            warm: roll < 0.18,
+            brass: roll >= 0.18 && roll < 0.58,
         });
     }
 
@@ -393,19 +415,74 @@ namespace AbyssTheme {
         }
         const count = isSimplified
             ? Math.round((4 + settings.trailStrength * 6) * Math.min(1.4, settings.trailDensity + 0.4))
-            : Math.round((6 + settings.trailStrength * 10) * Math.min(1.5, settings.trailDensity + 0.45));
+            : Math.round((6 + settings.trailStrength * 7) * Math.min(1.4, settings.trailDensity + 0.35));
+        const baseRot = Math.random() * TAU;
         for (let i = 0; i < count; i += 1) {
-            spawnParticle(x, y, true);
+            const radial = isSimplified ? undefined : baseRot + (i / Math.max(1, count)) * TAU + (Math.random() - 0.5) * 0.22;
+            spawnParticle(x, y, true, radial);
+        }
+        if (!isSimplified) {
+            ripples.push({ x, y, age: 0, duration: 0.85, rotation: Math.random() * TAU });
+            if (ripples.length > 4) {
+                ripples.shift();
+            }
+        }
+    }
+
+    function drawSealRipples(ctx: CanvasRenderingContext2D, scene: Scene): void {
+        if (ripples.length === 0) return;
+        for (let i = ripples.length - 1; i >= 0; i -= 1) {
+            const rp = ripples[i];
+            if (rp === undefined) continue;
+            rp.age += scene.delta;
+            if (rp.age >= rp.duration) {
+                ripples.splice(i, 1);
+                continue;
+            }
+            const p = rp.age / rp.duration;
+            const eased = easeOutCubic(p);
+            const fade = (1 - p) * (1 - p);
+            const r = 14 + eased * (56 + settings.trailStrength * 28);
+
+            ctx.save();
+            ctx.translate(rp.x, rp.y);
+            ctx.rotate(rp.rotation + eased * 0.65);
+            ctx.strokeStyle = rgba(BRASS, fade * 0.52 * scene.intensity);
+            ctx.lineWidth = 1.4 * (1 - p * 0.5);
+            ctx.beginPath();
+            ctx.arc(0, 0, r, 0, TAU);
+            ctx.stroke();
+
+            ctx.strokeStyle = rgba(BONE, fade * 0.3 * scene.intensity);
+            ctx.lineWidth = 0.75;
+            ctx.beginPath();
+            ctx.arc(0, 0, r * 0.78, 0, TAU);
+            ctx.stroke();
+
+            // 四方位小菱刺
+            for (let k = 0; k < 4; k += 1) {
+                const a = (k / 4) * TAU;
+                ctx.beginPath();
+                ctx.moveTo(Math.cos(a) * r * 0.84, Math.sin(a) * r * 0.84);
+                ctx.lineTo(Math.cos(a) * r * 1.14, Math.sin(a) * r * 1.14);
+                ctx.strokeStyle = rgba(BRASS, fade * 0.62 * scene.intensity);
+                ctx.lineWidth = 1;
+                ctx.stroke();
+            }
+            ctx.restore();
         }
     }
 
     function drawPointer(scene: Scene): void {
-        if (particles.length === 0 || boneAtlas === null || oxbloodAtlas === null) {
+        if ((particles.length === 0 && ripples.length === 0) || boneAtlas === null || oxbloodAtlas === null || brassAtlas === null) {
             return;
         }
         const ctx = scene.ctx;
         ctx.save();
         ctx.globalCompositeOperation = "lighter";
+        if (!scene.simplified) {
+            drawSealRipples(ctx, scene);
+        }
         for (let i = particles.length - 1; i >= 0; i -= 1) {
             const p = particles[i];
             if (p === undefined) continue;
@@ -425,7 +502,7 @@ namespace AbyssTheme {
             ctx.translate(p.x, p.y);
             ctx.rotate(p.angle);
             ctx.globalAlpha = clamp(p.alpha * fade * scene.intensity, 0, scene.simplified ? 0.7 : 1);
-            const atlas = p.warm ? oxbloodAtlas : boneAtlas;
+            const atlas = p.warm ? oxbloodAtlas : p.brass ? brassAtlas : boneAtlas;
             atlas.draw(ctx, p.glyph, 0, 0, p.scale * (scene.simplified ? 0.72 + fade * 0.35 : 0.7 + fade * 0.5));
             ctx.restore();
         }
@@ -435,6 +512,7 @@ namespace AbyssTheme {
     function dispose(): void {
         driftRunes = [];
         particles = [];
+        ripples = [];
         hasTrailOrigin = false;
         disposeAtlases();
     }

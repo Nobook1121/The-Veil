@@ -250,3 +250,138 @@ def test_room_sync_maps_same_position_to_same_bar(cue_probe: dict) -> None:
     # 超过一个完整 cue 后进入下一次循环。
     assert sync["wrap"]["cycle"] >= 1
     assert sync["wrap"]["barIndex"] == 4
+
+
+def test_voice_rack_envelopes_and_equal_power_curves() -> None:
+    """验证修复后的声部音频图与等功率曲线：
+    - 淡入曲线严格递增、淡出曲线严格递减，且全程满足等功率互补；
+    - pad / strings / brass / organ / choir / bass / sub 的所有振荡器都经由包络节点，
+      绝不绕过包络或把包络重复直连到 host.out。
+    """
+    node = _node_binary()
+    if node is None:
+        pytest.skip("未安装 Node，跳过音频 DSP 回归测试")
+    voices_js = MODULE_DIR / "music-voices.js"
+    if not voices_js.is_file():
+        pytest.skip("未找到 music-voices.js 构建产物")
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+const source = fs.readFileSync(process.argv[1], "utf8");
+const sandbox = { console, Math, Number, Array, Float32Array, ArrayBuffer, WeakMap, Object };
+vm.createContext(sandbox);
+vm.runInContext(`${source}\n;globalThis.__voices = TrpgImmersiveMusicVoices;`, sandbox);
+const V = sandbox.__voices;
+
+// 1. 等功率淡入/淡出曲线：淡入严格递增、淡出严格递减，且 rising^2 + falling^2 ≈ 1。
+const up = Array.from(V.equalPowerCurve(0.0001, 1.0, true, 32));
+const down = Array.from(V.equalPowerCurve(1.0, 0.0001, false, 32));
+if (!(up[0] < 0.01 && up[up.length - 1] > 0.99)) throw new Error("rising endpoints invalid");
+if (!(down[0] > 0.99 && down[down.length - 1] < 0.01)) throw new Error("falling endpoints invalid");
+for (let i = 1; i < up.length; i += 1) {
+    if (up[i] < up[i - 1]) throw new Error(`rising not monotonic at ${i}`);
+    if (down[i] > down[i - 1]) throw new Error(`falling not monotonic at ${i}`);
+}
+for (let i = 0; i < up.length; i += 1) {
+    const power = up[i] * up[i] + down[i] * down[i];
+    if (Math.abs(power - 1.0) > 0.02) throw new Error(`equal power broken at ${i}: ${power}`);
+}
+
+// 2. 模拟 Web Audio 图，核查每个持续声部的节点连接路径。
+function makeMockAudio() {
+    let seq = 0;
+    const nodes = [];
+    const param = (init = 0) => {
+        const ops = [];
+        return {
+            value: init,
+            ops,
+            setValueAtTime(v, t) { this.value = v; ops.push(["set", v, t]); },
+            linearRampToValueAtTime(v, t) { ops.push(["lin", v, t]); },
+            exponentialRampToValueAtTime(v, t) { ops.push(["exp", v, t]); },
+            setValueCurveAtTime(c, t, d) { ops.push(["curve", Array.from(c), t, d]); },
+        };
+    };
+    const mkNode = (kind) => {
+        const node = {
+            id: `${kind}#${++seq}`,
+            kind,
+            outs: [],
+            connect(dest) { this.outs.push(dest); return dest; },
+            start() {},
+            stop() {},
+        };
+        nodes.push(node);
+        return node;
+    };
+    const hostOut = mkNode("hostOut");
+    const ctx = {
+        sampleRate: 44100,
+        createGain() { return Object.assign(mkNode("gain"), { gain: param(1) }); },
+        createOscillator() { return Object.assign(mkNode("osc"), { type: "sine", frequency: param(440), detune: param(0) }); },
+        createBiquadFilter() { return Object.assign(mkNode("filter"), { type: "lowpass", frequency: param(1000), Q: param(1), gain: param(0) }); },
+        createStereoPanner() { return Object.assign(mkNode("panner"), { pan: param(0) }); },
+        createBufferSource() { return Object.assign(mkNode("bufsrc"), { buffer: null, loop: false, playbackRate: param(1) }); },
+        createBuffer(ch, len) { return { duration: len / 44100, getChannelData: () => new Float32Array(len) }; },
+    };
+    const noise = ctx.createBuffer(1, 44100);
+    return { ctx, hostOut, noise, nodes };
+}
+
+function checkVoice(name, invoke) {
+    const { ctx, hostOut, noise, nodes } = makeMockAudio();
+    const rack = new V.Rack({ ctx, noise, out: hostOut, quality: 0, random: () => 0.5 });
+    invoke(rack);
+    // 包络节点是有 setValueAtTime + (linearRamp/expRamp/curve) 的 gain 节点，并且不是调制 LFO 深度节点。
+    const envNodes = new Set(
+        nodes.filter((n) => n.kind === "gain" && n.gain.ops.length >= 2 && n.outs.every((d) => d && d.kind)),
+    );
+    if (!envNodes.size) throw new Error(`${name}: missing envelope gain node`);
+    for (const env of envNodes) {
+        if (env.outs.includes(hostOut) && env.outs.length > 1) {
+            throw new Error(`${name}: envelope double-routed to hostOut and filter`);
+        }
+        if (env.outs.includes(hostOut) && name !== "pluck") {
+            throw new Error(`${name}: envelope bypassed voice filter straight to hostOut`);
+        }
+    }
+    // 任何能到达 hostOut 的音频振荡器（排除仅调制 AudioParam 的 LFO），其所有通路都必须经过包络节点。
+    const reachesHostOut = (start, visited = new Set()) => {
+        if (!start || !start.kind || visited.has(start)) return false;
+        if (start === hostOut) return true;
+        visited.add(start);
+        return (start.outs || []).some((next) => reachesHostOut(next, visited));
+    };
+    const audioOscs = nodes.filter((n) => n.kind === "osc" && reachesHostOut(n));
+    if (!audioOscs.length) throw new Error(`${name}: no audio oscillators reached hostOut`);
+    const canBypassEnvelope = (cur, visited = new Set()) => {
+        if (!cur || !cur.kind || visited.has(cur)) return false;
+        if (envNodes.has(cur)) return false;
+        if (cur === hostOut) return true;
+        visited.add(cur);
+        return (cur.outs || []).some((next) => canBypassEnvelope(next, visited));
+    };
+    for (const osc of audioOscs) {
+        if (canBypassEnvelope(osc)) throw new Error(`${name}: oscillator ${osc.id} bypassed envelope to hostOut!`);
+    }
+}
+
+checkVoice("pad", (r) => r.pad([60, 64, 67], 0, 2.0, 0.18, 1200, 0, 0.5, { legato: true, continuous: true }));
+checkVoice("strings", (r) => r.strings([60, 64, 67], 0, 2.0, 0.19, 1400, 0.1, 0.5, { continuous: true }));
+checkVoice("brass", (r) => r.brass([55, 62, 67], 0, 1.5, 0.17, 1100));
+checkVoice("organ", (r) => r.organ([48, 55, 60], 0, 2.0, 0.14, 0.45, { continuous: true }));
+checkVoice("choir", (r) => r.choir([57, 60, 64], 0, 2.0, 0.22, 0.6, { continuous: true }));
+checkVoice("bass", (r) => r.bass(36, 0, 2.0, 0.24, 0.25, { continuous: true }));
+checkVoice("sub", (r) => r.sub(40, 0, 2.0, 0.15));
+console.log("OK");
+"""
+    completed = subprocess.run(
+        [node, "-e", script, str(voices_js)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+    assert "OK" in completed.stdout

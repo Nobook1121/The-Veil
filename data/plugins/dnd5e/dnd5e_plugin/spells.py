@@ -32,6 +32,9 @@ from dnd5e_plugin.effects import (
     attack_modifiers,
     build_condition,
     card_of,
+    consume_attack_stances,
+    effect_ac_bonus,
+    save_advantage,
     save_modifiers,
 )
 from dnd5e_plugin.rules import ability_modifier, ability_score, proficiency_bonus, sheet_of
@@ -405,15 +408,77 @@ def _activity_kind(activity: Mapping[str, Any]) -> str:
     return _text(activity.get("type")).casefold()
 
 
+def _translate_resolution_activity(
+    activity: Mapping[str, Any],
+    *,
+    notes: list[str] | None = None,
+) -> dict[str, Any]:
+    """把一条 FVTT 次级结算活动（如冰刃的二次爆炸豁免）翻译为引擎子条目。"""
+    local_notes: list[str] = notes if notes is not None else []
+    kind = _activity_kind(activity)
+    label = _text(activity.get("name")) or kind or "secondary"
+    save: dict[str, Any] | None = None
+    attack: dict[str, Any] | None = None
+    automatic = False
+
+    raw_save = activity.get("save") if isinstance(activity.get("save"), Mapping) else {}
+    ability = raw_save.get("ability")
+    if isinstance(ability, (list, tuple)):
+        ability = ability[0] if ability else ""
+    ability = _text(ability).casefold()
+    if ability:
+        raw_damage_doc = activity.get("damage") if isinstance(activity.get("damage"), Mapping) else {}
+        save = {
+            "ability": ability,
+            "half_on_success": _text(raw_damage_doc.get("onSave")).casefold() == "half",
+        }
+
+    raw_attack = activity.get("attack") if isinstance(activity.get("attack"), Mapping) else {}
+    attack_type_raw = raw_attack.get("type")
+    if isinstance(attack_type_raw, Mapping):
+        attack_type_raw = attack_type_raw.get("value")
+    attack_text = _text(attack_type_raw).casefold()
+    if attack_text or kind == "attack":
+        attack = {"type": "melee" if "melee" in attack_text else "ranged"}
+
+    damage_rows, upcast_rules, _ = _damage_translation(activity.get("damage"), notes=local_notes)
+    healing, healing_rules = _healing_translation(activity.get("healing"), notes=local_notes)
+    if healing is not None:
+        damage_rows = []
+    if not save and not attack and damage_rows:
+        automatic = True
+    rules = healing_rules if healing is not None else upcast_rules
+    raw_target = activity.get("target") if isinstance(activity.get("target"), Mapping) else {}
+    _tspec, area_spec = _target_translation(raw_target, notes=local_notes) if raw_target else (None, None)
+
+    sub: dict[str, Any] = {
+        "id": _text(activity.get("_id") or activity.get("id") or kind),
+        "name": label,
+        "kind": kind or ("save" if save else ("attack" if attack else ("heal" if healing else "damage"))),
+        "save": save,
+        "attack": attack,
+        "damage": damage_rows,
+        "upcast": {"rules": rules},
+    }
+    if healing is not None:
+        sub["healing"] = healing
+    if automatic:
+        sub["automatic_damage"] = True
+    if area_spec is not None:
+        sub["area_spec"] = area_spec
+        sub["area"] = {"shape": area_spec["shape"], "radius_ft": area_spec["size_ft"]}
+    return sub
+
+
 def _primary_activity(
     activities: list[dict[str, Any]],
     notes: list[str],
 ) -> dict[str, Any] | None:
-    """挑一个「有结算含义」的活动当主活动；其余如实进 note。
+    """挑第一个「有结算含义」的活动当主活动；其余次级活动记入摘要供联动结算。
 
-    文档可以有多个活动（Ice Knife 就是 attack 1d10 + save 2d6 两段），而本引擎
-    的条目只有一套 ``save``/``attack``/``damage``。按源顺序取第一个有结算含义
-    的，剩下的**不猜**——写成一条 note 让 DM 手动结算。
+    例如 *Ice Knife*（冰刃）：主活动为远程法术攻击 `1d10 piercing`，次级活动为
+    爆炸敏捷豁免 `2d6 cold`。次级活动会在 :func:`_spell_document_entry` 中翻译进
+    ``entry["secondary_activities"]``，施法时自动依次结算（无论主攻击是否命中）。
     """
     if not activities:
         return None
@@ -421,16 +486,16 @@ def _primary_activity(
         (row for row in activities if _activity_kind(row) in SPELL_RESOLUTION_ACTIVITIES),
         activities[0],
     )
-    skipped = [
+    secondary = [
         row
         for row in activities
         if row is not primary and _activity_kind(row) in SPELL_RESOLUTION_ACTIVITIES
     ]
-    for row in skipped:
+    for row in secondary:
         detail = _activity_damage_summary(row)
-        label = _activity_kind(row) or "activity"
+        label = _text(row.get("name")) or _activity_kind(row) or "activity"
         notes.append(
-            f"源条目另有活动「{label}」{detail}，本引擎只翻译主活动，需手动结算。"
+            f"源条目另有次级活动「{label}」{detail}，施法时将自动联动结算。"
         )
     return primary
 
@@ -842,6 +907,26 @@ def _spell_document_entry(document: Mapping[str, Any]) -> dict[str, Any]:
         entry["healing"] = healing
     if automatic:
         entry["automatic_damage"] = True
+    secondary_raw = [
+        row
+        for row in activities
+        if row is not activity and _activity_kind(row) in SPELL_RESOLUTION_ACTIVITIES
+    ]
+    if secondary_raw:
+        translated_secondary = [
+            _translate_resolution_activity(row, notes=notes) for row in secondary_raw
+        ]
+        entry["secondary_activities"] = translated_secondary
+        if area_spec is None:
+            first_sec_area = next(
+                (item["area_spec"] for item in translated_secondary if isinstance(item.get("area_spec"), Mapping)),
+                None,
+            )
+            if first_sec_area is not None:
+                entry["secondary_area"] = {
+                    "shape": first_sec_area["shape"],
+                    "size_ft": first_sec_area["size_ft"],
+                }
     if not activities:
         notes.append("源条目没有活动数据（旧形态），只翻译了基础字段，伤害需手动结算。")
     return entry
@@ -1126,6 +1211,137 @@ class Dnd5eSpells:
         computed = spellcasting_profile(sheet_of(card) if isinstance(card, Mapping) else {})
         return _text((computed or {}).get("ability")).casefold()
 
+    def counter_candidates(
+        self,
+        combat: Mapping[str, Any],
+        caster: Mapping[str, Any],
+        spell: Any,
+    ) -> list[dict[str, Any]]:
+        """枚举可对本次施法发动【反制法术】的 5e 战斗者（反应 > 0、已知/准备、有 ≥3 环位）。"""
+        if _text(spell).lower() in {"counter-spell", "counterspell", "反制法术"}:
+            return []
+        rows: list[dict[str, Any]] = []
+        for name, combatant in (combat.get("combatants") or {}).items():
+            if not isinstance(combatant, Mapping) or combatant is caster:
+                continue
+            if combatant.get("dead") or combatant.get("unconscious") or combatant.get("dying"):
+                continue
+            budget = combatant.get("budget") if isinstance(combatant.get("budget"), Mapping) else {}
+            if _as_int(budget.get("reaction"), 0) <= 0:
+                continue
+            known = {
+                _text(item).lower()
+                for key in ("spells_known", "spells_prepared", "known_spells")
+                for item in (combatant.get(key) or [])
+            }
+            if not ({"counter-spell", "counterspell", "反制法术"} & known):
+                continue
+            slots = combatant.get("spell_slots") if isinstance(combatant.get("spell_slots"), Mapping) else {}
+            avail_levels = [
+                lv
+                for lv in range(3, 10)
+                if isinstance(slots.get(str(lv)), Mapping)
+                and _as_int(slots[str(lv)].get("max"), 0) - _as_int(slots[str(lv)].get("used"), 0) > 0
+            ]
+            if not avail_levels:
+                continue
+            rows.append(
+                {
+                    "name": str(name),
+                    "is_player": bool(combatant.get("is_player")),
+                    "slot_level": avail_levels[0],
+                    "available_slot_levels": avail_levels,
+                }
+            )
+        return rows
+
+    def consume_counter_slot(
+        self,
+        reactor: dict[str, Any] | None,
+        requested_slot: int = 0,
+        *,
+        scheduler: Any = None,
+    ) -> int:
+        """扣除反制施法者的法术位（支持升环）与反应额度，返回实际消耗的环阶；无可用位或反应时返回 0。"""
+        req = _as_int(requested_slot, 0)
+        if reactor is None:
+            return max(3, min(9, req)) if req >= 3 else 3
+        if scheduler is not None and getattr(scheduler, "budget_of", None):
+            b = scheduler.budget_of(reactor)
+            if isinstance(b, Mapping) and _as_int(b.get("reaction"), 0) <= 0:
+                return 0
+        elif isinstance(reactor.get("budget"), Mapping):
+            if _as_int(reactor["budget"].get("reaction"), 0) <= 0:
+                return 0
+
+        reactor_slots = reactor.setdefault("spell_slots", {})
+        chosen_slot = 0
+        chosen_row: dict[str, Any] | None = None
+        if 3 <= req <= 9:
+            cand = reactor_slots.get(str(req))
+            if isinstance(cand, dict) and _as_int(cand.get("max"), 0) - _as_int(cand.get("used"), 0) > 0:
+                chosen_slot = req
+                chosen_row = cand
+        if chosen_row is None:
+            for lv in range(3, 10):
+                cand = reactor_slots.get(str(lv))
+                if isinstance(cand, dict) and _as_int(cand.get("max"), 0) - _as_int(cand.get("used"), 0) > 0:
+                    chosen_slot = lv
+                    chosen_row = cand
+                    break
+        if chosen_row is None or chosen_slot < 3:
+            return 0
+        chosen_row["used"] = _as_int(chosen_row.get("used"), 0) + 1
+        if scheduler is not None and getattr(scheduler, "budget_of", None):
+            if scheduler.budget_of(reactor):
+                scheduler.spend_budget(reactor, "reaction", 1)
+        elif isinstance(reactor.get("budget"), dict):
+            reactor["budget"]["reaction"] = max(0, _as_int(reactor["budget"].get("reaction"), 0) - 1)
+        return chosen_slot
+
+    def spell_hud_meta(self, spell: Any, card: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """供 VTT 行动面板读取的只读法术元数据（AoE 形状尺寸、豁免属性、次级活动数）。"""
+        entry = spell if isinstance(spell, Mapping) else _pack_entry("spell", spell)
+        if entry is None and card is not None:
+            entry = _card_spell_entry(card, spell)
+        if not isinstance(entry, Mapping):
+            return {}
+        out: dict[str, Any] = {}
+        area_spec = entry.get("area_spec") if isinstance(entry.get("area_spec"), Mapping) else None
+        area_raw = entry.get("area") if isinstance(entry.get("area"), Mapping) else None
+        if area_spec and _as_int(area_spec.get("size_ft"), 0) > 0:
+            out["area"] = {
+                "shape": _text(area_spec.get("shape")).lower() or "circle",
+                "size_ft": _as_int(area_spec.get("size_ft"), 15),
+            }
+        elif area_raw:
+            size_val = _as_int(
+                area_raw.get("size_ft")
+                or area_raw.get("radius_ft")
+                or area_raw.get("length_ft")
+                or area_raw.get("size"),
+                0,
+            )
+            if size_val > 0:
+                out["area"] = {
+                    "shape": _text(area_raw.get("shape") or area_raw.get("type")).lower() or "circle",
+                    "size_ft": size_val,
+                }
+        sec_area = entry.get("secondary_area") if isinstance(entry.get("secondary_area"), Mapping) else None
+        if sec_area and _as_int(sec_area.get("size_ft"), 0) > 0:
+            out["secondary_area"] = {
+                "shape": _text(sec_area.get("shape")).lower() or "circle",
+                "size_ft": _as_int(sec_area.get("size_ft"), 5),
+            }
+        save = entry.get("save") if isinstance(entry.get("save"), Mapping) else None
+        if save and _text(save.get("ability")):
+            out["save_ability"] = _text(save.get("ability")).lower()
+        sec_acts = entry.get("secondary_activities")
+        if isinstance(sec_acts, list) and sec_acts:
+            out["secondary_activity_count"] = len(sec_acts)
+            out["secondary_labels"] = [_text(a.get("name") or a.get("kind")) for a in sec_acts if isinstance(a, Mapping)]
+        return out
+
     # -- 施法 -------------------------------------------------------------
     def cast(
         self,
@@ -1134,6 +1350,7 @@ class Dnd5eSpells:
         *,
         spell: Any = "",
         targets: list[dict[str, Any]] | None = None,
+        secondary_targets: list[dict[str, Any]] | None = None,
         slot_level: int | None = None,
         target_cards: Mapping[str, Mapping[str, Any]] | None = None,
         rng: Callable[[int], int] | None = None,
@@ -1142,6 +1359,8 @@ class Dnd5eSpells:
         noncombat: bool = False,
         ritual: bool = False,
         save_results: Mapping[str, Any] | None = None,
+        advantage: bool = False,
+        disadvantage: bool = False,
     ) -> dict[str, Any]:
         entry = _pack_entry("spell", spell)
         if entry is None:
@@ -1310,7 +1529,8 @@ class Dnd5eSpells:
                         }
                     )
                 else:
-                    auto, disadvantage = save_modifiers(target, ability)
+                    auto, s_disadvantage = save_modifiers(target, ability)
+                    s_advantage = save_advantage(target, ability)
                     save_outcome = self.checks.roll_outcome(
                         target_card if isinstance(target_card, Mapping) else card_of(target),
                         CheckRequest(
@@ -1320,7 +1540,8 @@ class Dnd5eSpells:
                             extra={
                                 "ability": ability,
                                 "auto_fail": auto,
-                                "disadvantage": disadvantage,
+                                "advantage": s_advantage,
+                                "disadvantage": s_disadvantage,
                                 "label": f"{label}豁免",
                             },
                         ),
@@ -1357,25 +1578,49 @@ class Dnd5eSpells:
                     target,
                     ranged=_text((attack or {}).get("type")).casefold() != "melee",
                 )
+                eff_adv = bool(advantage) or condition_mods["advantage"]
+                eff_dis = bool(disadvantage) or condition_mods["disadvantage"]
+                if eff_adv and eff_dis:
+                    eff_adv = eff_dis = False
+                target_ac = _as_int(target.get("armorClass") or target.get("ac"), 10) + effect_ac_bonus(target)
                 natural_attack = self.checks.roll_outcome(
                     card if isinstance(card, Mapping) else card_of(caster),
                     CheckRequest(
                         kind="attack",
                         name=f"{label}攻击",
-                        target=_as_int(target.get("armorClass") or target.get("ac"), 10),
+                        target=target_ac,
                         modifier=attack_bonus,
                         extra={
                             "label": f"{label}攻击",
-                            "advantage": condition_mods["advantage"],
-                            "disadvantage": condition_mods["disadvantage"],
+                            "advantage": eff_adv,
+                            "disadvantage": eff_dis,
                         },
                     ),
                     rng,
                 )
+                consume_attack_stances(caster, target)
                 hit = bool(natural_attack.success)
                 critical = natural_attack.degree == "critical_success"
                 results["attack"] = natural_attack.to_dict()
             if not hit and not (save and save.get("half_on_success")):
+                if save and save_outcome is not None and save_outcome.success:
+                    notes.append(f"{target_name} 豁免成功（{save_outcome.presentation.get('summary', '')}）")
+                if save and self.combat is not None:
+                    from dnd5e_plugin.combat import _run_workflow_hooks
+
+                    hook_res = _run_workflow_hooks(
+                        self.combat,
+                        caster,
+                        target,
+                        {"name": label, "damage_type": (upcast["damage"][0].get("type") if upcast.get("damage") else "force")},
+                        attacker_card=card,
+                        hit=not save_success,
+                        rng=rng,
+                        combat=combat,
+                        trigger="onSaveSuccess" if save_success else "onSaveFail",
+                    )
+                    if hook_res and hook_res.get("notes"):
+                        notes.extend(str(n) for n in hook_res["notes"] if _text(n))
                 continue
             for row in upcast["damage"]:
                 dice = _text(row.get("dice"))
@@ -1461,6 +1706,186 @@ class Dnd5eSpells:
                         concentration_refs.append({"target": target_name, "id": stored.get("id")})
             if save and not hit and save_outcome is not None and save_outcome.success:
                 notes.append(f"{target_name} 豁免成功（{save_outcome.presentation.get('summary', '')}）")
+            if save and self.combat is not None:
+                from dnd5e_plugin.combat import _run_workflow_hooks
+
+                hook_res = _run_workflow_hooks(
+                    self.combat,
+                    caster,
+                    target,
+                    {"name": label, "damage_type": (upcast["damage"][0].get("type") if upcast.get("damage") else "force")},
+                    attacker_card=card,
+                    hit=not save_success,
+                    rng=rng,
+                    combat=combat,
+                    trigger="onSaveSuccess" if save_success else "onSaveFail",
+                )
+                if hook_res and hook_res.get("notes"):
+                    notes.extend(str(n) for n in hook_res["notes"] if _text(n))
+
+        # 多活动导入法术（如 FVTT *Ice Knife*）：主活动结算后自动依次结算次级活动
+        # （例如无论主攻击是否命中，冰晶爆裂仍对 secondary_targets 或原 targets 触发敏捷豁免）。
+        sec_activities = entry.get("secondary_activities")
+        if isinstance(sec_activities, list) and sec_activities:
+            sec_target_list = [
+                t
+                for t in (secondary_targets if secondary_targets is not None else target_list)
+                if isinstance(t, dict)
+            ]
+            sec_reports: list[dict[str, Any]] = []
+            for sec in sec_activities:
+                if not isinstance(sec, Mapping):
+                    continue
+                sec_label = _text(sec.get("name") or sec.get("kind")) or "次级活动"
+                sec_entry_like = {
+                    "level": level,
+                    "damage": list(sec.get("damage") or []),
+                    "healing": sec.get("healing"),
+                    "upcast": sec.get("upcast") if isinstance(sec.get("upcast"), Mapping) else {"rules": []},
+                }
+                sec_upcast = spell_schema.apply_upcast(
+                    sec_entry_like, slot_level=use_level, caster_level=caster_level
+                )
+                sec_save = sec.get("save") if isinstance(sec.get("save"), Mapping) else None
+                sec_atk = sec.get("attack") if isinstance(sec.get("attack"), Mapping) else None
+                sec_report: dict[str, Any] = {
+                    "id": _text(sec.get("id")),
+                    "name": sec_label,
+                    "kind": _text(sec.get("kind")),
+                    "saves": [],
+                    "attacks": [],
+                    "damage": [],
+                    "healing": [],
+                }
+                for starget in sec_target_list:
+                    st_name = _text(starget.get("name"))
+                    st_card = (target_cards or {}).get(st_name)
+                    sec_hit = True
+                    sec_crit = False
+                    sec_save_success: bool | None = None
+                    if sec_save:
+                        s_ability = _text(sec_save.get("ability")) or "dex"
+                        auto, s_dis = save_modifiers(starget, s_ability)
+                        s_adv = save_advantage(starget, s_ability)
+                        s_out = self.checks.roll_outcome(
+                            st_card if isinstance(st_card, Mapping) else card_of(starget),
+                            CheckRequest(
+                                kind="save",
+                                name=f"{s_ability}豁免",
+                                target=dc,
+                                extra={
+                                    "ability": s_ability,
+                                    "auto_fail": auto,
+                                    "advantage": s_adv,
+                                    "disadvantage": s_dis,
+                                    "label": f"{label}·{sec_label}豁免",
+                                },
+                            ),
+                            rng,
+                        )
+                        sec_save_success = bool(s_out.success)
+                        sec_hit = not sec_save_success
+                        save_row = {
+                            "target": st_name,
+                            "ability": s_ability,
+                            "success": sec_save_success,
+                            "auto_fail": auto,
+                            "total": s_out.total,
+                            "dc": s_out.target,
+                            "summary": s_out.presentation.get("summary", ""),
+                            "dice": list(s_out.dice),
+                            "detail": dict(s_out.detail),
+                            "presentation": dict(s_out.presentation),
+                            "degree": s_out.degree,
+                            "activity": sec_label,
+                        }
+                        results["saves"].append(save_row)
+                        sec_report["saves"].append(save_row)
+                    elif sec_atk is not None:
+                        c_mods = attack_modifiers(
+                            caster,
+                            starget,
+                            ranged=_text(sec_atk.get("type")).casefold() != "melee",
+                        )
+                        e_adv = bool(advantage) or c_mods["advantage"]
+                        e_dis = bool(disadvantage) or c_mods["disadvantage"]
+                        if e_adv and e_dis:
+                            e_adv = e_dis = False
+                        st_ac = _as_int(starget.get("armorClass") or starget.get("ac"), 10) + effect_ac_bonus(starget)
+                        s_atk_out = self.checks.roll_outcome(
+                            card if isinstance(card, Mapping) else card_of(caster),
+                            CheckRequest(
+                                kind="attack",
+                                name=f"{label}·{sec_label}攻击",
+                                target=st_ac,
+                                modifier=attack_bonus,
+                                extra={
+                                    "label": f"{label}·{sec_label}攻击",
+                                    "advantage": e_adv,
+                                    "disadvantage": e_dis,
+                                },
+                            ),
+                            rng,
+                        )
+                        sec_hit = bool(s_atk_out.success)
+                        sec_crit = s_atk_out.degree == "critical_success"
+                        atk_row = {**s_atk_out.to_dict(), "target": st_name, "activity": sec_label}
+                        sec_report["attacks"].append(atk_row)
+                    if not sec_hit and not (sec_save and sec_save.get("half_on_success")):
+                        if sec_save and sec_save_success:
+                            notes.append(f"{st_name} 通过了{label}·{sec_label}豁免。")
+                        continue
+                    for row in sec_upcast.get("damage") or []:
+                        dice = _text(row.get("dice"))
+                        damage_type = _text(row.get("type")) or "force"
+                        terms, fixed = _parse_damage(dice)
+                        amount, _detail = _roll_terms(terms, fixed, rng, critical=sec_crit)
+                        if sec_save and sec_save_success:
+                            amount = amount // 2 if sec_save.get("half_on_success") else 0
+                        if amount <= 0:
+                            continue
+                        if self.combat is None:
+                            dmg_row = {
+                                "target": st_name,
+                                "amount": amount,
+                                "type": damage_type,
+                                "requested": amount,
+                                "dice": dice,
+                                "activity": sec_label,
+                            }
+                        else:
+                            dmg_row = self.combat._apply_damage(
+                                starget,
+                                amount,
+                                damage_type,
+                                critical=sec_crit,
+                                combat=combat,
+                                rng=rng,
+                            )
+                            dmg_row["target"] = st_name
+                            dmg_row["dice"] = dice
+                            dmg_row["activity"] = sec_label
+                        results["damage"].append(dmg_row)
+                        sec_report["damage"].append(dmg_row)
+                    sec_heal = sec_upcast.get("healing")
+                    if isinstance(sec_heal, Mapping) and sec_heal:
+                        terms, fixed = _parse_damage(sec_heal.get("dice"))
+                        healed, _detail = _roll_terms(terms, fixed, rng)
+                        if sec_heal.get("add_spellcasting_modifier"):
+                            healed += ability_modifier(
+                                ability_score(
+                                    sheet_of(card) if isinstance(card, Mapping) else {},
+                                    _text(profile.get("ability")) or "wis",
+                                )
+                            )
+                        h_row = self._apply_healing(starget, max(0, healed))
+                        h_row["target"] = st_name
+                        h_row["activity"] = sec_label
+                        results["healing"].append(h_row)
+                        sec_report["healing"].append(h_row)
+                sec_reports.append(sec_report)
+            if sec_reports:
+                results["secondary_activities"] = sec_reports
 
         if entry.get("concentration"):
             record = {
@@ -1477,6 +1902,33 @@ class Dnd5eSpells:
         if ritual and noncombat:
             notes.append("仪式施法额外耗时 10 分钟；需要计时时用 scene.advance 推进时间。")
         results["summary"] = self._summary(caster, label, use_level, results)
+        from dnd5e_plugin.combat_actions import build_narrative_cues
+
+        dmg_rows = [r for r in (results.get("damage") or []) if isinstance(r, Mapping)]
+        heal_rows = [r for r in (results.get("healing") or []) if isinstance(r, Mapping)]
+        total_dmg = sum(_as_int(r.get("effective", r.get("amount")), 0) for r in dmg_rows)
+        total_heal = sum(_as_int(r.get("healed", r.get("amount")), 0) for r in heal_rows)
+        first_dmg = dmg_rows[0] if dmg_rows else {}
+        first_target = target_list[0] if target_list else {}
+        atk_dict = results.get("attack") if isinstance(results.get("attack"), Mapping) else None
+        results["cues"] = build_narrative_cues(
+            kind="heal" if total_heal > 0 and total_dmg <= 0 else ("spell_attack" if atk_dict else "spell"),
+            hit=bool(atk_dict.get("success")) if atk_dict else (total_dmg > 0 or bool(results.get("effects"))),
+            critical=bool(atk_dict and atk_dict.get("degree") == "critical_success"),
+            fumble=bool(atk_dict and atk_dict.get("degree") == "critical_failure"),
+            damage=total_dmg,
+            damage_type=_text(first_dmg.get("damage_type") or first_dmg.get("type")),
+            healing=total_heal,
+            target_hp_before=first_dmg.get("hp_before"),
+            target_hp_after=first_dmg.get("hp_after"),
+            target_max_hp=_as_int(first_target.get("max_hp"), 0) or None,
+            target_dead=any(bool(r.get("dead")) for r in dmg_rows),
+            target_dying=any(bool(r.get("dying")) for r in dmg_rows),
+            resistance=any(bool(r.get("resistance")) for r in dmg_rows),
+            vulnerability=any(bool(r.get("vulnerability")) for r in dmg_rows),
+            immunity=any(bool(r.get("immunity")) for r in dmg_rows),
+            extra_tags=["spell", f"spell_lv_{use_level}"] + (["concentration"] if entry.get("concentration") else []),
+        )
         return results
 
     # -- 持续区域 ---------------------------------------------------------

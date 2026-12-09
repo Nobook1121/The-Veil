@@ -230,6 +230,7 @@ def build_ai_request() -> Callable[[str], str]:
     from trpg_server.agents.config import load_ai_runtime_config
     from trpg_server.agents.http_retry import post_with_retry
     from trpg_server.ai_capabilities import chat_completions_endpoint
+    from trpg_server.ai_platform_config import LOCAL_PLACEHOLDER_API_KEY
     from trpg_server.role_config import resolve_task_model
     from trpg_server.scenario_ai import extract_ai_response, load_enabled_platform, select_model, summary_role
 
@@ -246,7 +247,7 @@ def build_ai_request() -> Callable[[str], str]:
     config_dir = current_app.config.get("CONFIG_DIR")
     runtime_config = load_ai_runtime_config(config_dir)
     model = resolve_task_model(runtime_config, platform_config, "narrative_fill", select_model(platform_config))
-    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key or 'lm-studio'}"}
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key or LOCAL_PLACEHOLDER_API_KEY}"}
     try:
         timeout = int(config.get("timeout", 60))
     except (TypeError, ValueError):

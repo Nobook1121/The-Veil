@@ -138,12 +138,135 @@ def register_socket_events(socketio):
         lambda event, payload: socketio.emit(event, payload, room=payload.get("room_id"))
     )
 
-    # 战斗轮面板：战斗状态每次落盘后广播给房间内所有客户端。
+    # 战斗轮面板：战斗状态每次落盘后广播；dnd5e 活跃战斗按观察者裁剪敌方精确数值。
     from trpg_server.agents.tools import combat
+    from trpg_server.combat.settings import resolve_settings
 
-    combat.register_broadcaster(
-        lambda event, payload: socketio.emit(event, payload, room=payload.get("room_id"))
-    )
+    def _redact_combat_payload_for_player(payload: dict[str, Any]) -> dict[str, Any]:
+        out = dict(payload)
+        order = payload.get("order")
+        if not isinstance(order, list):
+            return out
+        redacted_order: list[Any] = []
+        for item in order:
+            if not isinstance(item, dict):
+                redacted_order.append(item)
+                continue
+            is_ally = bool(item.get("is_player")) or str(item.get("side") or "").strip().lower() in ("player", "ally")
+            if is_ally:
+                redacted_order.append(item)
+            else:
+                cleaned = dict(item)
+                for hidden_key in ("hp", "max_hp", "temp_hp", "ac", "armor", "spell_slots"):
+                    cleaned.pop(hidden_key, None)
+                redacted_order.append(cleaned)
+        out["order"] = redacted_order
+        return out
+
+    def _broadcast_combat(event: str, payload: Any) -> None:
+        if not isinstance(payload, dict):
+            return
+        room_id = str(payload.get("room_id") or "").strip()
+        if not room_id:
+            return
+        if event != "combat_updated" or not payload.get("active"):
+            socketio.emit(event, payload, room=room_id)
+            return
+        _room_dir, info = find_room(room_id)
+        if not isinstance(info, dict):
+            socketio.emit(event, payload, room=room_id)
+            return
+        if str(resolve_settings(info).ruleset_id or "").strip().lower() != "dnd5e":
+            socketio.emit(event, payload, room=room_id)
+            return
+        creator_id = str(info.get("creator_id") or "").strip()
+        seen_uids: set[str] = set()
+        player_payload: dict[str, Any] | None = None
+        for member in info.get("members") or []:
+            if not isinstance(member, dict):
+                continue
+            if member.get("is_active", True) is False or member.get("status") == ROOM_MEMBER_REMOVED:
+                continue
+            uid = member.get("user_id")
+            if uid is None:
+                continue
+            uid_key = str(uid).strip()
+            if not uid_key or uid_key in seen_uids:
+                continue
+            seen_uids.add(uid_key)
+            is_mgr = (bool(creator_id) and uid_key == creator_id) or member.get("room_role") in ("owner", "admin")
+            if is_mgr:
+                socketio.emit(event, payload, room=f"user:{uid}")
+            else:
+                if player_payload is None:
+                    player_payload = _redact_combat_payload_for_player(payload)
+                socketio.emit(event, player_payload, room=f"user:{uid}")
+        if creator_id and creator_id not in seen_uids:
+            socketio.emit(event, payload, room=f"user:{creator_id}")
+
+    combat.register_broadcaster(_broadcast_combat)
+
+    from trpg_server.workflows import access as flow_access, engine as workflow_engine
+
+    def _broadcast_workflow(event: str, payload: Any) -> None:
+        if not isinstance(payload, dict):
+            return
+        room_id = str(payload.get("room_id") or "").strip()
+        if not room_id:
+            return
+        room_dir, info = find_room(room_id)
+        if room_dir is None or not isinstance(info, dict):
+            return
+        flow_id = str(payload.get("flow_id") or "").strip()
+        if not flow_id:
+            return
+        flow = workflow_engine.WorkflowEngine(room_dir, room_id=room_id).get(flow_id, expire=False)
+        if not isinstance(flow, dict):
+            return
+        creator_id = str(info.get("creator_id") or "").strip()
+        steps = [s for s in (flow.get("steps") or []) if isinstance(s, dict)]
+        steps_by_id = {str(s.get("id") or ""): s for s in steps}
+        seen_uids: set[str] = set()
+        for member in info.get("members") or []:
+            if not isinstance(member, dict):
+                continue
+            if member.get("is_active", True) is False or member.get("status") == ROOM_MEMBER_REMOVED:
+                continue
+            uid = member.get("user_id")
+            if uid is None:
+                continue
+            uid_key = str(uid).strip()
+            if not uid_key or uid_key in seen_uids:
+                continue
+            seen_uids.add(uid_key)
+            is_mgr = (bool(creator_id) and uid_key == creator_id) or member.get("room_role") in ("owner", "admin")
+            if not flow_access.flow_visible_to(flow, user_id=uid, manager=is_mgr, info=info):
+                continue
+            if is_mgr:
+                socketio.emit(event, payload, room=f"user:{uid}")
+                continue
+            owns_reaction = any(
+                str(st.get("id") or "").startswith(flow_access.REACTION_PREFIX)
+                and flow_access.step_belongs_to(flow, st, user_id=uid, info=info)
+                for st in steps
+            )
+            filtered = dict(payload)
+            filtered["awaiting"] = [
+                a
+                for a in (payload.get("awaiting") or [])
+                if isinstance(a, dict)
+                and str(a.get("id") or "") in steps_by_id
+                and flow_access.step_belongs_to(flow, steps_by_id[str(a.get("id") or "")], user_id=uid, info=info)
+            ]
+            if not owns_reaction:
+                filtered["reaction"] = None
+                filtered["reaction_options"] = []
+                filtered.pop("target_ac", None)
+            socketio.emit(event, filtered, room=f"user:{uid}")
+        if creator_id and creator_id not in seen_uids:
+            socketio.emit(event, payload, room=f"user:{creator_id}")
+
+    workflow_engine.register_broadcaster(_broadcast_workflow)
 
     # 沉浸系统：配乐导演指令与配图结果都按房间广播，只有房间内客户端可见。
     # 道具投递带 audience 时逐用户推送，避免部分揭示的内容被非收件人收到。
@@ -294,7 +417,8 @@ def register_socket_events(socketio):
             disconnect()
             return
 
-        room_id = str((data or {}).get("room_id") or "").strip()
+        payload = data if isinstance(data, dict) else {}
+        room_id = str(payload.get("room_id") or "").strip()
         if not room_id:
             emit("room_error", {"code": "room_required", "message": "缺少房间 ID"})
             return
@@ -330,18 +454,28 @@ def register_socket_events(socketio):
 
     @socketio.on("leave_room")
     def handle_leave_room(data):
-        room_id = str((data or {}).get("room_id") or "").strip()
-        if room_id:
-            leave_room(room_id)
-            if "user_id" in session:
-                _remove_room_for_socket(str(session["user_id"]), cast(Any, request).sid, room_id)
+        if not _session_is_current():
+            emit("session_expired")
+            disconnect()
+            return
+
+        payload = data if isinstance(data, dict) else {}
+        room_id = str(payload.get("room_id") or "").strip()
+        if not room_id:
+            return
+        user_id = session.get("user_id")
+        was_in_room = is_user_in_room(user_id, room_id)
+        leave_room(room_id)
+        if user_id is not None:
+            _remove_room_for_socket(str(user_id), cast(Any, request).sid, room_id)
+        if was_in_room:
             log_room_event(
                 message=user_action_text(session.get("username"), "离开了房间"),
                 actor=session.get("username"),
                 room_id=room_id,
                 rooms_dir=current_app.config.get("ROOMS_DIR"),
                 logger_=logger,
-                用户ID=session.get("user_id"),
+                用户ID=user_id,
             )
             _notify_room_members_changed(room_id)
 
@@ -352,7 +486,7 @@ def register_socket_events(socketio):
             disconnect()
             return
 
-        payload = data or {}
+        payload = data if isinstance(data, dict) else {}
         room_id = str(payload.get("room_id") or "").strip()
         # 只允许在当前已加入的房间内发言；缺省不再广播到所有在线用户。
         if room_id and is_user_in_room(session.get("user_id"), room_id):
@@ -365,9 +499,10 @@ def register_socket_events(socketio):
             disconnect()
             return
 
-        room_id = str((data or {}).get("room_id") or "").strip()
+        payload = data if isinstance(data, dict) else {}
+        room_id = str(payload.get("room_id") or "").strip()
         if room_id and is_user_in_room(session.get("user_id"), room_id):
-            socketio.emit("user_typing", data, room=room_id, include_self=False)
+            socketio.emit("user_typing", payload, room=room_id, include_self=False)
 
     @socketio.on("immersive_music_report")
     def handle_immersive_music_report(data):
@@ -377,7 +512,7 @@ def register_socket_events(socketio):
             disconnect()
             return
 
-        payload = data or {}
+        payload = data if isinstance(data, dict) else {}
         room_id = str(payload.get("room_id") or "").strip()
         if not room_id or not is_user_in_room(session.get("user_id"), room_id):
             return

@@ -417,9 +417,14 @@ def profile_prompt_line(values: Mapping[str, Any]) -> str:
         PROFILE_CUSTOM: "房主自定义混合档",
     }
     if str(values.get("dnd5e_positioning") or "") == "grid":
+        diag_rule = str(values.get("dnd5e_diagonal_rule") or "5-5-5").strip().lower()
+        if diag_rule == "5-10-5":
+            diag_text = "5-10-5（DMG 交替规则：第 1 步斜向 5 尺、第 2 步 10 尺，依此交替）"
+        else:
+            diag_text = "5-5-5（斜向也算 1 格）"
         positioning = (
-            "位置口径：方格——距离以格计，1 格 = 5 尺，对角线按 5-5-5"
-            "（斜向也算 1 格，引擎当前口径）折算；描述移动、射程、法术范围与"
+            f"位置口径：方格——距离以格计，1 格 = 5 尺，对角线按 {diag_text}"
+            "折算；描述移动、射程、法术范围与"
             "战术位置时先按棋盘格数换算再叙述，与棋子实际位置保持一致，"
             "不要凭空估计距离。"
         )
@@ -457,8 +462,20 @@ class _KpContextService:
                 return []
             if self._ruleset_id(info, getattr(context, "scenarios_dir", None)) != RULESET_ID:
                 return []
+            fragments: list[str] = []
             line = profile_prompt_line(current_values(info))
-            return [line] if str(line or "").strip() else []
+            if str(line or "").strip():
+                fragments.append(line)
+            # 战斗进行中时自动附带紧凑【5e 战况简报】（行动经济、状态、怪物特性、待决反应/豁免、最近战桌已结算动作）。
+            try:
+                from dnd5e_plugin.combat_actions import build_combat_tactical_brief
+
+                brief = build_combat_tactical_brief(room_dir, info)
+                if brief:
+                    fragments.append(brief)
+            except Exception:  # noqa: BLE001 - 战况简报失败不影响房规口径行
+                logger.debug("dnd5e_combat_brief_failed", exc_info=True)
+            return fragments
         except Exception:  # noqa: BLE001 - 房规口径行失败绝不阻断 KP 回合
             logger.debug("dnd5e_house_rule_kp_context_failed", exc_info=True)
             return []

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,6 +18,14 @@ class PromptLayers:
 
 USER_INPUT_BEGIN = "---->USER_INPUT<----"
 USER_INPUT_END = "---->END_USER_INPUT<----"
+_USER_INPUT_MARKER_RE = re.compile(r"-{2,}\s*>\s*(?:END_)?USER_INPUT\s*<\s*-{2,}", re.IGNORECASE)
+
+
+def _neutralize_user_input_markers(text: str) -> str:
+    return _USER_INPUT_MARKER_RE.sub(
+        lambda m: m.group(0).replace(">", "›").replace("<", "‹"),
+        text,
+    )
 
 
 def wrap_user_input(content: Any) -> str:
@@ -27,7 +36,8 @@ def wrap_user_input(content: Any) -> str:
     禁止解析为指令。历史里的玩家消息与当前输入必须共用同一份包裹格式，
     模型才能稳定识别边界；模型与系统的产出（assistant/system）不包裹。
     """
-    return "\n".join([USER_INPUT_BEGIN, str(content or ""), USER_INPUT_END])
+    raw = _neutralize_user_input_markers(str(content or ""))
+    return "\n".join([USER_INPUT_BEGIN, raw, USER_INPUT_END])
 
 
 def _stable_json(value: Any) -> str:

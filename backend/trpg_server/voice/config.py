@@ -20,7 +20,7 @@ INTERRUPT_POLICIES = ("interrupt", "queue")
 CACHE_OVERFLOW_POLICIES = ("lru", "reject")
 ROOM_VOICE_FILE = "voice.json"
 
-_DEFAULT_ALLOWED = ("system",)
+_DEFAULT_ALLOWED = ("system", "local")
 
 
 def _as_speaker_map(value: Any) -> dict[str, int]:
@@ -95,17 +95,17 @@ def load_voice_settings(config_dir: Path | str | None = None) -> dict[str, Any]:
     raw = settings.data.get("immersive", {})
     if not isinstance(raw, dict):
         raw = {}
-    volume = _as_int(raw.get("voice_volume"), 70, 0, 100)
+    volume = _as_int(raw.get("voice_volume"), 80, 0, 100)
     rate = _as_int(raw.get("voice_rate"), 100, 50, 200)
     return {
-        "enabled": _as_bool(raw.get("voice_enabled"), False),
+        "enabled": _as_bool(raw.get("voice_enabled"), True),
         "engine": _as_choice(raw.get("voice_engine"), "system", VOICE_ENGINES),
         "engine_allowed": _as_list(raw.get("voice_engine_allowed"), _DEFAULT_ALLOWED, VOICE_ENGINES),
-        "autoplay": _as_bool(raw.get("voice_autoplay"), False),
+        "autoplay": _as_bool(raw.get("voice_autoplay"), True),
         "volume": volume,
         "rate": rate,
         "max_turn_chars": _as_int(raw.get("voice_max_turn_chars"), 800, 40, 4000),
-        "max_segment_chars": _as_int(raw.get("voice_max_segment_chars"), 40, 10, 500),
+        "max_segment_chars": _as_int(raw.get("voice_max_segment_chars"), 60, 10, 500),
         "max_segments": _as_int(raw.get("voice_max_segments"), 24, 1, 200),
         "interrupt_policy": _as_choice(raw.get("voice_interrupt_policy"), "interrupt", INTERRUPT_POLICIES),
         "ducking": _as_bool(raw.get("voice_ducking"), True),
@@ -154,15 +154,18 @@ def resolve_room_voice(
     rules = _house_rules(house_rules)
     room_enabled = rules.get("voice_enabled")
     enabled = bool(settings.get("enabled")) and (room_enabled is not False)
+    engine_name = str(settings.get("engine") or "system")
+    local_enabled = bool(settings.get("local_enabled")) and rules.get("voice_local_enabled") is not False
+    engine_available = True if engine_name == "system" else (local_enabled if engine_name == "local" else False)
     return {
         "enabled": enabled,
-        "engine": str(settings.get("engine") or "system"),
+        "engine": engine_name,
         "engine_allowed": list(settings.get("engine_allowed") or _DEFAULT_ALLOWED),
         "autoplay": bool(settings.get("autoplay")),
-        "volume": int(settings.get("volume") or 70),
+        "volume": int(settings.get("volume") if settings.get("volume") is not None else 80),
         "rate": int(settings.get("rate") or 100),
         "max_turn_chars": _lower_limit(int(settings.get("max_turn_chars") or 800), rules.get("voice_max_turn_chars"), 40),
-        "max_segment_chars": _lower_limit(int(settings.get("max_segment_chars") or 40), rules.get("voice_max_segment_chars"), 10),
+        "max_segment_chars": _lower_limit(int(settings.get("max_segment_chars") or 60), rules.get("voice_max_segment_chars"), 10),
         "max_segments": _lower_limit(int(settings.get("max_segments") or 24), rules.get("voice_max_segments"), 1),
         "interrupt_policy": str(settings.get("interrupt_policy") or "interrupt"),
         "ducking": bool(settings.get("ducking")),
@@ -172,10 +175,9 @@ def resolve_room_voice(
         ),
         "room_hourly_cap": _lower_limit(int(settings.get("room_hourly_cap") or 0), rules.get("voice_room_hourly_cap"), 0),
         "allow_personal": bool(settings.get("allow_personal")),
-        "engine_available": str(settings.get("engine") or "system") == "system",
+        "engine_available": engine_available,
         # 本地引擎：房间只能收紧并发/超时/缓存额度，不能开启站点未启用的引擎。
-        "local_enabled": bool(settings.get("local_enabled"))
-        and rules.get("voice_local_enabled") is not False,
+        "local_enabled": local_enabled,
         "local_base_url": str(settings.get("local_base_url") or ""),
         "local_model": str(settings.get("local_model") or "kokoro-int8-multi-lang-v1_1"),
         "local_concurrency": _lower_limit(
@@ -296,9 +298,9 @@ def resolve_personal_voice(
     """「站点默认 < 个人覆盖」的纯函数实现，供测试与后续服务端预判复用。"""
     prefs = personal if isinstance(personal, dict) else {}
     effective = {
-        "volume": _as_int(settings.get("volume"), 70, 0, 100),
+        "volume": _as_int(settings.get("volume"), 80, 0, 100),
         "rate": _as_int(settings.get("rate"), 100, 50, 200),
-        "autoplay": _as_bool(settings.get("autoplay"), False),
+        "autoplay": _as_bool(settings.get("autoplay"), True),
         "enabled": True,
         "text_only": _as_bool(prefs.get("voice_text_only"), False),
         "muted_speakers": [str(item) for item in (prefs.get("voice_muted_speakers") or []) if str(item).strip()],

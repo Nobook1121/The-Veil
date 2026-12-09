@@ -304,17 +304,10 @@ def _areas_enabled(context: Any) -> bool:
     return _dnd5e_room(context)
 
 
-def _save_combat(context: Any, combat: dict[str, Any]) -> None:
+def _broadcast_and_run_combat_hooks(context: Any, combat: dict[str, Any]) -> None:
+    """锁外广播战斗状态并执行外设同步/区域钩子，避免持全局房间锁做网络与跨文件 I/O。"""
     room_dir = getattr(context, "room_dir", None)
-    if not room_dir:
-        return
     pending_turns = combat.pop("_area_turn_starts", None)
-
-    def _apply(state: dict[str, Any]) -> dict[str, Any]:
-        state["combat"] = combat
-        return state
-
-    mutate_room_state(room_dir, _apply)
     combat["room_id"] = str(getattr(context, "room_id", "") or "")
     _broadcast_state(combat)
     # 可选规则集钩子：战斗状态每次落盘后由插件决定是否同步地图棋子等外设。
@@ -325,7 +318,7 @@ def _save_combat(context: Any, combat: dict[str, Any]) -> None:
             hook(combat, context=context)
     except Exception:  # noqa: BLE001 - 外设同步失败不能影响战斗状态
         logger.warning("combat saved hook failed ruleset=%s", combat.get("ruleset"), exc_info=True)
-    if isinstance(pending_turns, list) and pending_turns and _areas_enabled(context):
+    if room_dir and isinstance(pending_turns, list) and pending_turns and _areas_enabled(context):
         try:
             from trpg_server.workflows import areas as area_store
 
@@ -342,6 +335,31 @@ def _save_combat(context: Any, combat: dict[str, Any]) -> None:
             logger.exception("回合开始区域自动触发失败")
 
 
+def _save_combat(
+    context: Any,
+    combat: dict[str, Any],
+    *,
+    defer_post_hooks: bool = False,
+) -> None:
+    room_dir = getattr(context, "room_dir", None)
+    if not room_dir:
+        return
+    pending_turns = None if defer_post_hooks else combat.pop("_area_turn_starts", None)
+
+    def _apply(state: dict[str, Any]) -> dict[str, Any]:
+        clean = dict(combat)
+        clean.pop("_area_turn_starts", None)
+        state["combat"] = clean
+        return state
+
+    mutate_room_state(room_dir, _apply)
+    if defer_post_hooks:
+        return
+    if pending_turns is not None:
+        combat["_area_turn_starts"] = pending_turns
+    _broadcast_and_run_combat_hooks(context, combat)
+
+
 def save_combat(context: Any, combat: dict[str, Any]) -> None:
     """公共战斗状态写入口；插件不要依赖私有 ``_save_combat``。"""
     _save_combat(context, combat)
@@ -353,43 +371,46 @@ def _combat_summary_state(combat: dict[str, Any]) -> dict[str, Any]:
     participants = []
     for name in order:
         combatant = (combat.get("combatants") or {}).get(name) or {}
-        participants.append(
-            {
-                "name": name,
-                "user_id": combatant.get("user_id"),
-                "is_player": bool(combatant.get("is_player")),
-                "side": combatant.get("side"),
-                "dex": combatant.get("dex"),
-                "initiative": combatant.get("initiative"),
-                "hp": combatant.get("hp"),
-                "max_hp": combatant.get("max_hp"),
-                "temp_hp": combatant.get("temp_hp"),
-                "ac": combatant.get("armorClass") or combatant.get("ac"),
-                "status": combatant.get("status"),
-                "armor": combatant.get("armor"),
-                "budget": dict(combatant.get("budget") or {}),
-                "death_saves": combatant.get("death_saves") or None,
-                "conditions": list(combatant.get("conditions") or []),
-                "effects": list(combatant.get("effects") or []),
-                "concentration": combatant.get("concentration") or None,
-                "spell_slots": dict(combatant.get("spell_slots") or {}),
-                "major_wound": bool(combatant.get("major_wound")),
-                "used_dodge": bool(combatant.get("used_dodge")),
-                "used_counter": bool(combatant.get("used_counter")),
-                "actions_remaining": int(combatant.get("actions_remaining") or 0),
-                "actions_per_round": int(combatant.get("actions_per_round") or 1),
-                "reactions_this_round": int(combatant.get("reactions_this_round") or 0),
-                "ready_weapon": bool(combatant.get("ready_weapon")),
-                "disengaged": bool(combatant.get("disengaged")),
-                "dying": bool(combatant.get("dying")),
-                "stunned": bool(combatant.get("stunned")),
-                "knockout_rounds": int(combatant.get("knockout_rounds") or 0),
-                "poisoned": bool(combatant.get("poisoned")),
-                "poison": combatant.get("poison") or None,
-                "surprised": _is_surprised(combat, combatant),
-            }
-        )
-    return {
+        row: dict[str, Any] = {
+            "name": name,
+            "user_id": combatant.get("user_id"),
+            "is_player": bool(combatant.get("is_player")),
+            "side": combatant.get("side"),
+            "dex": combatant.get("dex"),
+            "initiative": combatant.get("initiative"),
+            "hp": combatant.get("hp"),
+            "max_hp": combatant.get("max_hp"),
+            "temp_hp": combatant.get("temp_hp"),
+            "ac": combatant.get("armorClass") or combatant.get("ac"),
+            "status": combatant.get("status"),
+            "armor": combatant.get("armor"),
+            "budget": dict(combatant.get("budget") or {}),
+            "death_saves": combatant.get("death_saves") or None,
+            "conditions": list(combatant.get("conditions") or []),
+            "effects": list(combatant.get("effects") or []),
+            "concentration": combatant.get("concentration") or None,
+            "spell_slots": dict(combatant.get("spell_slots") or {}),
+            "major_wound": bool(combatant.get("major_wound")),
+            "used_dodge": bool(combatant.get("used_dodge")),
+            "used_counter": bool(combatant.get("used_counter")),
+            "actions_remaining": int(combatant.get("actions_remaining") or 0),
+            "actions_per_round": int(combatant.get("actions_per_round") or 1),
+            "reactions_this_round": int(combatant.get("reactions_this_round") or 0),
+            "ready_weapon": bool(combatant.get("ready_weapon")),
+            "disengaged": bool(combatant.get("disengaged")),
+            "dying": bool(combatant.get("dying")),
+            "stunned": bool(combatant.get("stunned")),
+            "knockout_rounds": int(combatant.get("knockout_rounds") or 0),
+            "poisoned": bool(combatant.get("poisoned")),
+            "poison": combatant.get("poison") or None,
+            "surprised": _is_surprised(combat, combatant),
+        }
+        if "extra_attacks" in combatant:
+            row["extra_attacks"] = int(combatant.get("extra_attacks") or 1)
+        if "attacks_remaining_in_action" in combatant:
+            row["attacks_remaining_in_action"] = int(combatant.get("attacks_remaining_in_action") or 0)
+        participants.append(row)
+    summary: dict[str, Any] = {
         "active": bool(combat.get("active")),
         "round": combat.get("round"),
         "turn": combat.get("turn"),
@@ -398,6 +419,9 @@ def _combat_summary_state(combat: dict[str, Any]) -> dict[str, Any]:
         "surprised": combat.get("surprised") or [],
         "ruleset": combat.get("ruleset") or _default_ruleset_id(),
     }
+    if isinstance(combat.get("last_event"), dict):
+        summary["last_event"] = combat["last_event"]
+    return summary
 
 
 def _append_log(
@@ -999,7 +1023,9 @@ def _persist_player_state(context: Any, combatant: dict[str, Any]) -> None:
             except Exception:  # noqa: BLE001 - 登记失败不应中断战斗
                 pass
         break
-    write_json_atomic(Path(context.room_dir) / "info.json", info)
+    from trpg_server.room_rules import save_room_info
+
+    save_room_info(context.room_dir, info)
 
 
 def _apply_damage(
@@ -1870,8 +1896,39 @@ def _finalize_attack(
     if outcome.get("error"):
         return outcome
     if scheduler.budget_of(attacker):
-        scheduler.spend_budget(attacker, slot, 1)
+        rem_extra = max(0, _as_int(attacker.get("attacks_remaining_in_action"), 0))
+        if slot == "action" and rem_extra > 0:
+            attacker["attacks_remaining_in_action"] = rem_extra - 1
+        else:
+            scheduler.spend_budget(attacker, slot, 1)
+            if slot == "action":
+                extra_total = max(1, _as_int(attacker.get("extra_attacks"), 1))
+                if extra_total > 1:
+                    attacker["attacks_remaining_in_action"] = extra_total - 1
     summary = str(outcome.get("summary") or "")
+    dmg = outcome.get("damage") if isinstance(outcome.get("damage"), dict) else {}
+    combat["last_event"] = {
+        "id": uuid4().hex[:12],
+        "time": _timestamp(),
+        "kind": "attack",
+        "attacker": str(attacker.get("name") or ""),
+        "target": str(target.get("name") or ""),
+        "weapon": str(outcome.get("weapon") or ""),
+        "hit": bool(outcome.get("success")),
+        "critical": bool(outcome.get("critical")),
+        "natural": outcome.get("natural"),
+        "total": outcome.get("total"),
+        "target_ac": outcome.get("target_ac"),
+        "damage": dmg.get("effective") if dmg else 0,
+        "damage_type": str(dmg.get("damage_type") or ""),
+        "dead": bool(dmg.get("dead")),
+        "dying": bool(dmg.get("dying")),
+        "resistance": bool(dmg.get("resistance")),
+        "vulnerability": bool(dmg.get("vulnerability")),
+        "immunity": bool(dmg.get("immunity")),
+        "cues": dict(outcome.get("cues")) if isinstance(outcome.get("cues"), dict) else {},
+        "summary": summary[:300],
+    }
     if summary:
         _append_log(combat, summary, context, mirror=False)
     from trpg_server.workflows import concentration
@@ -1970,42 +2027,120 @@ def _attack_after_reaction(room_dir: Any, flow: dict[str, Any], data: dict[str, 
         raise RuntimeError("当前规则集没有攻击结算能力")
 
     target_name = str(target.get("name") or "")
-    shield_used = reactions.counter_used(flow) == target_name
+    reacted = reactions.counter_used(flow) == target_name
+    chosen_reaction = ""
+    chosen_slot_override = 0
+    if reacted:
+        step_key = reactions.reaction_step_id(target_name)
+        for st in flow.get("steps") or []:
+            if isinstance(st, dict) and str(st.get("id")) == step_key:
+                sres = st.get("result") if isinstance(st.get("result"), dict) else {}
+                chosen_reaction = str(sres.get("reaction") or sres.get("option") or "").strip().lower()
+                chosen_slot_override = _as_int(sres.get("slot_level"), 0)
+                break
+    reaction_options = [
+        opt for opt in (metadata.get("reaction_options") or []) if isinstance(opt, dict)
+    ]
+    if reacted and not chosen_reaction:
+        chosen_reaction = str(
+            (reaction_options[0].get("id") if reaction_options else metadata.get("reaction")) or "shield"
+        ).strip().lower()
+    matched_opt = next(
+        (opt for opt in reaction_options if str(opt.get("id") or "").strip().lower() == chosen_reaction),
+        {},
+    )
+    if reacted:
+        allowed_ids = {
+            str(opt.get("id") or "").strip().lower()
+            for opt in reaction_options
+            if str(opt.get("id") or "").strip()
+        }
+        if allowed_ids and chosen_reaction not in allowed_ids:
+            reacted = False
+        elif not allowed_ids and metadata.get("reaction"):
+            if chosen_reaction != str(metadata.get("reaction") or "").strip().lower():
+                reacted = False
+    shield_used = False
+    reaction_used_id = ""
     ac_bonus = 0
     slot_level = 0
-    if shield_used:
-        budget = target.get("budget") if isinstance(target.get("budget"), dict) else {}
-        level = _available_slot_level(target, _as_int(metadata.get("reaction_slot_level"), 1) or 1)
-        if _as_int(budget.get("reaction"), 0) > 0 and level > 0:
-            ac_bonus = 5
-            slot_level = level
-            shield_scheduler = _scheduler(combat, context, settings)
-            if shield_scheduler.budget_of(target):
-                shield_scheduler.spend_budget(target, "reaction", 1)
-            _consume_spell_slot(target, level)
-            _append_log(
-                combat,
-                f"{target_name} 使用护盾术，AC +5（消耗 {level} 环法术位与反应）。",
-                context,
+    damage_multiplier = 1.0
+    temp_resist_type = ""
+    reaction_state: dict[str, Any] = {}
+    if reacted:
+        react_scheduler = _scheduler(combat, context, settings)
+        apply_hook = getattr(ruleset, "apply_attack_reaction", None)
+        if callable(apply_hook):
+            reaction_state = dict(
+                apply_hook(
+                    target,
+                    chosen_reaction,
+                    metadata=metadata,
+                    matched_option=matched_opt,
+                    slot_override=chosen_slot_override,
+                    scheduler=react_scheduler,
+                )
+                or {}
             )
+            shield_used = bool(reaction_state.get("shield_used"))
+            reaction_used_id = str(reaction_state.get("reaction_used") or "")
+            ac_bonus = _as_int(reaction_state.get("ac_bonus"), 0)
+            slot_level = _as_int(reaction_state.get("slot_level"), 0)
+            try:
+                damage_multiplier = float(reaction_state.get("damage_multiplier", 1.0))
+            except (TypeError, ValueError):
+                damage_multiplier = 1.0
+            temp_resist_type = str(reaction_state.get("temp_resist_type") or "")
+            log_line = str(reaction_state.get("log") or "").strip()
+            if log_line:
+                _append_log(combat, log_line, context)
         else:
-            shield_used = False
-            _append_log(combat, f"{target_name} 的护盾术未能生效：反应或法术位已不可用。", context)
+            # 规则无关最小兜底：仅用于未实现 apply_attack_reaction 的测试桩规则集。
+            budget = target.get("budget") if isinstance(target.get("budget"), dict) else {}
+            has_react = _as_int(budget.get("reaction"), 0) > 0
+            min_lv = chosen_slot_override or _as_int(matched_opt.get("slot_level"), _as_int(metadata.get("reaction_slot_level"), 0))
+            level = _available_slot_level(target, min_lv) if min_lv > 0 else 0
+            if has_react and (min_lv <= 0 or level > 0):
+                reaction_used_id = chosen_reaction
+                ac_bonus = _as_int(matched_opt.get("ac_bonus"), 5 if chosen_reaction == "shield" else 0)
+                shield_used = chosen_reaction == "shield"
+                slot_level = level
+                if react_scheduler.budget_of(target):
+                    react_scheduler.spend_budget(target, "reaction", 1)
+                if level > 0:
+                    _consume_spell_slot(target, level)
+                _append_log(
+                    combat,
+                    f"{target_name} 触发反应 {chosen_reaction}（AC +{ac_bonus}）。",
+                    context,
+                )
+            else:
+                _append_log(combat, f"{target_name} 的反应未能生效：反应或资源已不可用。", context)
 
     action = dict(metadata.get("action") or {})
     action["attack_rolls"] = list(metadata.get("attack_rolls") or [])
     action["attack_roll"] = _as_int(metadata.get("attack_roll"), 0)
     scheduler = _scheduler(combat, context, settings)
+    extra_kwargs: dict[str, Any] = {}
+    if damage_multiplier != 1.0:
+        extra_kwargs["damage_multiplier"] = damage_multiplier
+    if temp_resist_type:
+        extra_kwargs["temp_resist_type"] = temp_resist_type
     outcome = resolver(
         attacker,
         target,
         action,
         attacker_card=_player_card(attacker, context),
+        target_card=_player_card(target, context),
         rng=_roller,
         settings=settings,
         combat=combat,
         ac_bonus=ac_bonus,
+        **extra_kwargs,
     )
+    after_hook = getattr(ruleset, "after_attack_reaction_resolved", None)
+    if callable(after_hook) and reaction_state:
+        after_hook(target, reaction_state, outcome=outcome)
     result = _finalize_attack(
         context,
         combat,
@@ -2029,8 +2164,10 @@ def _attack_after_reaction(room_dir: Any, flow: dict[str, Any], data: dict[str, 
     return {
         **{key: value for key, value in result.items() if key != "visible_message"},
         "shield_used": bool(shield_used),
+        "reaction_used": reaction_used_id,
         "shield_ac_bonus": int(ac_bonus),
         "shield_slot_level": int(slot_level),
+        "damage_multiplier": damage_multiplier,
     }
 
 
@@ -2068,22 +2205,24 @@ def _attack_d20(
     )
     if not request_key:
         # AI 未显式传幂等键时，用同一回合/攻击者/目标/武器/槽位生成稳定键，
-        # 保证重试命中同一流程；一回合多次同参数攻击应由调用方传不同 request_id。
+        # 保证重试命中同一流程；额外攻击剩余次数变化时自动区分键。
         turn_key = f"{_as_int(combat.get('round'), 1)}:{_as_int(combat.get('turn'), 0)}"
-        request_key = "attack:" + ":".join(
-            [
-                turn_key,
-                str(attacker.get("name") or ""),
-                str(target.get("name") or ""),
-                _as_text(
-                    arguments.get("weapon")
-                    or arguments.get("weapon_id")
-                    or arguments.get("weapon_name")
-                    or ""
-                ),
-                slot,
-            ]
-        )
+        ea_rem = max(0, _as_int(attacker.get("attacks_remaining_in_action"), 0))
+        key_parts = [
+            turn_key,
+            str(attacker.get("name") or ""),
+            str(target.get("name") or ""),
+            _as_text(
+                arguments.get("weapon")
+                or arguments.get("weapon_id")
+                or arguments.get("weapon_name")
+                or ""
+            ),
+            slot,
+        ]
+        if slot == "action" and ea_rem > 0:
+            key_parts.append(f"ea{ea_rem}")
+        request_key = "attack:" + ":".join(key_parts)
     room_dir = getattr(context, "room_dir", None)
     # 幂等重试必须在校验预算之前命中：第一次攻击已经花掉动作，不能因此报错。
     existing = prior_flow(room_dir, request_key, STEP_ATTACK)
@@ -2129,7 +2268,8 @@ def _attack_d20(
     scheduler = _scheduler(combat, context, settings)
     action: dict[str, Any] = dict(arguments)
     budget = scheduler.budget_of(attacker)
-    if budget and int(budget.get(slot) or 0) <= 0:
+    has_extra_attack = slot == "action" and _as_int(attacker.get("attacks_remaining_in_action"), 0) > 0
+    if budget and int(budget.get(slot) or 0) <= 0 and not has_extra_attack:
         return {"error": f"{attacker.get('name')} 的 {slot} 行动额度已用完"}
     from trpg_server.workflows.guards import validate_action_report
 
@@ -2148,6 +2288,7 @@ def _attack_d20(
             target,
             action,
             attacker_card=_player_card(attacker, context),
+            target_card=_player_card(target, context),
             rng=_roller,
             settings=settings,
             combat=combat,
@@ -2187,31 +2328,58 @@ def _attack_d20(
                 },
             }
 
-    # 护盾术窗口：先做一次不落伤害的命中判定，命中但非暴击才停下来等反应。
+    # 攻击反应窗口（护盾术 / 直觉闪避 / 吸收元素 / 招架）：先做 dry_run 命中判定，
+    # 命中后再经插件钩子枚举目标可用反应；若存在候选则冻结骰面并暂停等待反应。
     planner = getattr(ruleset, "plan_attack_action", None)
-    candidate = (
-        _shield_candidate(target)
-        if _dnd5e_room(context) and pending is None and callable(planner)
-        else None
+    reaction_hook = getattr(ruleset, "reaction_candidates_for_attack", None)
+    target_has_reaction = (
+        isinstance(target.get("budget"), dict) and _as_int(target["budget"].get("reaction"), 0) > 0
+    ) and not (target.get("dead") or target.get("unconscious") or target.get("dying"))
+    should_plan = pending is None and callable(planner) and (
+        (callable(reaction_hook) and target_has_reaction)
+        or (_dnd5e_room(context) and _shield_candidate(target) is not None)
     )
-    if candidate is not None:
+    if should_plan:
+        attacker_card = _player_card(attacker, context)
         plan = planner(
             attacker,
             target,
             action,
-            attacker_card=_player_card(attacker, context),
+            attacker_card=attacker_card,
             rng=_roller,
             settings=settings,
             combat=combat,
         )
         if isinstance(plan, dict) and not plan.get("error"):
-            # 冻结这颗骰子：接受与拒绝都基于同一次攻击检定重算。
             action["attack_roll"] = _as_int(plan.get("natural"), 0)
             action["attack_rolls"] = list(plan.get("rolls") or [])
-            if plan.get("success") and not plan.get("critical"):
+            if "bonus_dice_rolled" in plan:
+                action["bonus_dice_rolled"] = _as_int(plan.get("bonus_dice_rolled"), 0)
+                if plan.get("bonus_dice_note"):
+                    action["bonus_dice_note"] = str(plan.get("bonus_dice_note"))
+            if "confirm_roll" in plan:
+                action["confirm_roll"] = _as_int(plan.get("confirm_roll"), 10)
+            options: list[dict[str, Any]] = []
+            if plan.get("success"):
+                if callable(reaction_hook):
+                    options = list(
+                        reaction_hook(attacker, target, action, plan, attacker_card=attacker_card) or []
+                    )
+                elif not plan.get("critical"):
+                    sc = _shield_candidate(target)
+                    if sc is not None:
+                        options = [{"id": "shield", "label": "护盾术 (+5 AC)", "slot_level": sc["slot_level"], "ac_bonus": 5}]
+            if options:
                 from trpg_server.workflows import reactions
                 from trpg_server.workflows.engine import WorkflowEngine
 
+                first_opt = options[0]
+                reactor_row = {
+                    "name": target_name,
+                    "is_player": bool(target.get("is_player")),
+                    "slot_level": _as_int(first_opt.get("slot_level"), 1),
+                }
+                opt_labels = " / ".join(str(o.get("label") or o.get("id")) for o in options)
                 policy_overrides = WorkflowEngine(room_dir).policy()
                 window = reactions.open_attack_window(
                     room_dir,
@@ -2219,7 +2387,7 @@ def _attack_d20(
                     attacker=str(attacker.get("name") or ""),
                     attacker_type=initiator_type,
                     target=target_name,
-                    reactor=candidate,
+                    reactor=reactor_row,
                     action=action,
                     attack_roll=_as_int(action.get("attack_roll"), 0),
                     attack_rolls=action.get("attack_rolls") or [],
@@ -2227,13 +2395,20 @@ def _attack_d20(
                     ttl=60,
                     request_key=request_key,
                     policy_overrides=policy_overrides,
-                    metadata={"guard_notes": list(guard_notes)},
+                    metadata={
+                        "guard_notes": list(guard_notes),
+                        "reaction": str(first_opt.get("id") or "shield"),
+                        "reaction_options": options,
+                        "weapon": str(plan.get("weapon") or arguments.get("weapon") or ""),
+                        "attack_total": _as_int(plan.get("total"), 0),
+                        "target_ac": _as_int(plan.get("target_ac"), 10),
+                        "critical": bool(plan.get("critical")),
+                    },
                 )
                 if window.get("error"):
                     return {"error": window.get("error"), "code": window.get("code")}
                 waiting = window.get("flow") or {}
                 if str(waiting.get("status") or "") == "completed":
-                    # reaction=auto 时窗口同步完成，必须直接返回续跑器的攻击结果。
                     resolved = waiting.get("continuation_result")
                     if not isinstance(resolved, dict):
                         resolved = {}
@@ -2250,10 +2425,12 @@ def _attack_d20(
                     **_combat_summary_state(combat),
                     "status": "awaiting_reaction",
                     "summary": (
-                        f"{attacker.get('name')} 的攻击命中 {target_name}，"
-                        "等待护盾术反应。"
+                        f"{attacker.get('name')} 的{plan.get('weapon') or '攻击'}命中 {target_name}"
+                        f"（{plan.get('total')} vs AC {plan.get('target_ac')}），"
+                        f"等待反应：{opt_labels}。"
                     ),
                     "awaiting": [target_name],
+                    "reaction_options": options,
                     "guard_notes": list(guard_notes),
                     "workflow": {
                         "id": waiting.get("id"),
@@ -3982,6 +4159,15 @@ COMBAT_ATTACK_TOOL = AgentTool(
                 "description": "d20 规则集：目标掩体",
             },
             "two_handed": {"type": "boolean", "description": "d20 规则集：双手握持，使用 versatile 伤害"},
+            "offhand": {"type": "boolean", "description": "d20 规则集：双持副手攻击（不加正属性伤害调整值）"},
+            "flanking": {"type": "boolean", "description": "d20 规则集：近战夹击（房规开启时获优势）"},
+            "sneak_attack": {"type": "boolean", "description": "d20 规则集：游荡者偷袭（每回合限一次）"},
+            "reckless": {"type": "boolean", "description": "d20 规则集：野蛮人鲁莽攻击"},
+            "smite_slot": {"type": "integer", "minimum": 1, "maximum": 5, "description": "d20 规则集：圣武士至圣斩消耗法术位环阶"},
+            "bonus_dice_formula": {"type": "string", "description": "d20 规则集：攻击额外加值骰（如 1d4 祝福术 / 1d6 诗人激励）"},
+            "extra_damage_dice": {"type": "string", "description": "d20 规则集：额外伤害骰（如 1d6 猎人印记）"},
+            "range_distance_ft": {"type": "integer", "minimum": 0, "description": "d20 规则集：目标距离（英尺），自动判定远射程劣势/超距"},
+            "ranged_in_melee": {"type": "boolean", "description": "d20 规则集：5 尺内有敌对生物时远程攻击劣势"},
             "attack_roll": {
                 "type": "integer",
                 "minimum": 1,

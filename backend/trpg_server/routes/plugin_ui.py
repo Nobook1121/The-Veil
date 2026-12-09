@@ -69,6 +69,7 @@ def _slot_assets(plugin_id: str, capabilities: dict) -> list[dict[str, str]]:
             continue
         assets.append(
             {
+                "path": path,
                 "url": f"{_PLUGIN_ASSET_PREFIX}/{plugin_id}/assets/{path}",
                 "type": str(asset.get("type") or "script"),
             }
@@ -92,6 +93,9 @@ def _visible_slots(ruleset_id: str, granted: set[str]) -> list[dict]:
         assets = _slot_assets(record.id, capabilities)
         for slot in declared_slots:
             if not isinstance(slot, dict):
+                continue
+            slot_name = str(slot.get("slot") or "")
+            if slot_name == "app.shell":
                 continue
             rulesets = [str(item or "").strip().lower() for item in slot.get("rulesets") or []]
             if rulesets and ruleset_id.lower() not in rulesets:
@@ -144,6 +148,56 @@ def plugin_asset(plugin_id: str, asset_path: str):
     response = send_file(path, mimetype=mimetype, conditional=True, max_age=0)
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
+
+
+def _app_shell_slots() -> list[dict]:
+    registry = plugin_registry()
+    if registry is None:
+        return []
+    slots: list[dict] = []
+    for record in registry.records():
+        if not record.loaded or record.manifest is None:
+            continue
+        capabilities = record.manifest.capabilities or {}
+        ui = capabilities.get("ui") or {}
+        declared_slots = ui.get("slots") if isinstance(ui, dict) else None
+        if not isinstance(declared_slots, list):
+            continue
+        assets = _slot_assets(record.id, capabilities)
+        for slot in declared_slots:
+            if not isinstance(slot, dict):
+                continue
+            if str(slot.get("slot") or "") != "app.shell":
+                continue
+            slots.append(
+                {
+                    "plugin_id": record.id,
+                    "plugin_name": record.manifest.name,
+                    "plugin_version": record.manifest.version,
+                    "id": str(slot.get("id") or ""),
+                    "slot": "app.shell",
+                    "title_i18n": str(slot.get("title_i18n") or ""),
+                    "mount": str(slot.get("mount") or ""),
+                    "layout": dict(slot.get("layout") or {}),
+                    "priority": int(slot.get("priority") or 0),
+                    "assets": assets,
+                }
+            )
+    slots.sort(key=lambda item: int(item.get("priority") or 0), reverse=True)
+    return slots
+
+
+@bp.route("/api/plugins/ui", methods=["GET"])
+def app_plugin_ui():
+    denied = _login_required()
+    if denied:
+        return denied
+    return success_response(
+        {
+            "slots": _app_shell_slots(),
+        },
+        "App plugin UI declarations",
+    )
 
 
 @bp.route("/api/rooms/<room_id>/ui", methods=["GET"])

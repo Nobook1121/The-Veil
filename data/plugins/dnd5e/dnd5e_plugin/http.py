@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -34,9 +37,8 @@ from trpg_server.room_rules import (
 )
 from trpg_server.settings import ROOMS_DIR
 
-logger = logging.getLogger(__name__)
+
 bp = Blueprint("dnd5e_plugin", __name__, url_prefix="/api/plugins/dnd5e")
-_OWNER_ROLES = {"owner", "admin"}
 _CONTENT_SEARCH = Dnd5eContentSearch()
 
 # 深库查询端点的口径：列表正文短一点够 UI 卡片用；详情 raw 超过 64KB 截断。
@@ -45,63 +47,30 @@ RAW_LIMIT_BYTES = 64 * 1024
 SNAPSHOT_HINT = "深库未建，请跑 python -m dnd5e_plugin.kiwee snapshot fetch + snapshot build"
 _TRANSLATOR_NOTE = "机翻，未校对"
 
-
-def _rank(info: dict[str, Any]) -> int:
-    user_id = str(session.get("user_id") or "")
-    if is_elevated():
-        return 2
-    if user_id and user_id == str(info.get("creator_id") or ""):
-        return 2
-    for member in info.get("members") or []:
-        if str(member.get("user_id") or "") != user_id:
-            continue
-        if str(member.get("room_role") or "").strip().lower() in _OWNER_ROLES:
-            return 2
-    return 0
-
-
-def _room_or_error(room_id: str):
-    room_dir, info = find_room(room_id)
-    if not info:
-        return None, None, error_response("房间不存在。", 404, "room.not_found")
-    if not can_access(info, session.get("user_id"), session.get("role", "USER")):
-        return None, None, error_response("你不在这个房间里。", 403, "room.access_denied")
-    ruleset_id = resolve_rule_id(info, scenarios_dir=current_app.config.get("SCENARIOS_DIR"))
-    if ruleset_id != "dnd5e":
-        return None, None, error_response(
-            "当前房间的规则集不是 D&D 5e。", 400, "dnd5e.ruleset_mismatch"
-        )
-    return room_dir, info, None
-
-
-def _member_for(info: dict[str, Any], target: Any) -> dict[str, Any]:
-    try:
-        return resolve_member(
-            info,
-            target,
-            actor_id=session.get("user_id"),
-            actor_rank=_rank(info),
-            fallback_to_actor=not str(target or "").strip(),
-        )
-    except RuleOperationError as exc:
-        raise _HttpError(exc.message, exc.status, exc.code) from exc
-
-
-def _card_for(info: dict[str, Any], target: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-    member = _member_for(info, target)
-    try:
-        card = member_card(member)
-    except RuleOperationError as exc:
-        raise _HttpError(exc.message, exc.status, exc.code) from exc
-    return member, card
-
-
-class _HttpError(Exception):
-    def __init__(self, message: str, status: int = 400, code: str = "dnd5e.error") -> None:
-        super().__init__(message)
-        self.message = message
-        self.status = status
-        self.code = code
+from .http_combat import register_combat_routes
+from .http_combat_view import (
+    _AUTOMATION_PRESETS,
+    _CombatHttpContext,
+    _build_ai_dm_handoff,
+    _detect_policy_preset,
+    _emit_combat_chat_messages,
+    _json_body_dict,
+    _options_response_payload,
+    _parse_int_field,
+    _redact_combat_payload_for_viewer,
+    _validate_bounded_dice,
+)
+from .http_common import (
+    _OWNER_ROLES,
+    _HttpError,
+    _card_for,
+    _login_error,
+    _member_for,
+    _member_is_active,
+    _rank,
+    _room_or_error,
+    logger,
+)
 
 
 @bp.route("/rooms/<room_id>/content/search", methods=["GET"])
@@ -340,12 +309,6 @@ def _persist_sheet(
 # 深库缺席一律 200 + ``available: false``（查询端点），绝不 500。
 
 
-def _login_error():
-    """登录校验（与核心路由同款文案与错误码）。"""
-    if "user_id" in session:
-        return None
-    return error_response("Please login first", 401, "Not logged in")
-
 
 def _kiwee_service():
     """插件服务表里的深库服务；插件未加载/旧核心 → None。"""
@@ -414,7 +377,7 @@ def _dm_observer() -> bool:
         if str(info.get("creator_id") or "") == user_id:
             return True
         for member in info.get("members") or []:
-            if not isinstance(member, dict):
+            if not _member_is_active(member):
                 continue
             if str(member.get("user_id") or "") != user_id:
                 continue
@@ -593,3 +556,8 @@ def rules_status():
         data.setdefault("hint", SNAPSHOT_HINT)
     data["dm_only_categories"] = sorted(kiwee.DM_ONLY_CATEGORIES)
     return success_response(data, "Kiwee rules status")
+
+
+
+
+combat_options, combat_policy, combat_action = register_combat_routes(bp)

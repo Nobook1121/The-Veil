@@ -24,6 +24,7 @@ PANELS = frozenset({"chat", "character", "combat", "log", "settings"})
 PANEL_DESTINATIONS = frozenset({"primary", "sidebar", "topbar", "drawer", "overlay", "inline", "none"})
 UI_SLOTS = frozenset(
     {
+        "app.shell",
         "room.stage.primary",
         "room.chat.aboveHistory",
         "room.rail.right",

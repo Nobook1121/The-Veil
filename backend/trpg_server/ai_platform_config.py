@@ -16,6 +16,16 @@ from trpg_server.json_store import read_json, write_json_atomic
 DEFAULT_RATE_LIMIT_PER_MINUTE = 60
 DEFAULT_RATE_LIMIT_CONCURRENCY = 4
 DEFAULT_RATE_LIMIT_QUEUE = 500
+LOCAL_PLACEHOLDER_API_KEY = "lm-studio"
+
+
+def default_platform_api_key(platform: str, api_key: str | None = None) -> str | None:
+    """Return configured API key, or local placeholder for LM Studio when unset."""
+    if api_key:
+        return api_key
+    if str(platform or "").strip().lower() == "lmstudio":
+        return LOCAL_PLACEHOLDER_API_KEY
+    return api_key
 
 MIN_RATE_LIMIT_PER_MINUTE = 1
 MAX_RATE_LIMIT_PER_MINUTE = 10000

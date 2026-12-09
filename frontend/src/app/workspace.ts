@@ -1059,7 +1059,7 @@
                 if (asset.type === "style") await loadStyleAsset(asset.url);
             }
             for (const asset of assets) {
-                if (asset.type !== "style") await loadScriptAsset(asset.url);
+                if (asset.type === "script") await loadScriptAsset(asset.url);
             }
         })();
         pluginAssets.set(pluginId, task);

@@ -370,22 +370,22 @@ music_director_min_confidence = 55
 music_director_fallback = "rule"
 # 送给导演的最近上下文最大字符数（200-4000）。
 music_director_max_context_chars = 1200
-# AI 对话语音配音：默认关闭；默认使用系统音色（浏览器 Web Speech），无需外部服务。
-voice_enabled = false
-# 引擎：system（前端系统音色，本阶段唯一可用）/ local / cloud（仅占位，未实现）。
+# AI 对话语音配音：默认开启并自动朗读 KP 回复；系统音色无需外部服务，安装本地 Kokoro 权重后可切换多音色本地引擎。
+voice_enabled = true
+# 引擎：system（浏览器系统音色，内置 9 种旁白/NPC 音色配置）/ local（本地 Kokoro 多音色引擎）/ cloud（占位）。
 voice_engine = "system"
-# 允许的引擎白名单（逗号分隔）；local/cloud 不在白名单或未实现时明确降级为 engine_unavailable。
-voice_engine_allowed = "system"
-# 是否自动播放（仍受浏览器首次手势限制；默认关闭，需用户点击开启语音）。
-voice_autoplay = false
+# 允许的引擎白名单（逗号分隔）；local 不可用时自动降级回 system。
+voice_engine_allowed = "system,local"
+# 是否自动播放 KP 回复（受浏览器首次交互解锁限制；默认开启）。
+voice_autoplay = true
 # 语音音量（0-100，与背景音乐音量相互独立）。
-voice_volume = 70
+voice_volume = 80
 # 语速百分比（50-200，100 为正常）。
 voice_rate = 100
 # 单回合配音字符上限（40-4000，超出部分不发声）。
 voice_max_turn_chars = 800
-# 单段配音字符上限（10-500，长旁白会在句末标点处切块）。
-voice_max_segment_chars = 40
+# 单段配音字符上限（10-500，长旁白会优先在句末标点与逗号/破折号处自然断句）。
+voice_max_segment_chars = 60
 # 单回合最多配音片段数（1-200）。
 voice_max_segments = 24
 # 新回合与正在播放的语音冲突时：interrupt（打断）/ queue（排队）。

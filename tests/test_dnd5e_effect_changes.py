@@ -572,8 +572,9 @@ def test_pack_mirrors_match_legacy_snapshot_without_effects() -> None:
 #: 的 AC 路径，不记卡面快照）。没有效果的卡不受影响：用另一份「改动前后同一个
 #: 指纹」的基线单独守着（``test_imported_card_without_effects_is_byte_identical``）。
 #: 谁改了派生/打包口径都会让它失败；只有真的变了才重算。
-COVER_FREE_DIGEST = "19f2014e6c48174fc2b6a6d639e83987ecad151122276891c295b8e412a7c323"
-COVER_FREE_BYTES = 6821
+# 后续 _monster_attacks 增加 reach_ft/range/properties/versatile_dice 等字段后重算基线。
+COVER_FREE_DIGEST = "e24f561eb642203e51bf20e783d5497c164de75a3dc83fab43c35e7669ab2cc2"
+COVER_FREE_BYTES = 7179
 
 COVER_FREE_CARD = {
     "level": 5,
@@ -1538,7 +1539,7 @@ def test_item_scope_properties_and_damage_reach_the_weapon(plugins) -> None:
         ],
         "origin": {"source": "spell", "equipped": True},
     }
-    card = _card_with(plugin, [], abilities={"str": 14, "dex": 12, "con": 12, "int": 10, "wis": 10, "cha": 10})
+    card = _card_with(plugin, [], abilities={"str": 12, "dex": 14, "con": 12, "int": 10, "wis": 10, "cha": 10})
     card["sheet"]["equipment"] = [
         {"name": "Mace", "quantity": 1, "weight": 4.0, "notes": "", "equipped": True, "effects": [shillelagh]}
     ]
@@ -1551,7 +1552,7 @@ def test_item_scope_properties_and_damage_reach_the_weapon(plugins) -> None:
     combatant = {"is_player": True, "name": "皮普"}
     plugin.combat.prepare_combatant(combatant, card=card)
     row = combatant["attacks"][0]
-    # 灵巧 → 用敏捷（+1）而不是力量（+2）；伤害骰被改成 1d8。
+    # 灵巧 → 敏捷（+2）高于力量（+1），改用敏捷；伤害骰被改成 1d8。
     assert row["ability"] == "dex"
     assert row["damage_dice"] == "1d8"
 

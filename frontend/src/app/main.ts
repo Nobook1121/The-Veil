@@ -24,6 +24,7 @@ async function initializeApplication(): Promise<void> {
     await loadAndApplyConfigs();
     await initAIPlatforms();
     await initAuth();
+    window.TrpgAppPluginHost?.init();
     initScenarioManagement();
     initCharacterManagement();
     initChat();
@@ -50,7 +51,22 @@ async function initializeApplication(): Promise<void> {
  * _showElement 便会立即执行；关闭阶段仍保留原来的过渡动画。
  */
 function initModalOpeningSync(): void {
-    document.addEventListener("show.bs.modal", () => {
+    document.addEventListener("show.bs.modal", (event) => {
+        if (document.body.classList.contains("mobile-nav-open")) {
+            document.body.classList.remove("mobile-nav-open");
+            document.getElementById("mobileMenuToggle")?.setAttribute("aria-expanded", "false");
+        }
+        if (document.body.classList.contains("mobile-members-open")) {
+            document.body.classList.remove("mobile-members-open");
+            document.getElementById("mobileMembersToggle")?.setAttribute("aria-expanded", "false");
+        }
+        // 浮层宿主契约（ThemeRegistry.OVERLAY_POLICY.host === "body"）：
+        // 若仍有动态/插件弹窗挂在内容容器内，打开前先移到 body 下，
+        // 避免任何祖先层叠上下文把弹窗困在 body 级 .modal-backdrop(1049) 下面。
+        const target = event.target instanceof HTMLElement ? event.target : null;
+        if (target?.classList.contains("modal") && target.parentElement !== document.body) {
+            document.body.appendChild(target);
+        }
         document.body.classList.add("modal-opening");
         // 遮罩是在 show 事件之后、当前任务结束前插入 body 的，微任务刚好能看到它。
         queueMicrotask(() => {
@@ -108,8 +124,126 @@ function initSidebarToggle(): void {
         });
     }
 
+    function setMobileNavOpen(open: boolean): void {
+        document.body.classList.toggle("mobile-nav-open", open);
+        if (open) {
+            document.body.classList.remove("mobile-members-open");
+            dom.byId("mobileMembersToggle")?.setAttribute("aria-expanded", "false");
+        }
+        dom.byId("mobileMenuToggle")?.setAttribute("aria-expanded", String(open));
+    }
+
+    function setMobileMembersOpen(open: boolean): void {
+        document.body.classList.toggle("mobile-members-open", open);
+        if (open) {
+            document.body.classList.remove("mobile-nav-open");
+            dom.byId("mobileMenuToggle")?.setAttribute("aria-expanded", "false");
+        }
+        dom.byId("mobileMembersToggle")?.setAttribute("aria-expanded", String(open));
+    }
+
+    function isMobileViewport(): boolean {
+        return window.matchMedia("(max-width: 768px)").matches;
+    }
+
     dom.on(toggleBtn, "click", () => {
+        if (isMobileViewport()) {
+            setMobileNavOpen(false);
+            return;
+        }
         const isCollapsed = sidebar.classList.contains("sidebar-collapsed");
         setSidebarExpanded(isCollapsed);
     });
+
+    const mobileMenuBtn = dom.byId("mobileMenuToggle");
+    const mobileBackdrop = dom.byId("mobileSidebarBackdrop");
+    const mobileMembersBtn = dom.byId("mobileMembersToggle");
+    const mobileMembersBackdrop = dom.byId("mobileMembersBackdrop");
+    const mobileBarTitle = dom.byId("mobileBarTitle");
+
+    if (mobileMenuBtn) {
+        dom.on(mobileMenuBtn, "click", () => {
+            setMobileNavOpen(!document.body.classList.contains("mobile-nav-open"));
+        });
+    }
+    if (mobileBackdrop) {
+        dom.on(mobileBackdrop, "click", () => setMobileNavOpen(false));
+    }
+    if (mobileMembersBtn) {
+        dom.on(mobileMembersBtn, "click", () => {
+            setMobileMembersOpen(!document.body.classList.contains("mobile-members-open"));
+        });
+    }
+    if (mobileMembersBackdrop) {
+        dom.on(mobileMembersBackdrop, "click", () => setMobileMembersOpen(false));
+    }
+
+    // 移动端点击导航链接或用户卡片后自动收起抽屉。
+    sidebar.addEventListener("click", (event) => {
+        if (!isMobileViewport()) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest(".nav-link, #userInfo, .sidebar-plugin-action-btn")) {
+            setMobileNavOpen(false);
+        }
+    });
+
+    window.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        if (document.body.classList.contains("mobile-nav-open")) setMobileNavOpen(false);
+        if (document.body.classList.contains("mobile-members-open")) setMobileMembersOpen(false);
+    });
+
+    const syncMobileBar = (): void => {
+        const activeTab = document.querySelector<HTMLElement>("#mainContent > .tab-content.active");
+        const tabId = activeTab?.id || "home";
+        if (mobileMembersBtn) {
+            const isHomeConversation = tabId === "home" && !window.TrpgWorkspace?.isCanvas?.();
+            mobileMembersBtn.hidden = !isHomeConversation;
+            if (!isHomeConversation && document.body.classList.contains("mobile-members-open")) {
+                setMobileMembersOpen(false);
+            }
+        }
+        if (!mobileBarTitle) return;
+        if (tabId === "home") {
+            const roomTitle = document.getElementById("homeRoomTitle")?.textContent?.trim();
+            mobileBarTitle.textContent = roomTitle || window.TrpgI18n?.t("app.title", "帷幕") || "帷幕";
+            return;
+        }
+        const navLabel = document.querySelector<HTMLElement>(`#sidebar .nav-link[data-tab="${tabId}"]`)?.textContent?.trim();
+        const heading = activeTab?.querySelector<HTMLElement>("h2")?.textContent?.trim();
+        mobileBarTitle.textContent = navLabel || heading || window.TrpgI18n?.t("app.title", "帷幕") || "帷幕";
+    };
+
+    window.addEventListener("trpg:tab-changed", syncMobileBar);
+    window.addEventListener("trpg:room-changed", syncMobileBar);
+    window.addEventListener("trpg:room-meta", syncMobileBar);
+    window.addEventListener("trpg:workspace-layout", syncMobileBar);
+    window.addEventListener("trpg:locale-changed", syncMobileBar);
+
+    const homeRoomTitleEl = document.getElementById("homeRoomTitle");
+    if (homeRoomTitleEl && typeof MutationObserver !== "undefined") {
+        new MutationObserver(syncMobileBar).observe(homeRoomTitleEl, {
+            childList: true,
+            characterData: true,
+            subtree: true,
+        });
+    }
+
+    const syncViewportHeight = (): void => {
+        if (!isMobileViewport()) {
+            document.documentElement.style.removeProperty("--mobile-vv-height");
+            if (document.body.classList.contains("mobile-nav-open")) setMobileNavOpen(false);
+            if (document.body.classList.contains("mobile-members-open")) setMobileMembersOpen(false);
+            return;
+        }
+        const vv = window.visualViewport;
+        if (vv && vv.height > 100) {
+            document.documentElement.style.setProperty("--mobile-vv-height", `${Math.round(vv.height)}px`);
+        }
+    };
+
+    window.addEventListener("resize", syncViewportHeight, { passive: true });
+    window.visualViewport?.addEventListener("resize", syncViewportHeight, { passive: true });
+    syncViewportHeight();
+    syncMobileBar();
 }

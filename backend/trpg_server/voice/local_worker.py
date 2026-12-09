@@ -14,6 +14,7 @@ import argparse
 import io
 import json
 import logging
+import re
 import threading
 import time
 import wave
@@ -24,6 +25,29 @@ from typing import Any
 MAX_TEXT_CHARS = 240
 MAX_BODY_BYTES = 8 * 1024
 LOGGER = logging.getLogger("voice.local_worker")
+
+# sherpa-onnx Kokoro v1.1-zh 的中文词表原生识别 ，、；：。！？… 与半角 ,;:.!?，
+# 而 ——/—、「」『』、“”、（）/()、《》 会被 TokenizeFromLexiconStr 视为 OOV 直接跳过，导致破折号/括号处停顿消失。
+_KOKORO_DASH = re.compile(r"[—─]+|--+")
+_KOKORO_ELLIPSIS = re.compile(r"…{2,}|\.{3,}|[～~]+")
+_KOKORO_PAREN = re.compile(r"[（(]([^）)]+)[）)]")
+_KOKORO_STRIP_DECOR = re.compile(r"[「」『』“”‘’《》〈〉【】〔〕（）()]")
+_KOKORO_DUP_COMMA = re.compile(r"([，,])\s*[，,]+")
+_KOKORO_PUNCT_COMMA = re.compile(r"([。！？；：…!?;:])\s*[，,]+")
+_KOKORO_LEAD_COMMA = re.compile(r"^[，,\s]+")
+
+
+def _normalize_for_kokoro(text: str) -> str:
+    """将 Kokoro 词表外中文标点映射为原生可停顿标点，消除 OOV 跳过导致的粘连。"""
+    normalized = str(text or "").replace("·", " ")
+    normalized = _KOKORO_PAREN.sub(lambda m: f"，{m.group(1)}，", normalized)
+    normalized = _KOKORO_DASH.sub("，", normalized)
+    normalized = _KOKORO_ELLIPSIS.sub("…", normalized)
+    normalized = _KOKORO_STRIP_DECOR.sub("", normalized)
+    normalized = _KOKORO_PUNCT_COMMA.sub(r"\1", normalized)
+    normalized = _KOKORO_DUP_COMMA.sub(r"\1", normalized)
+    normalized = _KOKORO_LEAD_COMMA.sub("", normalized)
+    return normalized.strip().rstrip("，,") if normalized.strip().endswith(("，", ",")) and not str(text or "").strip().endswith(("，", ",")) else normalized.strip()
 
 
 class LocalTtsEngine:
@@ -72,8 +96,9 @@ class LocalTtsEngine:
 
     def synthesize(self, text: str, sid: int, speed: float) -> tuple[bytes, dict[str, Any]]:
         started = time.perf_counter()
+        spoken = _normalize_for_kokoro(text) or str(text or "").strip()
         with self._lock:
-            audio = self.tts.generate(text, sid=int(sid), speed=float(speed))
+            audio = self.tts.generate(spoken, sid=int(sid), speed=float(speed))
         samples = audio.samples
         audio_ms = 0.0
         if len(samples) and self.sample_rate > 0:

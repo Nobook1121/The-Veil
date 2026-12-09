@@ -1542,6 +1542,12 @@ const DiceTable = (() => {
         forceRequest,
         effectiveLevel,
         baseLevel,
+        hasPendingTargetRoll: () => Boolean(pending) && isTarget(pending),
+        isRolling: () => rolling || active?.state === "rolling",
+        defaultExpression: async () => {
+            await loadRulesetDice();
+            return rulesetDice?.expression || "1d100";
+        },
     };
 })();
 

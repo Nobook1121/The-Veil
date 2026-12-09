@@ -717,26 +717,20 @@ body.theme-cyber-2.theme-fx-simplified .chat-input {
     backdrop-filter: none;
 }
 
-body.theme-cyber-2 .chat-target-switch {
-    background-color: rgba(4, 16, 22, 0.9);
-    border-color: rgba(94, 240, 200, 0.28);
+body.theme-cyber-2 .chat-target-toggle {
     border-radius: 2px 0 0 2px;
-}
-
-body.theme-cyber-2 .chat-target-option {
-    border-radius: 2px;
     font-family: var(--theme-font-family-mono);
     letter-spacing: 0.03em;
 }
 
-body.theme-cyber-2 .chat-target-option.is-kp.is-active {
+body.theme-cyber-2 .chat-target-toggle.is-kp {
     background-color: rgba(94, 240, 200, 0.2);
     border-color: rgba(94, 240, 200, 0.7);
     color: var(--cyber-phosphor);
     box-shadow: 0 0 10px rgba(94, 240, 200, 0.22);
 }
 
-body.theme-cyber-2 .chat-target-option.is-players.is-active {
+body.theme-cyber-2 .chat-target-toggle.is-players {
     background-color: rgba(110, 168, 255, 0.16);
     border-color: rgba(110, 168, 255, 0.55);
     color: var(--cyber-ice);
@@ -1022,6 +1016,57 @@ body.theme-cyber-2 .profile-settings-sidebar {
     box-shadow: 0 0 8px rgba(242, 180, 71, 0.9);
 }
 
+/* 高级版指针锁定框：旋转分段光学内环与十字微轴 */
+.cyber-reticle-ring {
+    position: absolute;
+    top: -21px;
+    left: -21px;
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    border: 1px dashed rgba(94, 240, 200, 0.34);
+    box-shadow: 0 0 12px rgba(94, 240, 200, 0.12);
+    animation: cyberReticleSpin 14s linear infinite;
+    transition: transform 0.18s ease, border-color 0.18s ease;
+}
+
+.cyber-reticle-axis {
+    position: absolute;
+    background: rgba(110, 168, 255, 0.34);
+}
+
+.cyber-reticle-axis.h {
+    top: -0.5px;
+    left: -27px;
+    width: 54px;
+    height: 1px;
+    mask-image: linear-gradient(90deg, #000 0 16%, transparent 18% 82%, #000 84% 100%);
+    -webkit-mask-image: linear-gradient(90deg, #000 0 16%, transparent 18% 82%, #000 84% 100%);
+}
+
+.cyber-reticle-axis.v {
+    left: -0.5px;
+    top: -27px;
+    height: 54px;
+    width: 1px;
+    mask-image: linear-gradient(180deg, #000 0 16%, transparent 18% 82%, #000 84% 100%);
+    -webkit-mask-image: linear-gradient(180deg, #000 0 16%, transparent 18% 82%, #000 84% 100%);
+}
+
+.theme-cyber-reticle.is-locking .cyber-reticle-ring {
+    border-color: rgba(242, 180, 71, 0.82);
+    transform: scale(0.76);
+}
+
+@keyframes cyberReticleSpin {
+    from {
+        transform: rotate(0deg);
+    }
+    to {
+        transform: rotate(360deg);
+    }
+}
+
 .cyber-reticle-label {
     position: absolute;
     top: 12px;
@@ -1138,6 +1183,12 @@ body.theme-cyber-2 .modal-backdrop.world-override-backdrop {
 
 body.theme-cyber-2 .modal-backdrop.world-override-backdrop.show {
     opacity: 1 !important;
+}
+
+body.theme-cyber-2.theme-fx-simplified .modal-backdrop.world-override-backdrop {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    background-color: rgba(2, 9, 11, 0.94) !important;
 }
 
 /* 不支持 backdrop-filter：换成更实的暗底，输入框与文字对比度不受影响。 */
@@ -1623,6 +1674,328 @@ body.theme-cyber-2 [data-trpg-fx="kp_arrival"] {
         opacity: 1;
         transform: none;
     }
+}
+
+/* ==========================================================================
+   高级版专属 FUI 精密光学精修（body.theme-cyber-2:not(.theme-fx-simplified)）
+   严格保留 .theme-fx-simplified 精简样式不变（含 backdrop-filter: none）。
+   ========================================================================== */
+body.theme-cyber-2:not(.theme-fx-simplified) #sidebar {
+    background-image:
+        /* 机架顶部激光辉光 + 左侧极细 U 位刻度 + 深空冷青底 */
+        radial-gradient(125% 28% at 50% 0%, rgba(94, 240, 200, 0.14), transparent 72%),
+        radial-gradient(110% 24% at 50% 100%, rgba(110, 168, 255, 0.10), transparent 72%),
+        repeating-linear-gradient(180deg, rgba(94, 240, 200, 0.05) 0 1px, transparent 1px 28px),
+        linear-gradient(180deg, rgba(3, 13, 18, 0.88), rgba(2, 8, 12, 0.94)),
+        var(--theme-cyber-grain);
+    background-size: 100% 100%, 100% 100%, 6px 100%, 100% 100%, 128px 128px;
+    background-position: 0 0, 0 0, left top, 0 0, 0 0;
+    background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, repeat;
+    border-right: 1px solid rgba(94, 240, 200, 0.28);
+    box-shadow:
+        inset -1px 0 0 rgba(94, 240, 200, 0.1),
+        18px 0 50px -24px rgba(0, 0, 0, 0.96);
+}
+
+body.theme-cyber-2:not(.theme-fx-simplified) #sidebar::before {
+    animation: cyberSpineBreathe 8s ease-in-out infinite;
+}
+
+@keyframes cyberSpineBreathe {
+    0%, 100% {
+        opacity: 0.58;
+        color: rgba(94, 240, 200, 0.24);
+    }
+    50% {
+        opacity: 1;
+        color: rgba(110, 168, 255, 0.34);
+    }
+}
+
+body.theme-cyber-2:not(.theme-fx-simplified) #sidebar::after {
+    height: 1.5px;
+    background: linear-gradient(90deg, transparent, rgba(94, 240, 200, 0.88), rgba(242, 180, 71, 0.65), transparent);
+    background-size: 200% 100%;
+    animation: cyberRailGlide 6s ease-in-out infinite alternate;
+}
+
+@keyframes cyberRailGlide {
+    from {
+        background-position: 0% 0;
+    }
+    to {
+        background-position: 100% 0;
+    }
+}
+
+/* 高级版标题下划线：加宽精密分段遥测条 */
+body.theme-cyber-2:not(.theme-fx-simplified) .page-command-header h2::after,
+body.theme-cyber-2:not(.theme-fx-simplified) .character-command-header h2::after {
+    width: 196px;
+    max-width: 48vw;
+    background:
+        linear-gradient(90deg, var(--cyber-phosphor), rgba(94, 240, 200, 0.45) 56%, rgba(110, 168, 255, 0.12) 84%, transparent),
+        linear-gradient(90deg, var(--cyber-amber), var(--cyber-amber)),
+        linear-gradient(90deg, var(--cyber-ice), var(--cyber-ice));
+    background-repeat: no-repeat;
+    background-size: 100% 2px, 18px 2px, 8px 2px;
+    background-position: 0 0, 146px 0, 170px 0;
+    box-shadow: 0 0 12px rgba(94, 240, 200, 0.32);
+    opacity: 0.92;
+}
+
+/* 高级版面板与卡片：四角精密磷青取景 L 标尺 + 光学纹理 */
+body.theme-cyber-2:not(.theme-fx-simplified) .card,
+body.theme-cyber-2:not(.theme-fx-simplified) .tool-panel,
+body.theme-cyber-2:not(.theme-fx-simplified) .character-inspector,
+body.theme-cyber-2:not(.theme-fx-simplified) .profile-panel-section {
+    border-radius: 4px;
+    border-color: rgba(94, 240, 200, 0.30);
+    background-image:
+        linear-gradient(90deg, rgba(94, 240, 200, 0.82), transparent),
+        linear-gradient(180deg, rgba(94, 240, 200, 0.82), transparent),
+        linear-gradient(270deg, rgba(242, 180, 71, 0.72), transparent),
+        linear-gradient(180deg, rgba(242, 180, 71, 0.72), transparent),
+        linear-gradient(90deg, rgba(110, 168, 255, 0.64), transparent),
+        linear-gradient(0deg, rgba(110, 168, 255, 0.64), transparent),
+        linear-gradient(270deg, rgba(94, 240, 200, 0.82), transparent),
+        linear-gradient(0deg, rgba(94, 240, 200, 0.82), transparent),
+        linear-gradient(154deg, rgba(94, 240, 200, 0.085), transparent 40%),
+        linear-gradient(180deg, rgba(210, 255, 244, 0.04), transparent 28%),
+        var(--theme-cyber-grain);
+    background-position:
+        left top, left top,
+        right top, right top,
+        left bottom, left bottom,
+        right bottom, right bottom,
+        0 0, 0 0, 0 0;
+    background-size:
+        18px 1.5px, 1.5px 18px,
+        16px 1.5px, 1.5px 16px,
+        16px 1.5px, 1.5px 16px,
+        18px 1.5px, 1.5px 18px,
+        100% 100%, 100% 100%, 128px 128px;
+    background-repeat:
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat, repeat;
+}
+
+/* 高级版 KP 报文卡：加密情报传输帧（顶部遥测标头 + 脉动信号灯 + 四隅 L 标） */
+body.theme-cyber-2:not(.theme-fx-simplified) .message.kp-message .message-content {
+    position: relative;
+    padding-top: 25px;
+    border-radius: 3px 6px 6px 3px;
+    background-color: rgba(7, 25, 32, 0.86);
+    background-image:
+        linear-gradient(270deg, rgba(94, 240, 200, 0.78), transparent),
+        linear-gradient(180deg, rgba(94, 240, 200, 0.78), transparent),
+        linear-gradient(270deg, rgba(242, 180, 71, 0.66), transparent),
+        linear-gradient(0deg, rgba(242, 180, 71, 0.66), transparent),
+        linear-gradient(148deg, rgba(94, 240, 200, 0.095), transparent 46%),
+        var(--theme-cyber-grain);
+    background-position:
+        right top, right top,
+        right bottom, right bottom,
+        0 0, 0 0;
+    background-size: 16px 1.5px, 1.5px 16px, 14px 1.5px, 1.5px 14px, 100% 100%, 128px 128px;
+    background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, repeat;
+    border: 1px solid rgba(94, 240, 200, 0.30);
+    border-left: 3px solid var(--cyber-phosphor);
+    box-shadow:
+        inset 0 1px 0 rgba(200, 255, 242, 0.1),
+        inset 6px 0 22px -12px rgba(94, 240, 200, 0.35),
+        0 14px 32px -18px rgba(0, 0, 0, 0.92),
+        0 0 26px rgba(94, 240, 200, 0.1);
+}
+
+body.theme-cyber-2:not(.theme-fx-simplified) .message.kp-message .message-content::before {
+    content: "SIG // KP_TRANSMISSION · DECODED";
+    position: absolute;
+    top: 5px;
+    left: 12px;
+    right: 12px;
+    padding-bottom: 3px;
+    padding-left: 10px;
+    border-bottom: 1px solid rgba(94, 240, 200, 0.18);
+    font-family: var(--theme-font-family-mono);
+    font-size: 8.5px;
+    letter-spacing: 0.18em;
+    color: rgba(114, 245, 212, 0.78);
+    pointer-events: none;
+}
+
+body.theme-cyber-2:not(.theme-fx-simplified) .message.kp-message .message-content::after {
+    content: "";
+    position: absolute;
+    top: 9.5px;
+    left: 12px;
+    width: 4.5px;
+    height: 4.5px;
+    border-radius: 50%;
+    background: var(--cyber-phosphor);
+    box-shadow: 0 0 7px rgba(94, 240, 200, 0.9);
+    pointer-events: none;
+}
+
+/* 高级版玩家指令气泡：高对比深翡翠光学玻璃指令条（告别刺眼荧光绿实底） */
+body.theme-cyber-2:not(.theme-fx-simplified) .message.player-message .message-content {
+    color: #e9fff9;
+    border-radius: 6px 2px 2px 6px;
+    background-color: rgba(11, 62, 54, 0.9);
+    background-image:
+        linear-gradient(90deg, rgba(160, 255, 232, 0.65), transparent),
+        linear-gradient(180deg, rgba(160, 255, 232, 0.65), transparent),
+        linear-gradient(135deg, rgba(26, 118, 100, 0.92), rgba(11, 64, 56, 0.94) 55%, rgba(8, 44, 42, 0.96)),
+        var(--theme-cyber-grain);
+    background-position: left top, left top, 0 0, 0 0;
+    background-size: 14px 1.5px, 1.5px 14px, 100% 100%, 128px 128px;
+    background-repeat: no-repeat, no-repeat, no-repeat, repeat;
+    border: 1px solid rgba(94, 240, 200, 0.56);
+    border-right: 3px solid var(--cyber-phosphor);
+    box-shadow:
+        inset 0 1px 0 rgba(196, 255, 240, 0.24),
+        inset -6px 0 20px -10px rgba(94, 240, 200, 0.4),
+        0 10px 26px -14px rgba(14, 201, 162, 0.48),
+        0 0 20px rgba(94, 240, 200, 0.14);
+}
+
+/* 高级版骰桌与检定卡：琥珀金光学校验读数板 */
+body.theme-cyber-2:not(.theme-fx-simplified) .dice-table-card {
+    --dice-table-color: #06181e;
+    --dice-edge-color: #5ef0c8;
+    --dice-text-color: #e6fff8;
+    border-radius: 4px;
+    border: 1px solid rgba(242, 180, 71, 0.48);
+    border-left: 3px solid var(--cyber-amber);
+    background-color: rgba(7, 19, 24, 0.92);
+    background-image:
+        linear-gradient(90deg, rgba(242, 180, 71, 0.88), transparent),
+        linear-gradient(180deg, rgba(242, 180, 71, 0.88), transparent),
+        linear-gradient(270deg, rgba(94, 240, 200, 0.80), transparent),
+        linear-gradient(180deg, rgba(94, 240, 200, 0.80), transparent),
+        linear-gradient(90deg, rgba(94, 240, 200, 0.80), transparent),
+        linear-gradient(0deg, rgba(94, 240, 200, 0.80), transparent),
+        linear-gradient(270deg, rgba(242, 180, 71, 0.88), transparent),
+        linear-gradient(0deg, rgba(242, 180, 71, 0.88), transparent),
+        radial-gradient(ellipse 72% 38% at 50% 0%, rgba(94, 240, 200, 0.14), transparent 64%),
+        radial-gradient(ellipse 68% 36% at 50% 100%, rgba(242, 180, 71, 0.12), transparent 68%),
+        var(--theme-cyber-grain);
+    background-position:
+        left top, left top,
+        right top, right top,
+        left bottom, left bottom,
+        right bottom, right bottom,
+        0 0, 0 0, 0 0;
+    background-size:
+        24px 1.5px, 1.5px 24px,
+        24px 1.5px, 1.5px 24px,
+        24px 1.5px, 1.5px 24px,
+        24px 1.5px, 1.5px 24px,
+        100% 100%, 100% 100%, 128px 128px;
+    background-repeat:
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat, repeat;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 232, 180, 0.16),
+        0 20px 46px -22px rgba(0, 0, 0, 0.96),
+        0 0 32px rgba(94, 240, 200, 0.14);
+}
+
+body.theme-cyber-2:not(.theme-fx-simplified) .dice-table-surface {
+    background:
+        var(--dice-table-image, none),
+        repeating-linear-gradient(
+            to bottom,
+            rgba(94, 240, 200, 0.045) 0,
+            rgba(94, 240, 200, 0.045) 1px,
+            transparent 1px,
+            transparent 4px
+        ),
+        radial-gradient(circle at 50% 24%, rgba(94, 240, 200, 0.14), transparent 62%),
+        transparent;
+}
+
+body.theme-cyber-2:not(.theme-fx-simplified) .dice-table-label {
+    font-family: var(--theme-font-family-mono);
+    color: var(--cyber-amber);
+    letter-spacing: 0.18em;
+}
+
+body.theme-cyber-2:not(.theme-fx-simplified) .dice-total {
+    font-family: var(--theme-font-family-mono);
+    text-shadow: 0 0 14px rgba(94, 240, 200, 0.55), 0 0 2px rgba(255, 255, 255, 0.45);
+}
+
+/* 高级版聊天输入栏：流动磷青载波顶线 */
+body.theme-cyber-2:not(.theme-fx-simplified) .chat-input {
+    position: relative;
+    background-color: rgba(4, 15, 20, 0.84);
+    border-top: 1px solid rgba(94, 240, 200, 0.28);
+    box-shadow:
+        inset 0 1px 0 rgba(180, 255, 238, 0.09),
+        0 -20px 44px -30px rgba(94, 240, 200, 0.36);
+}
+
+body.theme-cyber-2:not(.theme-fx-simplified) .chat-input::before {
+    content: "";
+    position: absolute;
+    top: -1px;
+    left: 0;
+    width: 28%;
+    height: 1.5px;
+    background: linear-gradient(90deg, transparent, var(--cyber-phosphor), var(--cyber-amber), transparent);
+    box-shadow: 0 0 12px rgba(94, 240, 200, 0.65);
+    animation: cyberInputCarrier 6.8s ease-in-out infinite alternate;
+    pointer-events: none;
+}
+
+@keyframes cyberInputCarrier {
+    from {
+        transform: translateX(4%);
+    }
+    to {
+        transform: translateX(250%);
+    }
+}
+
+/* 右侧栏 / 沉浸舞台 / Token 仪表统一全息遥测细节 */
+body.theme-cyber-2:not(.theme-fx-simplified) .home-room-members {
+    background-color: rgba(4, 14, 19, 0.84);
+    background-image:
+        radial-gradient(120% 24% at 50% 0%, rgba(94, 240, 200, 0.1), transparent 70%),
+        linear-gradient(180deg, rgba(110, 168, 255, 0.04), transparent 36%),
+        var(--theme-cyber-grain);
+    background-size: 100% 100%, 100% 100%, 128px 128px;
+    background-repeat: no-repeat, no-repeat, repeat;
+    border-left: 1px solid rgba(94, 240, 200, 0.24);
+}
+
+body.theme-cyber-2:not(.theme-fx-simplified) .room-usage-meter {
+    font-family: var(--theme-font-family-mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.06em;
+    border-radius: 3px;
+    border: 1px solid rgba(94, 240, 200, 0.32);
+    background-color: rgba(5, 20, 26, 0.76);
+    color: rgba(182, 242, 224, 0.88);
+    box-shadow: 0 0 16px rgba(94, 240, 200, 0.1);
+}
+
+body.theme-cyber-2:not(.theme-fx-simplified) #immersiveStage .immersive-stage-kicker,
+body.theme-cyber-2:not(.theme-fx-simplified) .immersive-player-kicker {
+    font-family: var(--theme-font-family-mono);
+    color: var(--cyber-amber);
+}
+
+body.theme-cyber-2:not(.theme-fx-simplified) #immersiveStage .immersive-stage-frame {
+    border-top: 1px solid rgba(94, 240, 200, 0.22);
+    border-bottom: 1px solid rgba(94, 240, 200, 0.22);
 }
 
 /* —— 降级：关闭光标闪烁与事件抖动，保留静态色边提示 —— */

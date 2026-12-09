@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "id": "dice-maiden",
+  "name": "骰娘模式",
+  "version": "1.0.0",
+  "description": "纯净独立 3D 物理骰桌模式：开启后主界面仅显示骰桌，支持跟随站点主题或自定义背景图、多张玩家卡（CoC 7e / D&D 5e）投后即时检定、骰子常驻桌面不降级与物理碰撞音效。",
+  "author": "The Veil",
+  "api_version": 1,
+  "code": {
+    "entry": "entry.py"
+  },
+  "capabilities": {
+    "http_blueprints": {
+      "module": "entry.py",
+      "blueprints": [
+        "bp"
+      ]
+    },
+    "ui": {
+      "api_version": 1,
+      "slots": [
+        {
+          "id": "dice-maiden-shell",
+          "slot": "app.shell",
+          "title_i18n": "dice_maiden.title",
+          "priority": 100,
+          "layout": {
+            "desktop": "fullscreen"
+          },
+          "permissions": [],
+          "mount": "mountDiceMaiden"
+        }
+      ]
+    },
+    "frontend_assets": [
+      {
+        "path": "ui/dice-maiden.css",
+        "type": "style"
+      },
+      {
+        "path": "ui/dice-maiden-audio.js",
+        "type": "script"
+      },
+      {
+        "path": "ui/dice-maiden-core.js",
+        "type": "script"
+      },
+      {
+        "path": "ui/dice-maiden-rules.js",
+        "type": "script"
+      },
+      {
+        "path": "ui/dice-maiden-views.js",
+        "type": "script"
+      },
+      {
+        "path": "ui/dice-maiden.js",
+        "type": "script"
+      },
+      {
+        "path": "audio/wood-hit-1.wav",
+        "type": "audio"
+      },
+      {
+        "path": "audio/wood-hit-2.wav",
+        "type": "audio"
+      },
+      {
+        "path": "audio/felt-hit-1.wav",
+        "type": "audio"
+      },
+      {
+        "path": "audio/felt-hit-2.wav",
+        "type": "audio"
+      },
+      {
+        "path": "audio/die-clack-1.wav",
+        "type": "audio"
+      },
+      {
+        "path": "audio/die-clack-2.wav",
+        "type": "audio"
+      },
+      {
+        "path": "audio/metal-hit-1.wav",
+        "type": "audio"
+      },
+      {
+        "path": "audio/cup-shake.wav",
+        "type": "audio"
+      }
+    ]
+  }
+}

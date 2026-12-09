@@ -589,8 +589,8 @@ class KiweeDb:
             return []
         cap = _as_limit(limit, cap=_LIST_LIMIT)
         rows = self._conn.execute(
-            f"SELECT {_ENTRY_COLUMNS} FROM entries WHERE category = :cat ORDER BY name LIMIT {cap}",
-            {"cat": cat},
+            f"SELECT {_ENTRY_COLUMNS} FROM entries WHERE category = :cat ORDER BY name LIMIT :cap",
+            {"cat": cat, "cap": cap},
         ).fetchall()
         return [_row_to_result(row) for row in rows]
 

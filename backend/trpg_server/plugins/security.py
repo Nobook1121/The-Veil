@@ -62,9 +62,12 @@ def safe_plugin_path(base: str | Path, *parts: str | os.PathLike[str]) -> Path:
 
     current = resolved_base
     for part in parts:
-        current = current / str(part)
-        if current.is_symlink():
-            raise UnsafePluginPath(f"插件内不允许符号链接：{current.name}")
+        for seg in Path(str(part).replace("\\", "/")).parts:
+            if not seg or seg in {".", "/"}:
+                continue
+            current = current / seg
+            if current.is_symlink():
+                raise UnsafePluginPath(f"插件内不允许符号链接：{current.name}")
     return target
 
 

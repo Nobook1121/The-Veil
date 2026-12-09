@@ -43,6 +43,7 @@ from trpg_server.agents.narrative.publish import narrative_publish_blockers
 from trpg_server.agents.narrative.store import find_scenario_storage
 from trpg_server.agents.versioning import next_scenario_version, normalize_semver, scenario_content_changed
 from trpg_server.ai_capabilities import chat_completions_endpoint
+from trpg_server.ai_platform_config import LOCAL_PLACEHOLDER_API_KEY
 from trpg_server.scenario_importer import convert_script_to_scenario, convert_with_ai, extract_script_text
 from trpg_server.security import (
     build_public_asset_url,
@@ -496,7 +497,7 @@ def import_script():
         for selected_platform, platform_config in candidates:
             api_key = platform_config.get("config", {}).get("api_key")
             base_url = platform_config.get("config", {}).get("base_url")
-            if selected_platform == "lmstudio" and not api_key: api_key = "lm-studio"
+            if selected_platform == "lmstudio" and not api_key: api_key = LOCAL_PLACEHOLDER_API_KEY
             base_url = chat_completions_endpoint(base_url)
             if not (base_url and api_key):
                 mark_platform_failure(selected_platform, CAPABILITY_SCENARIO)

@@ -28,7 +28,7 @@ from .contracts import (
 )
 from .security import read_text_limited
 
-_FRONTEND_ASSET_TYPES = ("script", "style", "image", "font")
+_FRONTEND_ASSET_TYPES = ("script", "style", "image", "font", "audio")
 _REL_PATH_RE = re.compile(r"^[A-Za-z0-9._\-/]{1,200}$")
 _MODULE_SUFFIXES = (".py",)
 _VERSION_TOKEN_RE = re.compile(r"^(>=|<=|==|!=|>|<)?\s*v?(\d+\.\d+\.\d+)$")

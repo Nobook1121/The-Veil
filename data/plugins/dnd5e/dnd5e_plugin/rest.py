@@ -164,12 +164,17 @@ class Dnd5eRest:
         state["used"] += spend
         holder["hit_dice"] = state
         holder["hp"] = after
+        from dnd5e_plugin.combat_actions import restore_feature_uses
+
+        restored_features = restore_feature_uses(holder, sheet if isinstance(sheet, dict) else None, kind="short")
         notes = [
             f"{holder.get('name')} 短休消耗 {spend} 颗 d{state['die']}（{rolls}），恢复 {after - before} HP。"
         ]
         if spend == 0:
             notes.append("没有可用的生命骰，短休未恢复 HP。")
-        return {
+        if restored_features:
+            notes.append(f"{holder.get('name')} 的短休资源已恢复：{'、'.join(restored_features)}。")
+        outcome: dict[str, Any] = {
             "hp_before": before,
             "hp_after": after,
             "healed": after - before,
@@ -177,6 +182,9 @@ class Dnd5eRest:
             "hit_dice_remaining": max(0, state["max"] - state["used"]),
             "notes": notes,
         }
+        if restored_features:
+            outcome["features_restored"] = restored_features
+        return outcome
 
     def long_rest(
         self,
@@ -214,8 +222,13 @@ class Dnd5eRest:
         exhaustion = _decrease_exhaustion(holder)
         # 可选加值次数：长休清零（短休不清）。没有记录的卡不产生任何变化，
         # 返回值里也不会多出这个键——没配 count 的加值行为逐字不变。
+        from dnd5e_plugin.combat_actions import restore_feature_uses
+
+        restored_features = restore_feature_uses(holder, sheet if isinstance(sheet, dict) else None, kind="long")
         cleared_optional = clear_optional_bonus_usage(sheet)
         notes = [f"{holder.get('name')} 长休：HP {before}→{max_hp}，恢复 {regained} 颗生命骰。"]
+        if restored_features:
+            notes.append(f"{holder.get('name')} 的职业特性次数已恢复：{'、'.join(restored_features)}。")
         if cleared_optional:
             notes.append(f"{holder.get('name')} 的长休可选加值次数已恢复（{cleared_optional} 项）。")
         if holder.pop("concentration", None) is not None:
@@ -231,6 +244,8 @@ class Dnd5eRest:
             "exhaustion_level": exhaustion,
             "notes": notes,
         }
+        if restored_features:
+            outcome["features_restored"] = restored_features
         if cleared_optional:
             outcome["optional_bonus_reset"] = cleared_optional
         return outcome

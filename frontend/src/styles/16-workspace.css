@@ -1017,14 +1017,10 @@ body:has(.home-chat-body[data-room-layout="canvas"][data-ws-size="narrow"]) {
     font-size: 0.88rem;
 }
 
-.home-chat-body[data-room-layout="canvas"] .chat-target-switch {
-    padding: 2px;
-}
-
-.home-chat-body[data-room-layout="canvas"] .chat-target-option {
-    padding: 0 6px;
-    font-size: 0.72rem;
-    gap: 3px;
+.home-chat-body[data-room-layout="canvas"] .chat-target-toggle {
+    padding: 0 8px;
+    font-size: 0.74rem;
+    gap: 4px;
 }
 
 /* KP 思考气泡与长文折叠。 */

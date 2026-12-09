@@ -25,7 +25,12 @@
     },
     "agent_tools": {
       "module": "entry.py",
-      "tools": ["dnd5e.start_encounter", "dnd5e.formula_eval"]
+      "tools": [
+        "dnd5e.start_encounter",
+        "dnd5e.formula_eval",
+        "dnd5e.tactical_action",
+        "dnd5e.combat_options"
+      ]
     },
     "ui": {
       "api_version": 1,

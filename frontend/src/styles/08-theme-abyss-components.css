@@ -11,18 +11,33 @@ body.theme-coc #sidebar {
     /* 底色改用可调不透明度：默认只有一半，左侧探进来的触手能直接从侧栏后透出。 */
     background-color: transparent;
     background-image:
-        radial-gradient(120% 34% at 50% 0%, rgba(199, 162, 92, 0.12), transparent 72%),
+        radial-gradient(120% 34% at 50% 0%, rgba(199, 162, 92, 0.14), transparent 72%),
+        radial-gradient(100% 30% at 50% 100%, rgba(124, 96, 158, 0.12), transparent 72%),
         linear-gradient(180deg, rgba(224, 192, 130, 0.08), transparent 24%),
         linear-gradient(
             90deg,
-            rgba(4, 10, 15, var(--theme-sidebar-alpha)) 0%,
-            rgba(2, 6, 9, var(--theme-sidebar-alpha)) 100%
+            rgba(10, 8, 17, var(--theme-sidebar-alpha)) 0%,
+            rgba(6, 5, 11, var(--theme-sidebar-alpha)) 100%
         );
-    border-right: 1px solid rgba(224, 192, 130, 0.2);
+    border-right: 1px solid rgba(224, 192, 130, 0.24);
     box-shadow:
-        inset -1px 0 0 rgba(199, 162, 92, 0.06),
+        inset -1px 0 0 rgba(199, 162, 92, 0.08),
+        inset -12px 0 28px -18px rgba(0, 0, 0, 0.85),
         16px 0 44px -24px rgba(0, 0, 0, 0.95);
     scrollbar-color: rgba(199, 162, 92, 0.32) transparent;
+}
+
+/* 高级版侧栏顶部细黄铜仪轨横光 */
+body.theme-coc:not(.theme-fx-simplified) #sidebar::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 12%;
+    right: 12%;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(230, 204, 141, 0.72), transparent);
+    box-shadow: 0 0 14px rgba(199, 162, 92, 0.42);
+    pointer-events: none;
 }
 
 /* 侧栏右缘的“符文脊柱”：竖向排列的古老符文，极低透明度缓慢呼吸 */
@@ -289,12 +304,12 @@ body.theme-coc .btn-primary:hover,
 body.theme-coc .btn-primary:focus {
     color: #140d07;
     background-color: #d8b975;
-    background-image: linear-gradient(135deg, #f0dda4 0%, #cdab66 48%, #9a743c 100%);
-    border-color: rgba(168, 247, 230, 0.85);
+    background-image: linear-gradient(135deg, #f2e0a8 0%, #d1ae68 48%, #9e773e 100%);
+    border-color: rgba(246, 224, 174, 0.9);
     box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.55),
-        0 10px 30px -10px rgba(199, 162, 92, 0.85),
-        0 0 22px rgba(199, 162, 92, 0.28);
+        inset 0 1px 0 rgba(255, 255, 255, 0.58),
+        0 10px 30px -10px rgba(199, 162, 92, 0.88),
+        0 0 24px rgba(199, 162, 92, 0.34);
 }
 
 body.theme-coc .btn-primary:hover::after,
@@ -310,17 +325,17 @@ body.theme-coc .btn-primary:active {
 body.theme-coc .btn-secondary {
     color: var(--theme-text-primary);
     border-color: rgba(224, 192, 130, 0.28);
-    background-color: rgba(13, 27, 33, 0.86);
-    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.05), transparent);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    background-color: rgba(24, 19, 32, 0.88);
+    background-image: linear-gradient(180deg, rgba(224, 192, 130, 0.06), transparent);
+    box-shadow: inset 0 1px 0 rgba(255, 245, 224, 0.07);
 }
 
 body.theme-coc .btn-secondary:hover,
 body.theme-coc .btn-secondary:focus {
     color: #f5eeda;
-    border-color: rgba(224, 192, 130, 0.5);
-    background-color: rgba(20, 38, 44, 0.94);
-    box-shadow: 0 0 20px rgba(224, 192, 130, 0.12);
+    border-color: rgba(224, 192, 130, 0.52);
+    background-color: rgba(34, 27, 44, 0.94);
+    box-shadow: 0 0 20px rgba(224, 192, 130, 0.14);
 }
 
 body.theme-coc .btn-outline-primary {
@@ -433,34 +448,36 @@ body.theme-coc .input-group-text {
 body.theme-coc .chat-input {
     background-color: transparent;
     /* 底部特效要能透上来，因此输入栏使用可调面板透明度，而不是近乎不透明。 */
-    background-image: linear-gradient(
-        180deg,
-        rgba(5, 13, 18, calc(var(--theme-chat-panel-alpha) * 0.78)),
-        rgba(2, 7, 10, var(--theme-chat-panel-alpha))
-    );
-    border-top: 1px solid rgba(224, 192, 130, 0.2);
-    box-shadow: 0 -24px 46px -38px rgba(199, 162, 92, 0.45);
+    background-image:
+        linear-gradient(90deg, transparent, rgba(224, 192, 130, 0.16) 50%, transparent),
+        linear-gradient(
+            180deg,
+            rgba(16, 12, 22, calc(var(--theme-chat-panel-alpha) * 0.82)),
+            rgba(8, 6, 13, var(--theme-chat-panel-alpha))
+        );
+    background-size: 100% 1px, 100% 100%;
+    background-repeat: no-repeat;
+    border-top: 1px solid rgba(224, 192, 130, 0.26);
+    box-shadow:
+        inset 0 1px 0 rgba(240, 214, 160, 0.12),
+        0 -26px 52px -34px rgba(199, 162, 92, 0.36);
 }
 
-body.theme-coc .chat-target-switch {
-    background-color: rgba(12, 10, 17, 0.86);
-    border-color: rgba(199, 162, 92, 0.28);
-}
-
-body.theme-coc .chat-target-option.is-kp.is-active {
+body.theme-coc .chat-target-toggle.is-kp {
     background-image: linear-gradient(180deg, #d7b46d, #b28a45);
+    border-color: rgba(215, 180, 109, 0.65);
     color: #130e08;
     box-shadow: 0 0 12px rgba(199, 162, 92, 0.32);
 }
 
-body.theme-coc .chat-target-option.is-players.is-active {
-    background-color: rgba(34, 28, 45, 0.92);
-    border-color: rgba(199, 162, 92, 0.34);
+body.theme-coc .chat-target-toggle.is-players {
+    background-color: rgba(26, 22, 36, 0.92);
+    border-color: rgba(199, 162, 92, 0.32);
     color: var(--theme-text-primary);
 }
 
 body.theme-coc .chat-suggestions {
-    background-color: rgba(3, 8, 12, calc(var(--theme-chat-panel-alpha) * 0.82));
+    background-color: rgba(11, 9, 17, calc(var(--theme-chat-panel-alpha) * 0.84));
 }
 
 body.theme-coc .other-message .message-content {
@@ -620,12 +637,12 @@ body.theme-coc .nav-tabs .nav-link.active {
 body.theme-coc .modal-backdrop {
     /* 遮罩淡入关键帧的终点：与下面 .show 的 opacity:1 保持一致。 */
     --bs-backdrop-opacity: 1;
-    background-color: rgba(2, 6, 9, 0.55) !important;
+    background-color: rgba(5, 4, 10, 0.58) !important;
     background-image:
-        radial-gradient(ellipse at 50% 45%, rgba(8, 26, 30, 0.22), transparent 68%),
-        radial-gradient(ellipse 70% 45% at 50% 105%, rgba(46, 132, 124, 0.16), transparent 72%);
-    backdrop-filter: blur(10px) saturate(1.05);
-    -webkit-backdrop-filter: blur(10px) saturate(1.05);
+        radial-gradient(ellipse at 50% 44%, rgba(62, 44, 86, 0.24), transparent 68%),
+        radial-gradient(ellipse 72% 46% at 50% 104%, rgba(146, 104, 54, 0.18), transparent 72%);
+    backdrop-filter: blur(10px) saturate(1.06);
+    -webkit-backdrop-filter: blur(10px) saturate(1.06);
     transition: opacity var(--theme-modal-motion, 0.32s) ease;
 }
 
@@ -1057,6 +1074,266 @@ body.theme-coc [data-trpg-fx="kp_arrival"] {
         opacity: 1;
         transform: none;
     }
+}
+
+/* --------------------------------------------------------------------------
+   高级版专属精修（body.theme-coc:not(.theme-fx-simplified)）
+   雕花黄铜四隅刻线、渊红抄本 KP 气泡、天鹅绒玩家气泡、星盘骰桌与右侧栏统一质感
+   （严守零主界面 backdrop-filter 与零层叠上下文契约）
+   -------------------------------------------------------------------------- */
+body.theme-coc:not(.theme-fx-simplified) .sidebar-title::after {
+    content: "CODEX ABYSSALIS";
+    display: block;
+    margin-top: 6px;
+    font-family: var(--theme-font-family-display);
+    font-size: 8px;
+    font-weight: 600;
+    letter-spacing: 0.32em;
+    color: rgba(199, 162, 92, 0.56);
+    -webkit-text-fill-color: rgba(199, 162, 92, 0.56);
+    text-shadow: 0 0 10px rgba(199, 162, 92, 0.22);
+}
+
+body.theme-coc:not(.theme-fx-simplified) .card,
+body.theme-coc:not(.theme-fx-simplified) .tool-panel,
+body.theme-coc:not(.theme-fx-simplified) .character-inspector,
+body.theme-coc:not(.theme-fx-simplified) .profile-panel-section {
+    background-image:
+        /* 四隅双线黄铜微饰（纯背景绘制，零额外 DOM 与层叠上下文） */
+        linear-gradient(90deg, rgba(224, 192, 130, 0.72), rgba(224, 192, 130, 0)),
+        linear-gradient(180deg, rgba(224, 192, 130, 0.72), rgba(224, 192, 130, 0)),
+        linear-gradient(270deg, rgba(224, 192, 130, 0.72), rgba(224, 192, 130, 0)),
+        linear-gradient(180deg, rgba(224, 192, 130, 0.72), rgba(224, 192, 130, 0)),
+        linear-gradient(90deg, rgba(224, 192, 130, 0.58), rgba(224, 192, 130, 0)),
+        linear-gradient(0deg, rgba(224, 192, 130, 0.58), rgba(224, 192, 130, 0)),
+        linear-gradient(270deg, rgba(224, 192, 130, 0.58), rgba(224, 192, 130, 0)),
+        linear-gradient(0deg, rgba(224, 192, 130, 0.58), rgba(224, 192, 130, 0)),
+        radial-gradient(ellipse 80% 40% at 50% 0%, rgba(199, 162, 92, 0.1), transparent 64%),
+        linear-gradient(155deg, rgba(124, 96, 158, 0.075), transparent 46%),
+        var(--theme-abyss-grain);
+    background-position:
+        left top, left top,
+        right top, right top,
+        left bottom, left bottom,
+        right bottom, right bottom,
+        0 0, 0 0, 0 0;
+    background-size:
+        22px 1.5px, 1.5px 22px,
+        22px 1.5px, 1.5px 22px,
+        22px 1.5px, 1.5px 22px,
+        22px 1.5px, 1.5px 22px,
+        100% 100%, 100% 100%, 160px 160px;
+    background-repeat:
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat, repeat;
+    border: 1px solid rgba(206, 170, 102, 0.22);
+    box-shadow:
+        inset 0 1px 0 rgba(244, 224, 180, 0.09),
+        inset 0 0 42px rgba(96, 66, 42, 0.06),
+        0 20px 46px -26px rgba(0, 0, 0, 0.96);
+}
+
+body.theme-coc:not(.theme-fx-simplified) .scenario-card:hover,
+body.theme-coc:not(.theme-fx-simplified) .character-card:hover,
+body.theme-coc:not(.theme-fx-simplified) .save-card:hover {
+    transform: translateY(-3px);
+    border-color: rgba(232, 200, 136, 0.5);
+    box-shadow:
+        inset 0 1px 0 rgba(250, 232, 190, 0.16),
+        0 26px 56px -24px rgba(0, 0, 0, 0.98),
+        0 0 32px rgba(199, 162, 92, 0.18),
+        0 0 18px rgba(124, 96, 158, 0.12);
+}
+
+/* 高级版 KP 叙事气泡：渊海秘典抄本插页（古铜书脊 + 顶部鎏金细刻线 + 角落菱徽） */
+body.theme-coc:not(.theme-fx-simplified) .kp-message .message-content {
+    position: relative;
+    padding-top: 15px;
+    background-image:
+        linear-gradient(90deg, rgba(224, 192, 130, 0.56), rgba(180, 83, 74, 0.34) 44%, transparent 86%),
+        radial-gradient(ellipse 68% 48% at 0% 0%, rgba(199, 162, 92, 0.1), transparent 62%),
+        radial-gradient(ellipse 56% 52% at 100% 100%, rgba(124, 96, 158, 0.12), transparent 68%),
+        linear-gradient(
+            175deg,
+            rgba(27, 21, 41, calc(var(--theme-chat-alpha) + 0.12)),
+            rgba(15, 12, 24, calc(var(--theme-chat-alpha) + 0.12))
+        ),
+        var(--theme-abyss-grain);
+    background-size: calc(100% - 28px) 1px, 100% 100%, 100% 100%, 100% 100%, 160px 160px;
+    background-position: 14px 6px, 0 0, 0 0, 0 0, 0 0;
+    background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, repeat;
+    border: 1px solid rgba(199, 162, 92, 0.24);
+    border-left: 3px solid rgba(226, 194, 128, 0.82);
+    border-radius: 4px 13px 13px 10px;
+    box-shadow:
+        inset 0 1px 0 rgba(246, 226, 180, 0.1),
+        inset 4px 0 18px -8px rgba(199, 162, 92, 0.24),
+        0 14px 32px -18px rgba(0, 0, 0, 0.94),
+        0 0 26px rgba(124, 96, 158, 0.12);
+}
+
+body.theme-coc:not(.theme-fx-simplified) .kp-message .message-content::before {
+    content: "✦";
+    position: absolute;
+    top: 1px;
+    right: 10px;
+    font-size: 9px;
+    color: rgba(224, 192, 130, 0.56);
+    text-shadow: 0 0 8px rgba(199, 162, 92, 0.45);
+    pointer-events: none;
+}
+
+/* 高级版玩家气泡：渊红丝绒封笺 + 烫金细边 */
+body.theme-coc:not(.theme-fx-simplified) .player-message .message-content {
+    background-image:
+        linear-gradient(135deg, rgba(224, 192, 130, 0.14), transparent 44%),
+        linear-gradient(
+            138deg,
+            rgba(104, 42, 44, calc(var(--theme-chat-alpha) + 0.18)) 0%,
+            rgba(74, 30, 35, calc(var(--theme-chat-alpha) + 0.18)) 54%,
+            rgba(48, 20, 27, calc(var(--theme-chat-alpha) + 0.14)) 100%
+        ),
+        var(--theme-abyss-grain);
+    background-size: 100% 100%, 100% 100%, 160px 160px;
+    border: 1px solid rgba(226, 192, 128, 0.46);
+    border-right: 3px solid rgba(232, 200, 136, 0.78);
+    border-radius: 13px 4px 10px 13px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 232, 196, 0.18),
+        0 12px 28px -16px rgba(0, 0, 0, 0.92),
+        0 0 24px rgba(176, 74, 66, 0.22);
+}
+
+/* 高级版骰桌与检定卡：蚀刻黄铜星盘仪式盘 */
+body.theme-coc:not(.theme-fx-simplified) .dice-table-card {
+    --dice-table-color: #120d1b;
+    --dice-edge-color: #c7a25c;
+    --dice-text-color: #f2e8d2;
+    border: 1px solid rgba(226, 194, 130, 0.5);
+    background-color: rgba(14, 10, 21, 0.94);
+    background-image:
+        linear-gradient(90deg, rgba(232, 202, 140, 0.85), transparent),
+        linear-gradient(180deg, rgba(232, 202, 140, 0.85), transparent),
+        linear-gradient(270deg, rgba(232, 202, 140, 0.85), transparent),
+        linear-gradient(180deg, rgba(232, 202, 140, 0.85), transparent),
+        linear-gradient(90deg, rgba(232, 202, 140, 0.85), transparent),
+        linear-gradient(0deg, rgba(232, 202, 140, 0.85), transparent),
+        linear-gradient(270deg, rgba(232, 202, 140, 0.85), transparent),
+        linear-gradient(0deg, rgba(232, 202, 140, 0.85), transparent),
+        radial-gradient(ellipse 75% 44% at 50% 0%, rgba(199, 162, 92, 0.16), transparent 64%),
+        radial-gradient(ellipse 65% 42% at 50% 100%, rgba(124, 96, 158, 0.18), transparent 68%),
+        var(--theme-abyss-grain);
+    background-position:
+        left top, left top,
+        right top, right top,
+        left bottom, left bottom,
+        right bottom, right bottom,
+        0 0, 0 0, 0 0;
+    background-size:
+        26px 1.5px, 1.5px 26px,
+        26px 1.5px, 1.5px 26px,
+        26px 1.5px, 1.5px 26px,
+        26px 1.5px, 1.5px 26px,
+        100% 100%, 100% 100%, 160px 160px;
+    background-repeat:
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat, repeat;
+    box-shadow:
+        inset 0 0 0 1px rgba(199, 162, 92, 0.14),
+        inset 0 1px 0 rgba(252, 236, 198, 0.18),
+        0 22px 54px -24px rgba(0, 0, 0, 0.98),
+        0 0 38px rgba(199, 162, 92, 0.16);
+}
+
+body.theme-coc:not(.theme-fx-simplified) .dice-table-surface {
+    background:
+        var(--dice-table-image, none),
+        radial-gradient(circle at 50% 24%, rgba(199, 162, 92, 0.16), transparent 60%),
+        radial-gradient(circle at 50% 90%, rgba(124, 96, 158, 0.14), transparent 62%),
+        transparent;
+}
+
+body.theme-coc:not(.theme-fx-simplified) .dice-table-label {
+    font-family: var(--theme-font-family-display);
+    color: var(--abyss-brass-light);
+    letter-spacing: 0.18em;
+}
+
+body.theme-coc:not(.theme-fx-simplified) .message.dice-message .message-content {
+    position: relative;
+    background-image:
+        radial-gradient(circle at 96% 18%, rgba(224, 192, 130, 0.16), transparent 46%),
+        linear-gradient(140deg, rgba(224, 192, 130, 0.14), rgba(180, 83, 74, 0.06) 62%, transparent),
+        var(--theme-abyss-grain);
+    background-size: 100% 100%, 100% 100%, 160px 160px;
+    border: 1px solid rgba(224, 192, 130, 0.38);
+    border-left: 3px solid var(--abyss-brass-light);
+}
+
+/* 右侧成员栏与沉浸舞台统一深渊黄铜质感 */
+body.theme-coc:not(.theme-fx-simplified) .home-room-members {
+    background-color: rgba(12, 10, 19, var(--theme-rail-alpha));
+    background-image:
+        radial-gradient(110% 24% at 50% 0%, rgba(199, 162, 92, 0.11), transparent 70%),
+        radial-gradient(110% 26% at 50% 100%, rgba(124, 96, 158, 0.11), transparent 72%),
+        var(--theme-abyss-grain);
+    background-size: 100% 100%, 100% 100%, 160px 160px;
+    background-repeat: no-repeat, no-repeat, repeat;
+    border-left: 1px solid rgba(224, 192, 130, 0.22);
+    box-shadow:
+        inset 1px 0 0 rgba(199, 162, 92, 0.08),
+        -14px 0 40px -24px rgba(0, 0, 0, 0.92);
+}
+
+body.theme-coc:not(.theme-fx-simplified) .home-room-members-title,
+body.theme-coc:not(.theme-fx-simplified) .home-room-member-group-title {
+    font-family: var(--theme-font-family-display);
+    color: var(--abyss-brass-light);
+    letter-spacing: 0.1em;
+}
+
+body.theme-coc:not(.theme-fx-simplified) .room-usage-meter {
+    background-color: rgba(18, 14, 24, 0.72);
+    border-color: rgba(224, 192, 130, 0.28);
+    color: #d6c39c;
+    box-shadow:
+        inset 0 1px 0 rgba(240, 214, 160, 0.1),
+        0 0 18px rgba(199, 162, 92, 0.1);
+}
+
+body.theme-coc:not(.theme-fx-simplified) #immersiveStage .immersive-stage-kicker,
+body.theme-coc:not(.theme-fx-simplified) .immersive-player-kicker {
+    font-family: var(--theme-font-family-display);
+    color: var(--abyss-brass);
+}
+
+body.theme-coc:not(.theme-fx-simplified) #immersiveStage .immersive-stage-frame {
+    border-top: 1px solid rgba(199, 162, 92, 0.18);
+    border-bottom: 1px solid rgba(199, 162, 92, 0.18);
+}
+
+body.theme-coc:not(.theme-fx-simplified) .markdown-body blockquote {
+    border-left: 2px solid var(--abyss-brass);
+    background: linear-gradient(90deg, rgba(199, 162, 92, 0.08), transparent);
+    padding: 4px 12px;
+    border-radius: 0 6px 6px 0;
+}
+
+body.theme-coc:not(.theme-fx-simplified) .character-command-button {
+    border: 1px solid rgba(224, 192, 130, 0.42);
+    background: linear-gradient(135deg, rgba(199, 162, 92, 0.22), rgba(124, 96, 158, 0.14));
+    color: var(--abyss-bone);
+}
+
+body.theme-coc:not(.theme-fx-simplified) .character-command-button:hover {
+    border-color: rgba(240, 214, 160, 0.78);
+    box-shadow: 0 0 20px rgba(199, 162, 92, 0.22);
 }
 
 /* --------------------------------------------------------------------------

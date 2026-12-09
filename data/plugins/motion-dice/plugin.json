@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "motion-dice",
+  "name": "陀螺仪体感投骰子",
+  "version": "1.0.0",
+  "description": "读取手机端陀螺仪与加速度计数据，支持通过摇动手机、拍动桌面、挥动投掷三种体感手势触发投骰子，在跑团房间与骰娘模式中均可使用（支持灵敏度调节、防误触冷却与 iOS 权限引导）。",
+  "author": "The Veil",
+  "api_version": 1,
+  "capabilities": {
+    "ui": {
+      "api_version": 1,
+      "slots": [
+        {
+          "id": "motion-dice-shell",
+          "slot": "app.shell",
+          "title_i18n": "motion_dice.title",
+          "priority": 90,
+          "layout": {
+            "desktop": "overlay"
+          },
+          "permissions": [],
+          "mount": "mountMotionDice"
+        }
+      ]
+    },
+    "frontend_assets": [
+      {
+        "path": "ui/motion-dice.css",
+        "type": "style"
+      },
+      {
+        "path": "ui/motion-dice.js",
+        "type": "script"
+      }
+    ]
+  }
+}

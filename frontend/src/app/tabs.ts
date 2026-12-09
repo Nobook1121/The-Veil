@@ -75,6 +75,7 @@ function handleMainNavigationClick(
     }
 
     targetTab.classList.add("active");
+    window.dispatchEvent(new CustomEvent("trpg:tab-changed", { detail: { tabId } }));
     console.log(`切换到标签页: ${tabId}`);
 }
 
@@ -99,6 +100,7 @@ function switchMainTab(tabId: string, options: { clearNav?: boolean } = {}): voi
         updateNavigationState(null, navLinks);
     }
     refreshMainTabData(tabId);
+    window.dispatchEvent(new CustomEvent("trpg:tab-changed", { detail: { tabId } }));
 }
 
 function refreshAdminNavigation(): void {

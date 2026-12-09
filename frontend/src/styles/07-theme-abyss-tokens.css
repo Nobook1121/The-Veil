@@ -150,10 +150,11 @@ body.theme-coc {
 
     background-color: #050409;
     background-image:
-        radial-gradient(ellipse 92% 66% at 50% -12%, rgba(96, 54, 46, 0.16), transparent 62%),
-        radial-gradient(ellipse 58% 44% at 90% 16%, rgba(82, 62, 112, 0.16), transparent 66%),
-        radial-gradient(ellipse 68% 56% at 4% 88%, rgba(74, 54, 36, 0.14), transparent 70%),
-        linear-gradient(180deg, #07060c 0%, #0b0913 46%, #040308 100%);
+        radial-gradient(ellipse 88% 62% at 50% -10%, rgba(164, 122, 68, 0.14), transparent 60%),
+        radial-gradient(ellipse 62% 48% at 88% 18%, rgba(98, 70, 134, 0.18), transparent 66%),
+        radial-gradient(ellipse 68% 56% at 6% 88%, rgba(124, 48, 46, 0.16), transparent 70%),
+        radial-gradient(ellipse 54% 42% at 92% 90%, rgba(74, 54, 36, 0.14), transparent 70%),
+        linear-gradient(180deg, #07050c 0%, #0d0a16 46%, #040308 100%);
     background-attachment: fixed;
     background-size: cover;
 }
@@ -375,16 +376,24 @@ body.theme-coc .sidebar-title {
     }
 }
 
+/* —— 高级版标题下划线与菱形徽点 —— */
+body.theme-coc:not(.theme-fx-simplified) .page-command-header h2,
+body.theme-coc:not(.theme-fx-simplified) .character-command-header h2 {
+    position: relative;
+    filter: drop-shadow(0 2px 14px rgba(199, 162, 92, 0.22));
+}
+
 body.theme-coc .page-command-header h2::after,
 body.theme-coc .character-command-header h2::after {
     content: "";
     display: block;
-    width: 220px;
-    max-width: 48vw;
-    height: 1px;
+    width: 240px;
+    max-width: 52vw;
+    height: 2px;
     margin-top: 12px;
-    background: linear-gradient(90deg, rgba(224, 192, 130, 0.9), rgba(176, 74, 66, 0.5) 38%, transparent 100%);
-    box-shadow: 0 0 12px rgba(199, 162, 92, 0.26);
+    background:
+        linear-gradient(90deg, rgba(236, 206, 142, 0.92), rgba(180, 83, 74, 0.62) 42%, rgba(124, 96, 158, 0.28) 72%, transparent 100%);
+    box-shadow: 0 0 14px rgba(199, 162, 92, 0.3);
 }
 
 body.theme-coc .page-kicker,

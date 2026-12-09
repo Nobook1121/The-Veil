@@ -481,6 +481,8 @@ interface TrpgImmersiveApi {
     toggleAmbient: () => void;
     isAmbientEnabled: () => boolean;
     syncMusicButton: () => void;
+    toggleVoice: () => void;
+    syncVoiceButton: () => void;
     getPersonalPreferences: () => { music_source?: string | undefined; illustration_trigger?: string | undefined };
     getMusicSource: () => "realtime" | "bgm" | "hybrid";
 }

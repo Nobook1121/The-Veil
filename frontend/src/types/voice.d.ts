@@ -99,6 +99,9 @@ interface TrpgVoiceApi {
     attachMessageButton: (element: HTMLElement, message: VoiceMessageLike, animate?: boolean) => void;
     attachToMessage: (messageId: string, payload: VoicePayload | null | undefined, animate?: boolean) => void;
     stop: () => void;
+    unlock: () => void;
+    isEnabled: () => boolean;
+    toggleEnabled: () => boolean;
     getState: () => VoicePlaybackState;
     onStateChange: (listener: (state: VoicePlaybackState) => void) => () => void;
     isSupported: () => boolean;

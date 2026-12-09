@@ -19,6 +19,7 @@ from difflib import SequenceMatcher
 from typing import Any, Callable, Iterable, Mapping
 
 from trpg_server.agents.narrative.model import NODE_KINDS, normalize_visibility
+from trpg_server.ai_platform_config import LOCAL_PLACEHOLDER_API_KEY
 from trpg_server.scenario_bundle import BUNDLE_FORMAT, BUNDLE_VERSION
 from trpg_server.scenario_triggers import triggers_from_assets
 
@@ -2762,7 +2763,7 @@ def build_ai_requester() -> Requester:
             {
                 "platform": platform,
                 "base_url": base_url,
-                "headers": {"Content-Type": "application/json", "Authorization": f"Bearer {api_key or 'lm-studio'}"},
+                "headers": {"Content-Type": "application/json", "Authorization": f"Bearer {api_key or LOCAL_PLACEHOLDER_API_KEY}"},
                 "timeout": timeout,
                 "model": resolve_task_model(
                     runtime_config,

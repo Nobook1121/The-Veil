@@ -66,13 +66,15 @@ export function HomeChat() {
     }, []);
 
     useEffect(() => {
-        // 收起时右侧栏里的配乐按钮会被卸载，重新挂载后同步一次静音状态。
+        // 收起时右侧栏里的配乐与配音按钮会被卸载，重新挂载后同步状态。
         window.TrpgImmersive?.syncMusicButton?.();
+        window.TrpgImmersive?.syncVoiceButton?.();
     }, [sidebarCollapsed]);
 
     const toggleSidebar = (): void => setSidebarCollapsed((value) => !value);
     const toggleRailMusic = (): void => window.TrpgImmersive?.toggleMusic?.();
     const toggleRoomAmbient = (): void => window.TrpgImmersive?.toggleAmbient?.();
+    const toggleRoomVoice = (): void => window.TrpgImmersive?.toggleVoice?.();
 
     const notify = (message: string, type?: string): void => {
         const bridge = window as unknown as HomeChatBridge;
@@ -146,6 +148,18 @@ export function HomeChat() {
                 */}
                 <header className="ws-chrome ws-topbar" id="wsTopbar" aria-label="房间桌面条">
                     <div className="ws-topbar-scene">
+                        <button
+                            type="button"
+                            className="ws-topbar-icon ws-mobile-menu-btn"
+                            id="wsMobileMenuButton"
+                            title="打开导航菜单"
+                            aria-label="打开导航菜单"
+                            data-i18n-title="nav.open_menu"
+                            data-i18n-aria-label="nav.open_menu"
+                            onClick={() => document.getElementById("mobileMenuToggle")?.click()}
+                        >
+                            <i className="fa fa-bars" aria-hidden="true" />
+                        </button>
                         <button type="button" className="ws-topbar-icon" id="wsSceneButton" title="场景（DM）" aria-label="场景" data-ws-dm-only="true">
                             <i className="fa fa-map-o" aria-hidden="true" />
                         </button>
@@ -341,39 +355,21 @@ export function HomeChat() {
                             >
                                 <i className="fa fa-paperclip" aria-hidden="true" />
                             </button>
-                            <div
-                                className="chat-target-switch"
+                            <button
+                                type="button"
+                                className="chat-target-toggle is-kp"
                                 id="chatTargetSwitch"
-                                role="radiogroup"
-                                aria-label="消息发送对象"
-                                title="切换发送对象（Alt+K，输入框为空时也可按 Tab）"
+                                data-chat-target="kp"
+                                aria-pressed="true"
+                                aria-label="当前发给 KP，点击切换为发给玩家"
+                                title="当前：发给 KP（点击切换为发给玩家，快捷键 Alt+K，输入框为空时也可按 Tab）"
+                                data-i18n-dynamic="true"
                                 hidden
                             >
-                                <button
-                                    type="button"
-                                    className="chat-target-option is-kp is-active"
-                                    id="chatTargetKpBtn"
-                                    role="radio"
-                                    aria-checked="true"
-                                    data-chat-target-option="kp"
-                                    title="向 KP 声明行动或提问（Alt+K 切换）"
-                                >
-                                    <i className="fa fa-magic" aria-hidden="true" />
-                                    <span>发给 KP</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    className="chat-target-option is-players"
-                                    id="chatTargetPlayersBtn"
-                                    role="radio"
-                                    aria-checked="false"
-                                    data-chat-target-option="players"
-                                    title="仅发给房间内其他玩家，不呼叫 AI（Alt+K 切换）"
-                                >
-                                    <i className="fa fa-users" aria-hidden="true" />
-                                    <span>玩家群聊</span>
-                                </button>
-                            </div>
+                                <i className="fa fa-magic chat-target-toggle-icon" id="chatTargetSwitchIcon" aria-hidden="true" />
+                                <span className="chat-target-toggle-label" id="chatTargetSwitchLabel" data-i18n-dynamic="true">发给 KP</span>
+                                <i className="fa fa-exchange chat-target-toggle-swap" aria-hidden="true" />
+                            </button>
                             <input
                                 type="text"
                                 className="form-control"
@@ -404,6 +400,21 @@ export function HomeChat() {
                                 hidden
                             >
                                 <i className="fa fa-bolt" aria-hidden="true" />
+                            </button>
+                            <button
+                                className="btn btn-outline-secondary immersive-audio-toggle"
+                                id="homeRoomVoiceToggle"
+                                type="button"
+                                title="KP 自动配音：已开启（点击关闭）"
+                                aria-label="切换 KP 自动配音"
+                                data-i18n-title="voice.toggle.on"
+                                data-i18n-aria-label="voice.toggle.aria"
+                                aria-pressed="true"
+                                data-enabled="true"
+                                data-speaking="false"
+                                onClick={toggleRoomVoice}
+                            >
+                                <i className="fa fa-microphone" aria-hidden="true" />
                             </button>
                             <button
                                 className="btn btn-outline-secondary immersive-audio-toggle"
@@ -445,6 +456,7 @@ export function HomeChat() {
                     </div>
                 </div>
 
+                <div className="mobile-members-backdrop" id="mobileMembersBackdrop" aria-hidden="true" />
                 <aside
                     className={`home-room-members${sidebarCollapsed ? " is-collapsed" : ""}`}
                     id="homeRoomMembers"
@@ -455,6 +467,21 @@ export function HomeChat() {
                             <span className="home-room-members-title" id="homeRoomMembersTitle" data-i18n="home.members.title">房间成员</span>
                             <div className="home-room-members-header-actions">
                                 <span className="home-room-online" id="homeRoomOnlineCount" data-i18n="room.status.online_players" data-i18n-dynamic="true">在线玩家 0/0</span>
+                                <button
+                                    type="button"
+                                    className="home-room-members-mobile-close"
+                                    id="homeRoomMembersMobileClose"
+                                    aria-label="关闭成员列表"
+                                    title="关闭成员列表"
+                                    data-i18n-aria-label="home.members.close"
+                                    data-i18n-title="home.members.close"
+                                    onClick={() => {
+                                        document.body.classList.remove("mobile-members-open");
+                                        document.getElementById("mobileMembersToggle")?.setAttribute("aria-expanded", "false");
+                                    }}
+                                >
+                                    <i className="fa fa-times" aria-hidden="true" />
+                                </button>
                                 <button
                                     type="button"
                                     className="home-room-members-collapse"
@@ -491,6 +518,18 @@ export function HomeChat() {
                             onClick={toggleSidebar}
                         >
                             <i className="fa fa-chevron-left" aria-hidden="true" />
+                        </button>
+                        <button
+                            type="button"
+                            className="home-room-members-rail-btn"
+                            id="homeRoomMembersRailVoice"
+                            title="开启 / 关闭 KP 自动配音"
+                            aria-label="开启 / 关闭 KP 自动配音"
+                            data-i18n-title="voice.toggle.rail"
+                            data-i18n-aria-label="voice.toggle.rail"
+                            onClick={toggleRoomVoice}
+                        >
+                            <i className="fa fa-microphone" aria-hidden="true" />
                         </button>
                         <button
                             type="button"

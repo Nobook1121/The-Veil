@@ -178,15 +178,14 @@ def house_rules() -> dict[str, dict[str, Any]]:
             "scope": _SCOPE,
             "group": "combat",
             "group_label_i18n": combat,
-            "label_i18n": _text("对角线规则（预留）", "Diagonal Rule (reserved)"),
+            "label_i18n": _text("对角线规则", "Diagonal Rule"),
             "description_i18n": _text(
-                "方格战斗的对角线规则（DMG 可选规则）：5-5-5 每步对角计 5 尺，"
-                "5-10-5 交替计 5/10 尺。注意：引擎当前测距固定按 5-5-5（Chebyshev）"
-                "结算，本键为预留档位、尚未生效。",
+                "方格战斗的对角线测距规则（DMG 可选规则）：5-5-5 每步对角计 5 尺"
+                "（Chebyshev）；5-10-5 交替计 5/10 尺（第 1 步 5 尺、第 2 步 10 尺……）。"
+                "同时影响地图移动力扣减、目标测距、借机攻击触及与 AI DM 战况口径。",
                 "Diagonal movement on a grid (DMG optional rule): 5-5-5 counts every "
-                "diagonal as 5 ft; 5-10-5 alternates 5/10 ft. Note: the engine currently "
-                "measures distances as 5-5-5 (Chebyshev) — this key is reserved and not "
-                "yet in effect.",
+                "diagonal as 5 ft (Chebyshev); 5-10-5 alternates 5/10 ft (1st 5 ft, 2nd 10 ft...). "
+                "Applies to map movement cost, target range, opportunity attacks, and AI DM prompt.",
             ),
             "option_labels": _option_labels(
                 **{

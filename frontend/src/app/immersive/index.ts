@@ -242,9 +242,9 @@ namespace TrpgImmersiveModule {
     /** 个人语音覆盖：站点允许时才可改开关/自动播放/音量/语速；只看文字与按 NPC 静音始终可用。 */
     function updatePersonalVoiceControls(prefs: PersonalImmersivePrefs): void {
         const allowPersonal = Boolean(siteValue("voice_allow_personal", true));
-        const siteEnabled = Boolean(siteValue("voice_enabled", false));
-        const siteAutoplay = Boolean(siteValue("voice_autoplay", false));
-        const siteVolume = Number(siteValue("voice_volume", 70)) || 70;
+        const siteEnabled = Boolean(siteValue("voice_enabled", true));
+        const siteAutoplay = Boolean(siteValue("voice_autoplay", true));
+        const siteVolume = Number(siteValue("voice_volume", 80)) || 80;
         const siteRate = Number(siteValue("voice_rate", 100)) || 100;
         const enabled = byId<HTMLInputElement>("personalVoiceEnabled");
         const autoplay = byId<HTMLInputElement>("personalVoiceAutoplay");
@@ -318,10 +318,15 @@ namespace TrpgImmersiveModule {
         const voiceMuted = byId<HTMLInputElement>("personalVoiceMutedSpeakers");
         voiceEnabled?.addEventListener("change", () => {
             savePersonalPreferences({ voice_enabled: voiceEnabled.checked });
+            if (!voiceEnabled.checked) window.TrpgVoice?.stop();
+            window.TrpgVoice?.refreshPreferences();
+            syncVoiceButton();
             notify("语音开关偏好已保存（仅保存在当前浏览器）");
         });
         voiceAutoplay?.addEventListener("change", () => {
             savePersonalPreferences({ voice_autoplay: voiceAutoplay.checked });
+            window.TrpgVoice?.refreshPreferences();
+            syncVoiceButton();
             notify("语音自动播放偏好已保存（仅保存在当前浏览器）");
         });
         voiceVolume?.addEventListener("input", () => {
@@ -386,6 +391,44 @@ namespace TrpgImmersiveModule {
         return Boolean(window.TrpgImmersiveAmbient?.isEnabled());
     }
 
+    function tr(key: string, fallback: string, values?: Record<string, string | number>): string {
+        return window.TrpgI18n?.t(key, fallback, values) || fallback;
+    }
+
+    export function syncVoiceButton(): void {
+        const voiceApi = window.TrpgVoice;
+        const enabled = voiceApi ? voiceApi.isEnabled() : true;
+        const playback = voiceApi?.getState();
+        const speaking = playback?.status === "playing";
+        const blocked = playback?.status === "blocked";
+        const speaker = playback?.speaker ? `：${playback.speaker}` : "";
+        const title = blocked
+            ? tr("voice.toggle.blocked", "KP 配音待解锁：点击开启自动朗读")
+            : speaking
+                ? tr("voice.toggle.speaking", `KP 配音朗读中${speaker}（点击关闭自动配音）`, { speaker })
+                : enabled
+                    ? tr("voice.toggle.on", "KP 自动配音：已开启（点击关闭）")
+                    : tr("voice.toggle.off", "KP 自动配音：已关闭（点击开启）");
+        for (const id of ["homeRoomVoiceToggle", "homeRoomMembersRailVoice"]) {
+            const btn = byId<HTMLButtonElement>(id);
+            if (!btn) continue;
+            btn.dataset.enabled = enabled ? "true" : "false";
+            btn.dataset.speaking = speaking ? "true" : "false";
+            btn.setAttribute("aria-pressed", enabled ? "true" : "false");
+            btn.title = title;
+            const icon = btn.querySelector("i");
+            if (icon) {
+                icon.className = enabled ? "fa fa-microphone" : "fa fa-microphone-slash";
+            }
+        }
+    }
+
+    export function toggleVoice(): void {
+        window.TrpgVoice?.toggleEnabled();
+        updatePersonalVoiceControls(getPersonalPreferences());
+        syncVoiceButton();
+    }
+
     export function init(): void {
         if (initialized) return;
         initialized = true;
@@ -394,11 +437,13 @@ namespace TrpgImmersiveModule {
         bindPersonalControls();
         byId<HTMLButtonElement>("immersiveMusicToggle")?.addEventListener("click", toggleMusicPlayback);
         byId<HTMLButtonElement>("immersiveAmbientToggle")?.addEventListener("click", toggleAmbient);
+        document.addEventListener("voice:state", () => syncVoiceButton());
         // 账号信息异步就绪（/api/auth/me 或登录）后再灌回该账号的偏好。
         window.addEventListener("trpg:user-changed", applyUserAudioPrefs);
         applyUserAudioPrefs();
         // 右侧栏可能因刷新时处于收起状态而没有主按钮，初始化时同步一次窄条图标。
         TrpgImmersiveIllustrationModule.syncMusicButton();
+        syncVoiceButton();
     }
 
     export function toggleMusic(): void {
@@ -547,8 +592,10 @@ window.TrpgImmersive = {
     requestIllustration: TrpgImmersiveModule.requestIllustration,
     toggleMusic: TrpgImmersiveModule.toggleMusic,
     toggleAmbient: TrpgImmersiveModule.toggleAmbient,
+    toggleVoice: TrpgImmersiveModule.toggleVoice,
     isAmbientEnabled: TrpgImmersiveModule.isAmbientEnabled,
     syncMusicButton: TrpgImmersiveIllustrationModule.syncMusicButton,
+    syncVoiceButton: TrpgImmersiveModule.syncVoiceButton,
     getPersonalPreferences: TrpgImmersiveModule.getPersonalPreferences,
     getMusicSource: TrpgImmersiveModule.getMusicSource,
 };

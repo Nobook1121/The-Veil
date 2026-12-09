@@ -264,10 +264,10 @@ namespace TrpgImmersiveExternalModule {
         const curve = new Float32Array(samples);
         for (let index = 0; index < samples; index += 1) {
             const progress = samples <= 1 ? 1 : index / (samples - 1);
-            const shape = rising
-                ? Math.sin((progress * Math.PI) / 2)
-                : Math.cos((progress * Math.PI) / 2);
-            curve[index] = Math.max(0.0001, from + (to - from) * shape);
+            const value = rising
+                ? from + (to - from) * Math.sin((progress * Math.PI) / 2)
+                : to + (from - to) * Math.cos((progress * Math.PI) / 2);
+            curve[index] = Math.max(0.0001, value);
         }
         gain.gain.cancelScheduledValues(now);
         gain.gain.setValueAtTime(from, now);

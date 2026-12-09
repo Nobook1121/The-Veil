@@ -14,19 +14,30 @@ namespace AbyssTheme {
     let sceneTransitionAge = -1;
 
     function drawIgnition(scene: Scene): void {
-        const progress = clamp(scene.time / 2.4, 0, 1);
+        const progress = clamp(scene.time / 2.6, 0, 1);
         if (progress >= 1) {
             return;
         }
+        const eased = easeOutCubic(progress);
+        const fade = (1 - progress) * (1 - progress * 0.35);
         const radius = Math.min(scene.viewport.width, scene.viewport.height)
-            * (0.12 + 0.95 * easeOutCubic(progress));
+            * (0.1 + 0.96 * eased);
+        const cx = scene.viewport.width * 0.5;
+        const cy = scene.viewport.height * 0.455;
         const ctx = scene.ctx;
         ctx.save();
         ctx.globalCompositeOperation = "lighter";
         ctx.beginPath();
-        ctx.arc(scene.viewport.width * 0.5, scene.viewport.height * 0.46, radius, 0, TAU);
-        ctx.lineWidth = 2 + (1 - progress) * 8;
-        ctx.strokeStyle = rgba(BRASS, 0.3 * (1 - progress) * scene.intensity);
+        ctx.arc(cx, cy, radius, 0, TAU);
+        ctx.lineWidth = 1.8 + (1 - progress) * 7;
+        ctx.strokeStyle = rgba(BRASS, 0.34 * fade * scene.intensity);
+        ctx.stroke();
+
+        // 内层反向细骨白仪式扩散环
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius * 0.84, 0, TAU);
+        ctx.lineWidth = 1.1;
+        ctx.strokeStyle = rgba(BONE, 0.2 * fade * scene.intensity);
         ctx.stroke();
         ctx.restore();
     }
@@ -81,10 +92,16 @@ namespace AbyssTheme {
         },
         onPointerDown(clientX: number, clientY: number): void {
             AbyssFx.onPointerDown(clientX, clientY);
+            if (!AbyssFx.settings().simplified) {
+                Tentacles.onPointerDown(clientX, clientY);
+            }
         },
         onEvent(detail: ThemeFxEngine.FxEventDetail): void {
             Eye.triggerEvent(detail);
             Sigils.triggerEvent(detail);
+            if (!AbyssFx.settings().simplified) {
+                Tentacles.triggerEvent(detail);
+            }
             if (detail.type === "scene_transition") {
                 sceneTransitionAge = 0;
             }
@@ -144,8 +161,9 @@ namespace AbyssTheme {
                 return;
             }
 
-            // 原版完整绘制层次：沉没建筑 → 漂移符文 → 三层法阵 → 注视之眼 → 光柱孢子 → 活体触手 → 景深暗雾 → 点燃环 → 指针符文
+            // 高级版完整绘制层次：沉没建筑 → 远景巨物暗影触手 → 漂移符文 → 三层法阵 → 注视之眼 → 光柱孢子 → 中/前景盘卷触手 → 景深暗雾 → 点燃环 → 指针符文
             Environment.draw(scene);
+            Tentacles.drawBack(scene);
             AbyssFx.drawAmbient(scene);
             Sigils.draw(scene);
             Eye.draw(scene);

@@ -250,7 +250,7 @@ def _counter_candidates(
     caster: Mapping[str, Any],
     spell: str,
 ) -> list[dict[str, Any]]:
-    """找出能反制这次施法的候选者（有反应额度、认识反制法术、还有三环位）。"""
+    """找出能反制这次施法的候选者（有反应额度、认识反制法术、还有 ≥3 环法术位）。"""
     if str(spell or "").strip().lower() in {"counter-spell", "counterspell"}:
         return []
     rows: list[dict[str, Any]] = []
@@ -267,13 +267,25 @@ def _counter_candidates(
             for key in ("spells_known", "spells_prepared", "known_spells")
             for item in (combatant.get(key) or [])
         }
-        if "counter-spell" not in known and "counterspell" not in known:
+        if not ({"counter-spell", "counterspell", "反制法术"} & known):
             continue
         slots = combatant.get("spell_slots") if isinstance(combatant.get("spell_slots"), Mapping) else {}
-        row = slots.get("3") if isinstance(slots.get("3"), Mapping) else {}
-        if _as_int(row.get("max"), 0) - _as_int(row.get("used"), 0) <= 0:
+        avail_levels = [
+            lv
+            for lv in range(3, 10)
+            if isinstance(slots.get(str(lv)), Mapping)
+            and _as_int(slots[str(lv)].get("max"), 0) - _as_int(slots[str(lv)].get("used"), 0) > 0
+        ]
+        if not avail_levels:
             continue
-        rows.append({"name": str(name), "is_player": bool(combatant.get("is_player"))})
+        rows.append(
+            {
+                "name": str(name),
+                "is_player": bool(combatant.get("is_player")),
+                "slot_level": avail_levels[0],
+                "available_slot_levels": avail_levels,
+            }
+        )
     return rows
 
 
@@ -363,6 +375,9 @@ def _apply_combat_cast(
     target_cards: Mapping[str, Mapping[str, Any]],
     slot_level: int | None,
     save_results: Mapping[str, Mapping[str, Any]] | None = None,
+    advantage: bool = False,
+    disadvantage: bool = False,
+    secondary_targets: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """执行一次战斗内施法；流程 handler 与反应续跑器共用。
 
@@ -377,17 +392,25 @@ def _apply_combat_cast(
     budget = scheduler.budget_of(caster)
     if budget and slot in budget and _as_int(budget.get(slot), 0) <= 0:
         return {"error": f"{caster.get('name')} 的 {slot} 额度不足，无法施放 {spell}"}
+    cast_kwargs: dict[str, Any] = {
+        "spell": spell,
+        "targets": targets,
+        "slot_level": slot_level,
+        "target_cards": target_cards,
+        "rng": _roller,
+        "combat": combat,
+        "settings": _combat_settings(context),
+        "save_results": save_results,
+    }
+    if advantage or disadvantage:
+        cast_kwargs["advantage"] = bool(advantage)
+        cast_kwargs["disadvantage"] = bool(disadvantage)
+    if secondary_targets is not None:
+        cast_kwargs["secondary_targets"] = secondary_targets
     result = spells.cast(
         caster,
         _player_card(caster, context),
-        spell=spell,
-        targets=targets,
-        slot_level=slot_level,
-        target_cards=target_cards,
-        rng=_roller,
-        combat=combat,
-        settings=_combat_settings(context),
-        save_results=save_results,
+        **cast_kwargs,
     )
     if result.get("error"):
         return result
@@ -577,19 +600,58 @@ def _cast_after_reaction(room_dir: Any, flow: dict[str, Any], data: dict[str, An
             raise RuntimeError(error.get("error") or "缺少法术能力")
         scheduler = _scheduler(combat, context)
         reactor = _resolve_combatant(combat, countered_by)
-        # 反制法术一旦施放，反应与 3 环位都要扣除；检定失败也不退还。
-        if reactor is not None:
-            reactor_slots = reactor.setdefault("spell_slots", {})
-            third = reactor_slots.get("3")
-            if isinstance(third, dict):
-                third["used"] = _as_int(third.get("used"), 0) + 1
-            if scheduler.budget_of(reactor):
-                scheduler.spend_budget(reactor, "reaction", 1)
+        # 支持升环反制：优先委派规则集插件钩子，避免核心硬编码 5e 环阶逻辑。
+        requested_slot = 0
+        step_id = reactions.reaction_step_id(countered_by)
+        for st in flow.get("steps") or []:
+            if isinstance(st, Mapping) and str(st.get("id")) == step_id:
+                sres = st.get("result") if isinstance(st.get("result"), Mapping) else {}
+                requested_slot = _as_int(sres.get("slot_level"), 0)
+                break
+        consume_hook = getattr(spells, "consume_counter_slot", None)
+        if callable(consume_hook):
+            counter_slot = _as_int(
+                consume_hook(reactor, requested_slot, scheduler=scheduler),
+                0,
+            )
+        else:
+            counter_slot = 0
+            if reactor is None:
+                counter_slot = max(3, min(9, requested_slot)) if requested_slot >= 3 else 3
+            else:
+                rbudget = scheduler.budget_of(reactor) if getattr(scheduler, "budget_of", None) else reactor.get("budget")
+                has_react = not isinstance(rbudget, Mapping) or _as_int(rbudget.get("reaction"), 0) > 0
+                if has_react:
+                    reactor_slots = reactor.setdefault("spell_slots", {})
+                    chosen_row = None
+                    if 3 <= requested_slot <= 9:
+                        cand = reactor_slots.get(str(requested_slot))
+                        if isinstance(cand, dict) and _as_int(cand.get("max"), 0) - _as_int(cand.get("used"), 0) > 0:
+                            counter_slot = requested_slot
+                            chosen_row = cand
+                    if chosen_row is None:
+                        for lv in range(3, 10):
+                            cand = reactor_slots.get(str(lv))
+                            if isinstance(cand, dict) and _as_int(cand.get("max"), 0) - _as_int(cand.get("used"), 0) > 0:
+                                counter_slot = lv
+                                chosen_row = cand
+                                break
+                    if isinstance(chosen_row, dict) and counter_slot >= 3:
+                        chosen_row["used"] = _as_int(chosen_row.get("used"), 0) + 1
+                        if scheduler.budget_of(reactor):
+                            scheduler.spend_budget(reactor, "reaction", 1)
         cast_level = max(0, _as_int(slot_level, 0))
-        counter_works = True
+        counter_works = False
         counter_record: dict[str, Any] | None = None
-        if cast_level >= 4:
-            # 4 环及以上：自动结算施法属性检定，DC = 10 + 法术等级。
+        if counter_slot <= 0:
+            _append_flow_event(
+                flow,
+                "counter.unavailable",
+                actor=countered_by,
+                payload={"requested_slot": requested_slot},
+            )
+        elif cast_level > counter_slot:
+            # 高于反制所用环阶：结算施法属性检定，DC = 10 + 被反制法术等级。
             counter_works, counter_record = _counter_check(
                 ruleset,
                 spells,
@@ -598,12 +660,15 @@ def _cast_after_reaction(room_dir: Any, flow: dict[str, Any], data: dict[str, An
                 context,
                 cast_level=cast_level,
             )
+            counter_record["counter_slot_level"] = counter_slot
             _append_flow_event(
                 flow,
                 "counter.check",
                 actor=countered_by,
                 payload=counter_record,
             )
+        else:
+            counter_works = True
         if counter_works:
             use_level = slot_level or 1
             slots = caster.setdefault("spell_slots", {})
@@ -673,6 +738,14 @@ def _cast_after_reaction(room_dir: Any, flow: dict[str, Any], data: dict[str, An
     target_cards = {
         str(target.get("name") or ""): _player_card(target, context) for target in targets
     }
+    sec_names = metadata.get("secondary_targets") if isinstance(metadata.get("secondary_targets"), list) else None
+    sec_objs: list[dict[str, Any]] | None = None
+    if sec_names:
+        sec_objs = [
+            item
+            for item in (_resolve_combatant(combat, str(name)) for name in sec_names)
+            if item
+        ]
     result = _apply_combat_cast(
         context,
         combat,
@@ -682,6 +755,9 @@ def _cast_after_reaction(room_dir: Any, flow: dict[str, Any], data: dict[str, An
         target_cards,
         slot_level,
         save_results=_save_results(flow),
+        advantage=bool(metadata.get("advantage")),
+        disadvantage=bool(metadata.get("disadvantage")),
+        secondary_targets=sec_objs,
     )
     if result.get("error"):
         raise RuntimeError(str(result.get("error")))
@@ -794,6 +870,14 @@ def cast_spell(arguments: dict[str, Any], context: Any) -> dict[str, Any]:
     caster_name = str(caster.get("name") or "")
 
     def resolve(flow: dict[str, Any], step: dict[str, Any]) -> dict[str, Any]:
+        sec_raw = arguments.get("secondary_targets")
+        sec_objs: list[dict[str, Any]] | None = None
+        if isinstance(sec_raw, list) and sec_raw:
+            sec_objs = [
+                item
+                for item in (_resolve_combatant(combat, str(name)) for name in sec_raw)
+                if item
+            ]
         result = _apply_combat_cast(
             context,
             combat,
@@ -802,6 +886,9 @@ def cast_spell(arguments: dict[str, Any], context: Any) -> dict[str, Any]:
             targets,
             target_cards,
             _as_int(arguments.get("slot_level"), 0) or None,
+            advantage=bool(arguments.get("advantage")),
+            disadvantage=bool(arguments.get("disadvantage")),
+            secondary_targets=sec_objs,
         )
         if guard_notes and isinstance(result, dict):
             result["guard_notes"] = list(guard_notes)
@@ -812,7 +899,12 @@ def cast_spell(arguments: dict[str, Any], context: Any) -> dict[str, Any]:
     from trpg_server.workflows import reactions
     from trpg_server.workflows.engine import WorkflowEngine
 
-    reactor_rows = _counter_candidates(combat, caster, spell)
+    counter_hook = getattr(spells, "counter_candidates", None)
+    reactor_rows = (
+        list(counter_hook(combat, caster, spell) or [])
+        if callable(counter_hook)
+        else _counter_candidates(combat, caster, spell)
+    )
     save_candidates = _save_candidates(spells, spell, targets)
     policy_overrides = WorkflowEngine(context.room_dir).policy()
     save_rows = reactions.save_steps(
@@ -836,7 +928,29 @@ def cast_spell(arguments: dict[str, Any], context: Any) -> dict[str, Any]:
             ttl=60,
             request_key=request_key,
             policy_overrides=policy_overrides,
-            metadata={"guard_notes": list(guard_notes)},
+            metadata={
+                "guard_notes": list(guard_notes),
+                "advantage": bool(arguments.get("advantage")),
+                "disadvantage": bool(arguments.get("disadvantage")),
+                "secondary_targets": [
+                    str(item).strip()
+                    for item in (arguments.get("secondary_targets") or [])
+                    if str(item or "").strip()
+                ]
+                if isinstance(arguments.get("secondary_targets"), list)
+                else [],
+                "reaction_options": [
+                    {
+                        "id": "counterspell",
+                        "label": "反制法术",
+                        "available_slot_levels": row.get("available_slot_levels") or [3],
+                        "candidate": row.get("name"),
+                    }
+                    for row in reactor_rows
+                ],
+                "save_ability": str(getattr(spells, "save_ability", lambda _s: "")(spell) or ""),
+                "save_dc": _as_int((caster.get("spellcasting") or {}).get("spellSaveDC"), 0),
+            },
         )
         if window.get("error"):
             return {"error": window["error"], "code": window.get("code")}
@@ -972,6 +1086,8 @@ SPELL_CAST_TOOL = AgentTool(
             "spell": {"type": "string", "description": "法术 id 或名称（含中文名）"},
             "slot_level": {"type": "integer", "minimum": 0, "description": "消耗的法术位环阶；戏法为 0"},
             "ritual": {"type": "boolean", "description": "以仪式施法（仅战斗外，不消耗法术位）"},
+            "advantage": {"type": "boolean", "description": "法术攻击检定优势（可选）"},
+            "disadvantage": {"type": "boolean", "description": "法术攻击检定劣势（可选）"},
             "request_id": {
                 "type": "string",
                 "description": "幂等键；同一 request_id 重复提交只结算一次",
@@ -980,6 +1096,11 @@ SPELL_CAST_TOOL = AgentTool(
                 "type": "array",
                 "items": {"type": "string"},
                 "description": "目标战斗者/房间成员名称；自身法术可省略",
+            },
+            "secondary_targets": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "多活动法术的次级效果目标名称列表（可选）",
             },
         },
         "required": ["spell"],

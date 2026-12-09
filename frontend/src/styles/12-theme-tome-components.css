@@ -171,20 +171,16 @@ body.theme-tome #sidebar .dropdown-btn.active {
     border-left-color: var(--theme-accent-secondary);
 }
 
-body.theme-tome .chat-target-switch {
-    background-color: #ece0c7;
-    border-color: var(--theme-border-strong);
-}
-
-body.theme-tome .chat-target-option.is-kp.is-active {
+body.theme-tome .chat-target-toggle.is-kp {
     background-color: #a6543c;
     background-image: linear-gradient(180deg, #bf6a4d, #9b4b35);
+    border-color: #8f422d;
     color: #fdf7e8;
     text-shadow: 0 1px 1px rgba(48, 16, 8, 0.35);
 }
 
-body.theme-tome .chat-target-option.is-players.is-active {
-    background-color: #faf4e6;
+body.theme-tome .chat-target-toggle.is-players {
+    background-color: #ece0c7;
     border-color: var(--theme-border-strong);
     color: var(--theme-text-primary);
 }
@@ -356,17 +352,13 @@ body.theme-tome.theme-fx-simplified .chat-input {
     box-shadow: 0 -10px 24px -18px rgba(72, 48, 22, 0.3);
 }
 
-body.theme-tome.theme-fx-simplified .chat-target-switch {
-    background-color: var(--theme-bg-panel-muted);
-}
-
-body.theme-tome.theme-fx-simplified .chat-target-option.is-kp.is-active {
+body.theme-tome.theme-fx-simplified .chat-target-toggle.is-kp {
     background-color: var(--tome-wax);
     background-image: linear-gradient(180deg, #b84a39, var(--tome-wax));
 }
 
-body.theme-tome.theme-fx-simplified .chat-target-option.is-players.is-active {
-    background-color: var(--theme-bg-elevated);
+body.theme-tome.theme-fx-simplified .chat-target-toggle.is-players {
+    background-color: var(--theme-bg-panel-muted);
 }
 
 body.theme-tome.theme-fx-simplified .message.kp-message .message-content {
@@ -513,11 +505,7 @@ body.theme-tome.theme-tome-night .btn:not(:disabled):hover {
     background-color: #3b2e20;
 }
 
-body.theme-tome.theme-tome-night .chat-target-switch {
-    background-color: var(--theme-bg-panel-muted);
-}
-
-body.theme-tome.theme-tome-night .chat-target-option.is-players.is-active {
+body.theme-tome.theme-tome-night .chat-target-toggle.is-players {
     background-color: var(--theme-bg-elevated);
 }
 
@@ -578,10 +566,755 @@ body.theme-tome [data-trpg-fx="kp_arrival"] {
     }
 }
 
+/* ==========================================================================
+   高级版专属泥金手稿精修（body.theme-tome:not(.theme-fx-simplified)）
+   手揉深鞣皮革凸棱书脊、绛红丝绒书签、四隅烫金卷草叠页卡片、KP 泥金插页、
+   封蜡玩家信笺、3D 火漆印章骰桌与胡桃木书案输入栏（完整适配日/夜双色温）。
+   严守零 backdrop-filter 与零实时 SVG 滤镜契约。
+   ========================================================================== */
+
+/* 1. 左侧栏：手揉深鞣皮革装订书脊（横向凸棱 + 双道压金边线 + 黄铜合页微光） */
+body.theme-tome:not(.theme-fx-simplified) #sidebar {
+    background-color: #3a2618;
+    background-image:
+        /* 顶部与底部黄铜包角微光 */
+        radial-gradient(120% 24% at 50% 0%, rgba(232, 186, 104, 0.16), transparent 68%),
+        radial-gradient(110% 22% at 50% 100%, rgba(16, 8, 3, 0.52), transparent 68%),
+        /* 四道古籍书脊凸棱（raised leather binding cords） */
+        linear-gradient(
+            180deg,
+            transparent 0%,
+            transparent 16.5%,
+            rgba(232, 186, 104, 0.14) 17.2%,
+            rgba(20, 10, 4, 0.34) 18.0%,
+            transparent 18.9%,
+            transparent 41.5%,
+            rgba(232, 186, 104, 0.11) 42.2%,
+            rgba(20, 10, 4, 0.30) 43.0%,
+            transparent 43.9%,
+            transparent 66.5%,
+            rgba(232, 186, 104, 0.11) 67.2%,
+            rgba(20, 10, 4, 0.30) 68.0%,
+            transparent 68.9%,
+            transparent 85.5%,
+            rgba(232, 186, 104, 0.13) 86.2%,
+            rgba(20, 10, 4, 0.34) 87.0%,
+            transparent 87.9%,
+            transparent 100%
+        ),
+        /* 弧面书脊左右圆柱光影 */
+        linear-gradient(
+            90deg,
+            rgba(12, 6, 2, 0.42) 0%,
+            rgba(255, 224, 174, 0.05) 18%,
+            transparent 48%,
+            rgba(14, 7, 2, 0.22) 86%,
+            rgba(8, 4, 1, 0.52) 100%
+        ),
+        var(--theme-tome-grain),
+        linear-gradient(180deg, #4b3321 0%, #3a2618 52%, #2c1c11 100%);
+    background-size: 100% 100%, 100% 100%, 100% 100%, 100% 100%, 160px 160px, 100% 100%;
+    border-right: 1px solid rgba(212, 168, 93, 0.48);
+    box-shadow:
+        inset -4px 0 0 rgba(212, 168, 93, 0.14),
+        inset -10px 0 20px -10px rgba(0, 0, 0, 0.65),
+        10px 0 30px -14px rgba(34, 20, 8, 0.62);
+}
+
+/* 右缘双道压印烫金线 */
+body.theme-tome:not(.theme-fx-simplified) #sidebar::after {
+    content: "";
+    position: absolute;
+    top: 14px;
+    right: 6px;
+    bottom: 14px;
+    width: 3px;
+    border-left: 1px solid rgba(226, 184, 106, 0.36);
+    border-right: 1px solid rgba(226, 184, 106, 0.18);
+    mask-image: linear-gradient(180deg, transparent, #000 10%, #000 90%, transparent);
+    -webkit-mask-image: linear-gradient(180deg, transparent, #000 10%, #000 90%, transparent);
+    pointer-events: none;
+}
+
+/* 烫金箔压印书名 + 微扫光 */
+body.theme-tome:not(.theme-fx-simplified) .sidebar-title {
+    font-family: var(--theme-font-family-display);
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    color: #f6e4be;
+    background-image: linear-gradient(102deg, #fff2d2 0%, #e4b96c 34%, #f9e6ba 52%, #c99446 76%, #fff2d2 100%);
+    background-size: 220% auto;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: tomeFoilShimmer 14s linear infinite;
+    filter: drop-shadow(0 1px 3px rgba(14, 7, 2, 0.72));
+}
+
+@keyframes tomeFoilShimmer {
+    from {
+        background-position: 0% center;
+    }
+    to {
+        background-position: 220% center;
+    }
+}
+
+body.theme-tome:not(.theme-fx-simplified) .sidebar-title::after {
+    content: "CODEX · ARCHIVUM";
+    display: block;
+    margin-top: 6px;
+    font-family: var(--theme-font-family-display);
+    font-size: 7.5px;
+    font-weight: 600;
+    letter-spacing: 0.30em;
+    color: rgba(224, 184, 112, 0.62);
+    -webkit-text-fill-color: rgba(224, 184, 112, 0.62);
+}
+
+body.theme-tome:not(.theme-fx-simplified) #sidebar .nav-link,
+body.theme-tome:not(.theme-fx-simplified) #sidebar .dropdown-btn {
+    position: relative;
+    margin: 3px 12px 3px 8px;
+    border-left: 0 solid transparent;
+    border-radius: 4px;
+    color: #e6d6b8;
+    transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, transform 0.18s ease;
+}
+
+body.theme-tome:not(.theme-fx-simplified) #sidebar .nav-link:hover,
+body.theme-tome:not(.theme-fx-simplified) #sidebar .dropdown-btn:hover {
+    color: #fff8e8;
+    background-color: rgba(232, 186, 104, 0.12);
+    box-shadow: inset 0 0 0 1px rgba(232, 186, 104, 0.18);
+}
+
+/* 选中项：绛红丝绒书签条 + 烫金左扣 + 菱形花饰 */
+body.theme-tome:not(.theme-fx-simplified) #sidebar .nav-link.active,
+body.theme-tome:not(.theme-fx-simplified) #sidebar .dropdown-btn.active {
+    color: #fff9eb;
+    background-color: rgba(154, 54, 38, 0.42);
+    background-image: linear-gradient(
+        90deg,
+        rgba(166, 56, 38, 0.72) 0%,
+        rgba(136, 48, 32, 0.48) 46%,
+        rgba(206, 154, 72, 0.18) 84%,
+        transparent 100%
+    );
+    border-left: 3px solid #e2b45e;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 232, 186, 0.28),
+        inset 0 -1px 0 rgba(16, 6, 2, 0.36),
+        0 6px 14px -8px rgba(0, 0, 0, 0.65);
+}
+
+body.theme-tome:not(.theme-fx-simplified) #sidebar .nav-link.active::after {
+    content: "❖";
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 9.5px;
+    color: #f0ca7d;
+    text-shadow: 0 0 8px rgba(226, 180, 94, 0.45);
+    pointer-events: none;
+}
+
+body.theme-tome:not(.theme-fx-simplified) .user-avatar img {
+    border: 1.5px solid rgba(226, 184, 106, 0.72);
+    box-shadow: 0 0 0 2px rgba(158, 56, 38, 0.24), 0 3px 10px rgba(0, 0, 0, 0.38);
+}
+
+/* 2. 叠页羊皮纸面板与卡片：四隅双线烫金微饰 + 多层书页堆叠投影 */
+body.theme-tome:not(.theme-fx-simplified) .card,
+body.theme-tome:not(.theme-fx-simplified) .modal-content,
+body.theme-tome:not(.theme-fx-simplified) .tool-panel,
+body.theme-tome:not(.theme-fx-simplified) .character-inspector,
+body.theme-tome:not(.theme-fx-simplified) .character-detail-band,
+body.theme-tome:not(.theme-fx-simplified) .auth-modal-content,
+body.theme-tome:not(.theme-fx-simplified) .user-card-popover,
+body.theme-tome:not(.theme-fx-simplified) .profile-panel-section,
+body.theme-tome:not(.theme-fx-simplified) .profile-settings-sidebar {
+    background-color: color-mix(in srgb, var(--theme-bg-panel) 94%, transparent);
+    background-image:
+        linear-gradient(90deg, rgba(168, 112, 38, 0.78), transparent),
+        linear-gradient(180deg, rgba(168, 112, 38, 0.78), transparent),
+        linear-gradient(270deg, rgba(168, 112, 38, 0.78), transparent),
+        linear-gradient(180deg, rgba(168, 112, 38, 0.78), transparent),
+        linear-gradient(90deg, rgba(168, 112, 38, 0.64), transparent),
+        linear-gradient(0deg, rgba(168, 112, 38, 0.64), transparent),
+        linear-gradient(270deg, rgba(168, 112, 38, 0.64), transparent),
+        linear-gradient(0deg, rgba(168, 112, 38, 0.64), transparent),
+        radial-gradient(ellipse 90% 42% at 50% 0%, rgba(255, 250, 234, 0.58), transparent 68%),
+        radial-gradient(ellipse 110% 100% at 50% 50%, transparent 66%, rgba(146, 108, 58, 0.08) 100%),
+        var(--theme-tome-grain);
+    background-position:
+        left top, left top,
+        right top, right top,
+        left bottom, left bottom,
+        right bottom, right bottom,
+        0 0, 0 0, 0 0;
+    background-size:
+        22px 1.5px, 1.5px 22px,
+        22px 1.5px, 1.5px 22px,
+        22px 1.5px, 1.5px 22px,
+        22px 1.5px, 1.5px 22px,
+        100% 100%, 100% 100%, 160px 160px;
+    background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, repeat;
+    background-blend-mode: normal;
+    border: 1px solid #cbb489;
+    border-radius: 9px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 254, 246, 0.72),
+        inset 0 0 0 3px rgba(182, 134, 62, 0.08),
+        0 2px 0 -1px rgba(242, 230, 200, 0.9),
+        0 3px 0 -1px rgba(162, 126, 74, 0.35),
+        0 18px 34px -22px rgba(72, 48, 20, 0.52),
+        0 4px 12px -6px rgba(72, 48, 20, 0.24);
+    transition: transform 0.22s ease, box-shadow 0.24s ease, border-color 0.22s ease;
+}
+
+body.theme-tome:not(.theme-fx-simplified) .scenario-card:hover,
+body.theme-tome:not(.theme-fx-simplified) .character-card:hover,
+body.theme-tome:not(.theme-fx-simplified) .save-card:hover {
+    transform: translateY(-3px);
+    border-color: #b58d52;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 254, 246, 0.85),
+        inset 0 0 0 3px rgba(186, 136, 56, 0.16),
+        0 22px 40px -20px rgba(68, 42, 16, 0.56),
+        0 6px 16px -6px rgba(158, 59, 46, 0.14);
+}
+
+/* 3. 章节标题：石刻衬线 + 封蜡红至金箔渐隐双刻线 */
+body.theme-tome:not(.theme-fx-simplified) .page-command-header h2,
+body.theme-tome:not(.theme-fx-simplified) .character-command-header h2 {
+    font-family: var(--theme-font-family-display);
+    font-weight: 600;
+    letter-spacing: 0.055em;
+    color: #2f1f13;
+    text-shadow: 0 1px 0 rgba(255, 250, 236, 0.65);
+}
+
+body.theme-tome:not(.theme-fx-simplified) .page-command-header h2::after,
+body.theme-tome:not(.theme-fx-simplified) .character-command-header h2::after {
+    content: "";
+    display: block;
+    width: 190px;
+    max-width: 48vw;
+    height: 3px;
+    margin-top: 10px;
+    border-radius: 2px;
+    background:
+        linear-gradient(90deg, #9c3828 0%, #c6913f 48%, rgba(198, 145, 63, 0.2) 82%, transparent 100%) 0 0 / 100% 1.5px no-repeat,
+        linear-gradient(90deg, rgba(198, 145, 63, 0.58) 0%, transparent 72%) 0 2px / 76% 1px no-repeat;
+}
+
+body.theme-tome:not(.theme-fx-simplified) .page-kicker,
+body.theme-tome:not(.theme-fx-simplified) .character-kicker {
+    font-family: var(--theme-font-family-display);
+    font-weight: 600;
+    letter-spacing: 0.2em;
+    color: #8f3526;
+}
+
+/* 4. 聊天叙事气泡：KP 泥金手抄插页 / 玩家封蜡信笺 / 骰点 3D 火漆印章卡 */
+body.theme-tome:not(.theme-fx-simplified) .message.kp-message .message-content {
+    position: relative;
+    padding-top: 16px;
+    background-color: rgba(251, 243, 224, 0.87);
+    background-image:
+        linear-gradient(90deg, #b88435, rgba(162, 62, 44, 0.45) 48%, transparent 88%),
+        linear-gradient(90deg, rgba(184, 132, 53, 0.32), transparent 60%),
+        radial-gradient(ellipse 68% 42% at 0% 0%, rgba(255, 248, 226, 0.55), transparent 64%),
+        var(--theme-tome-grain);
+    background-size: calc(100% - 34px) 1px, calc(100% - 48px) 1px, 100% 100%, 160px 160px;
+    background-position: 14px 7px, 14px calc(100% - 6px), 0 0, 0 0;
+    background-repeat: no-repeat, no-repeat, no-repeat, repeat;
+    border: 1px solid #c9b082;
+    border-left: 3.5px solid #b88435;
+    border-radius: 3px 11px 11px 8px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 254, 246, 0.72),
+        inset 4px 0 12px -6px rgba(184, 132, 53, 0.28),
+        0 10px 24px -16px rgba(72, 48, 20, 0.42),
+        0 2px 5px -2px rgba(72, 48, 20, 0.18);
+}
+
+body.theme-tome:not(.theme-fx-simplified) .message.kp-message .message-content::before {
+    content: "❦";
+    position: absolute;
+    top: 1px;
+    right: 11px;
+    font-size: 11px;
+    line-height: 1;
+    color: rgba(162, 62, 44, 0.58);
+    pointer-events: none;
+}
+
+body.theme-tome:not(.theme-fx-simplified) .message.player-message .message-content {
+    color: #fdf7e9;
+    background-color: #8f3a29;
+    background-image:
+        linear-gradient(135deg, rgba(255, 224, 172, 0.16), transparent 46%),
+        linear-gradient(150deg, #a74634 0%, #8e3827 56%, #742b1d 100%),
+        var(--theme-tome-grain);
+    background-size: 100% 100%, 100% 100%, 160px 160px;
+    border: 1px solid rgba(112, 38, 24, 0.68);
+    border-right: 3px solid #e0b15e;
+    border-radius: 11px 3px 8px 11px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 228, 192, 0.28),
+        inset 0 0 0 2px rgba(224, 177, 94, 0.16),
+        0 10px 22px -14px rgba(72, 24, 14, 0.58);
+}
+
+body.theme-tome:not(.theme-fx-simplified) .message.other-message .message-content {
+    background-color: rgba(254, 249, 236, 0.90);
+    background-image: var(--theme-tome-grain);
+    background-size: 160px 160px;
+    border: 1px solid #d2be96;
+    border-left: 2.5px solid #8f6f44;
+    box-shadow: 0 6px 16px -12px rgba(72, 48, 20, 0.34);
+}
+
+/* 检定消息与骰桌：3D 绛红火漆印章 + 双层烫金框 */
+body.theme-tome:not(.theme-fx-simplified) .message.dice-message .message-content {
+    position: relative;
+    padding-right: 48px;
+    background-color: rgba(248, 235, 204, 0.92);
+    background-image:
+        radial-gradient(circle at calc(100% - 21px) 19px, rgba(156, 52, 36, 0.16), transparent 44%),
+        var(--theme-tome-grain);
+    background-size: 100% 100%, 160px 160px;
+    border: 1px solid #bfa06b;
+    border-left: 3.5px solid #9c3828;
+    border-radius: 4px 10px 10px 4px;
+    box-shadow:
+        inset 0 0 0 2px rgba(184, 132, 53, 0.18),
+        0 8px 20px -14px rgba(72, 42, 16, 0.44);
+}
+
+body.theme-tome:not(.theme-fx-simplified) .message.dice-message .message-content::after {
+    content: "✦";
+    position: absolute;
+    top: 8px;
+    right: 10px;
+    width: 24px;
+    height: 24px;
+    line-height: 24px;
+    text-align: center;
+    font-size: 10.5px;
+    color: #fff2d6;
+    border-radius: 50%;
+    background: radial-gradient(circle at 34% 30%, #d45b46, #9f3626 58%, #6d1f14 100%);
+    box-shadow:
+        0 0 0 2px rgba(132, 42, 28, 0.36),
+        inset 0 1px 2px rgba(255, 224, 198, 0.52),
+        inset 0 -2px 3px rgba(52, 12, 8, 0.55),
+        0 3px 7px rgba(62, 20, 12, 0.45);
+    pointer-events: none;
+}
+
+body.theme-tome:not(.theme-fx-simplified) .dice-table-card {
+    --dice-table-color: #2b1e14;
+    --dice-edge-color: #d9a441;
+    --dice-text-color: #fdf5e2;
+    color: #fdf5e2;
+    border: 1px solid rgba(212, 168, 93, 0.68);
+    background-color: #2b1e14;
+    background-image:
+        linear-gradient(90deg, rgba(232, 188, 108, 0.88), transparent),
+        linear-gradient(180deg, rgba(232, 188, 108, 0.88), transparent),
+        linear-gradient(270deg, rgba(232, 188, 108, 0.88), transparent),
+        linear-gradient(180deg, rgba(232, 188, 108, 0.88), transparent),
+        linear-gradient(90deg, rgba(232, 188, 108, 0.88), transparent),
+        linear-gradient(0deg, rgba(232, 188, 108, 0.88), transparent),
+        linear-gradient(270deg, rgba(232, 188, 108, 0.88), transparent),
+        linear-gradient(0deg, rgba(232, 188, 108, 0.88), transparent),
+        radial-gradient(ellipse 75% 42% at 50% 0%, rgba(232, 184, 98, 0.18), transparent 64%),
+        radial-gradient(ellipse 68% 40% at 50% 100%, rgba(162, 62, 44, 0.16), transparent 68%),
+        var(--theme-tome-grain);
+    background-position:
+        left top, left top,
+        right top, right top,
+        left bottom, left bottom,
+        right bottom, right bottom,
+        0 0, 0 0, 0 0;
+    background-size:
+        26px 1.5px, 1.5px 26px,
+        26px 1.5px, 1.5px 26px,
+        26px 1.5px, 1.5px 26px,
+        26px 1.5px, 1.5px 26px,
+        100% 100%, 100% 100%, 160px 160px;
+    background-repeat:
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat, repeat;
+    box-shadow:
+        inset 0 0 0 2px rgba(212, 168, 93, 0.22),
+        0 18px 36px -20px rgba(42, 24, 10, 0.68);
+}
+
+body.theme-tome:not(.theme-fx-simplified) .dice-table-surface {
+    background:
+        var(--dice-table-image, none),
+        radial-gradient(circle at 50% 22%, rgba(232, 184, 98, 0.16), transparent 60%),
+        linear-gradient(162deg, rgba(56, 39, 25, 0.82), rgba(31, 21, 13, 0.92));
+}
+
+body.theme-tome:not(.theme-fx-simplified) .dice-table-label {
+    font-family: var(--theme-font-family-display);
+    color: #f0ca82;
+    opacity: 0.92;
+    letter-spacing: 0.2em;
+}
+
+body.theme-tome:not(.theme-fx-simplified) .dice-target {
+    color: rgba(246, 229, 194, 0.82);
+}
+
+body.theme-tome:not(.theme-fx-simplified) .dice-total {
+    font-family: var(--theme-font-family-display);
+    color: #f4d28b;
+    text-shadow: 0 0 14px rgba(226, 178, 88, 0.42);
+}
+
+/* 5. 封蜡主按钮扫光与书案输入栏 */
+body.theme-tome:not(.theme-fx-simplified) .btn-primary {
+    overflow: hidden;
+    background-image:
+        linear-gradient(180deg, #c65843 0%, #9f3c2b 56%, #7d2a1c 100%),
+        var(--theme-tome-grain);
+    border-color: rgba(112, 34, 20, 0.72);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 224, 186, 0.42),
+        inset 0 0 0 1px rgba(232, 186, 104, 0.22),
+        0 8px 18px -10px rgba(84, 24, 14, 0.78);
+}
+
+body.theme-tome:not(.theme-fx-simplified) .btn-primary::after {
+    content: "";
+    position: absolute;
+    inset: -35% -60%;
+    background: linear-gradient(112deg, transparent 36%, rgba(255, 238, 198, 0.34) 49%, transparent 62%);
+    transform: translateX(-120%);
+    transition: transform 0.6s ease;
+    pointer-events: none;
+}
+
+body.theme-tome:not(.theme-fx-simplified) .btn-primary:not(:disabled):hover::after {
+    transform: translateX(120%);
+}
+
+body.theme-tome:not(.theme-fx-simplified) .chat-input {
+    background-color: #f3e7cb;
+    background-image:
+        linear-gradient(90deg, transparent, rgba(184, 132, 53, 0.52) 50%, transparent),
+        linear-gradient(180deg, rgba(255, 249, 232, 0.65), rgba(236, 220, 186, 0.75)),
+        var(--theme-tome-grain);
+    background-size: 100% 1px, 100% 100%, 160px 160px;
+    background-position: 0 3px, 0 0, 0 0;
+    background-repeat: no-repeat, no-repeat, repeat;
+    border-top: 2px solid #b99762;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 252, 242, 0.78),
+        0 -14px 28px -18px rgba(72, 46, 18, 0.4);
+}
+
+body.theme-tome:not(.theme-fx-simplified) .chat-input textarea,
+body.theme-tome:not(.theme-fx-simplified) .chat-input input {
+    background-color: #fcf6e6;
+    border-color: #c8b084;
+    box-shadow: inset 0 1px 4px rgba(86, 58, 26, 0.14);
+}
+
+body.theme-tome:not(.theme-fx-simplified) .form-control:focus,
+body.theme-tome:not(.theme-fx-simplified) .form-select:focus,
+body.theme-tome:not(.theme-fx-simplified) textarea:focus,
+body.theme-tome:not(.theme-fx-simplified) input:focus {
+    border-color: #a86c32;
+    box-shadow:
+        0 0 0 2px rgba(184, 132, 53, 0.24),
+        0 0 16px rgba(184, 132, 53, 0.18);
+}
+
+/* 6. 右侧成员账簿栏、Token 签条与沉浸舞台（告别生硬惨白） */
+body.theme-tome:not(.theme-fx-simplified) .home-room-members {
+    background-color: rgba(245, 235, 211, 0.92);
+    background-image:
+        linear-gradient(90deg, rgba(112, 78, 38, 0.16) 0%, transparent 12px),
+        linear-gradient(180deg, rgba(255, 250, 236, 0.5), transparent 24%, rgba(168, 132, 82, 0.1) 100%),
+        var(--theme-tome-grain);
+    background-size: 100% 100%, 100% 100%, 160px 160px;
+    background-repeat: no-repeat, no-repeat, repeat;
+    border-left: 1px solid #c4aa7c;
+    box-shadow:
+        inset 3px 0 0 rgba(184, 132, 53, 0.14),
+        -10px 0 26px -18px rgba(68, 44, 18, 0.38);
+}
+
+body.theme-tome:not(.theme-fx-simplified) .home-room-members-header {
+    border-bottom: 1px solid #cfb88e;
+}
+
+body.theme-tome:not(.theme-fx-simplified) .home-room-members-title,
+body.theme-tome:not(.theme-fx-simplified) .home-room-member-group-title {
+    font-family: var(--theme-font-family-display);
+    color: #5c3c22;
+    letter-spacing: 0.08em;
+}
+
+body.theme-tome:not(.theme-fx-simplified) .room-usage-meter {
+    background-color: rgba(248, 238, 214, 0.88);
+    border: 1px solid #c5ab7c;
+    color: #5e4429;
+    box-shadow: inset 0 1px 0 rgba(255, 252, 240, 0.65), 0 2px 8px -5px rgba(72, 48, 20, 0.35);
+}
+
+body.theme-tome:not(.theme-fx-simplified) .markdown-body blockquote {
+    border-left: 3px solid #b88435;
+    background: linear-gradient(90deg, rgba(184, 132, 53, 0.11), transparent);
+    padding: 6px 14px;
+    border-radius: 0 6px 6px 0;
+    font-style: italic;
+}
+
+body.theme-tome:not(.theme-fx-simplified) .message-avatar {
+    box-shadow: 0 0 0 1.5px rgba(184, 132, 53, 0.45), 0 2px 6px rgba(68, 44, 18, 0.25);
+}
+
+body.theme-tome:not(.theme-fx-simplified) .kp-message .message-sender {
+    font-family: var(--theme-font-family-display);
+    font-weight: 700;
+    color: #8c3424;
+    letter-spacing: 0.06em;
+}
+
+body.theme-tome:not(.theme-fx-simplified) #immersiveStage {
+    background: radial-gradient(circle at 30% 18%, rgba(62, 43, 27, 0.96), rgba(26, 18, 11, 0.98));
+    border-color: rgba(196, 152, 82, 0.45);
+    color: #f6ead2;
+}
+
+body.theme-tome:not(.theme-fx-simplified) #immersiveStage .immersive-stage-head {
+    background: rgba(34, 23, 14, 0.85);
+    border-bottom-color: rgba(212, 168, 93, 0.28);
+}
+
+body.theme-tome:not(.theme-fx-simplified) #immersiveStage .immersive-stage-kicker,
+body.theme-tome:not(.theme-fx-simplified) .immersive-player-kicker {
+    font-family: var(--theme-font-family-display);
+    color: #ecc57d;
+    letter-spacing: 0.08em;
+}
+
+body.theme-tome:not(.theme-fx-simplified) #immersiveStage .immersive-stage-frame {
+    border-top: 1px solid rgba(212, 168, 93, 0.34);
+    border-bottom: 1px solid rgba(212, 168, 93, 0.34);
+}
+
+body.theme-tome:not(.theme-fx-simplified) .world-override-modal {
+    border: 1px solid #b88a48;
+    border-top: 3px solid #9c3828;
+    box-shadow:
+        inset 0 0 0 3px rgba(184, 132, 53, 0.18),
+        0 26px 56px -22px rgba(42, 22, 10, 0.62);
+}
+
+/* 7. 高级版 · 夜间烛光（body.theme-tome.theme-tome-night:not(.theme-fx-simplified)） */
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) #sidebar {
+    background-color: #130d08;
+    background-image:
+        radial-gradient(120% 24% at 50% 0%, rgba(232, 174, 86, 0.12), transparent 68%),
+        linear-gradient(
+            180deg,
+            transparent 0%,
+            transparent 16.5%,
+            rgba(218, 168, 86, 0.11) 17.2%,
+            rgba(0, 0, 0, 0.55) 18.0%,
+            transparent 18.9%,
+            transparent 41.5%,
+            rgba(218, 168, 86, 0.09) 42.2%,
+            rgba(0, 0, 0, 0.50) 43.0%,
+            transparent 43.9%,
+            transparent 66.5%,
+            rgba(218, 168, 86, 0.09) 67.2%,
+            rgba(0, 0, 0, 0.50) 68.0%,
+            transparent 68.9%,
+            transparent 85.5%,
+            rgba(218, 168, 86, 0.10) 86.2%,
+            rgba(0, 0, 0, 0.55) 87.0%,
+            transparent 87.9%,
+            transparent 100%
+        ),
+        linear-gradient(90deg, rgba(0, 0, 0, 0.45), transparent 24%, transparent 82%, rgba(0, 0, 0, 0.6)),
+        var(--theme-tome-grain),
+        linear-gradient(180deg, #1b130c 0%, #130d08 56%, #0c0804 100%);
+    border-right-color: rgba(212, 168, 93, 0.34);
+}
+
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .card,
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .modal-content,
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .tool-panel,
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .character-inspector,
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .character-detail-band,
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .auth-modal-content,
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .user-card-popover,
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .profile-panel-section,
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .profile-settings-sidebar {
+    background-color: rgba(34, 26, 17, 0.93);
+    background-image:
+        linear-gradient(90deg, rgba(224, 178, 98, 0.74), transparent),
+        linear-gradient(180deg, rgba(224, 178, 98, 0.74), transparent),
+        linear-gradient(270deg, rgba(224, 178, 98, 0.74), transparent),
+        linear-gradient(180deg, rgba(224, 178, 98, 0.74), transparent),
+        linear-gradient(90deg, rgba(224, 178, 98, 0.60), transparent),
+        linear-gradient(0deg, rgba(224, 178, 98, 0.60), transparent),
+        linear-gradient(270deg, rgba(224, 178, 98, 0.60), transparent),
+        linear-gradient(0deg, rgba(224, 178, 98, 0.60), transparent),
+        radial-gradient(ellipse 85% 40% at 50% 0%, rgba(232, 178, 92, 0.11), transparent 66%),
+        var(--theme-tome-grain);
+    background-position:
+        left top, left top,
+        right top, right top,
+        left bottom, left bottom,
+        right bottom, right bottom,
+        0 0, 0 0;
+    background-size:
+        22px 1.5px, 1.5px 22px,
+        22px 1.5px, 1.5px 22px,
+        22px 1.5px, 1.5px 22px,
+        22px 1.5px, 1.5px 22px,
+        100% 100%, 160px 160px;
+    background-repeat:
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, no-repeat,
+        no-repeat, repeat;
+    border-color: rgba(212, 168, 93, 0.28);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 226, 170, 0.1),
+        inset 0 0 0 2px rgba(212, 168, 93, 0.07),
+        0 20px 40px -20px rgba(0, 0, 0, 0.88);
+}
+
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .page-command-header h2,
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .character-command-header h2 {
+    color: #f5e5c2;
+    text-shadow: 0 2px 14px rgba(232, 176, 86, 0.24);
+}
+
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .page-kicker,
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .character-kicker {
+    color: #dfb264;
+}
+
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .message.kp-message .message-content {
+    background-color: rgba(41, 31, 20, 0.88);
+    background-image:
+        linear-gradient(90deg, rgba(226, 180, 98, 0.62), rgba(196, 88, 66, 0.42) 48%, transparent 88%),
+        linear-gradient(90deg, rgba(226, 180, 98, 0.26), transparent 60%),
+        radial-gradient(ellipse 68% 42% at 0% 0%, rgba(242, 180, 88, 0.1), transparent 64%),
+        var(--theme-tome-grain);
+    border-color: rgba(212, 168, 93, 0.34);
+    border-left-color: #dfb264;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 226, 170, 0.1),
+        0 12px 26px -16px rgba(0, 0, 0, 0.82);
+}
+
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .message.kp-message .message-content::before {
+    color: rgba(226, 178, 96, 0.62);
+}
+
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .message.player-message .message-content {
+    color: #f8ecd2;
+    background-color: #42261a;
+    background-image:
+        linear-gradient(135deg, rgba(236, 184, 98, 0.14), transparent 48%),
+        linear-gradient(150deg, #5e2e20 0%, #442218 58%, #301711 100%),
+        var(--theme-tome-grain);
+    border-color: rgba(212, 168, 93, 0.42);
+    border-right-color: #e2b45e;
+}
+
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .message.other-message .message-content {
+    background-color: rgba(36, 28, 19, 0.90);
+    border-color: rgba(212, 168, 93, 0.22);
+}
+
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .message.dice-message .message-content {
+    background-color: rgba(48, 36, 22, 0.92);
+    border-color: rgba(212, 168, 93, 0.42);
+    border-left-color: #c85842;
+}
+
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .chat-input {
+    background-color: #1c150e;
+    background-image:
+        linear-gradient(90deg, transparent, rgba(226, 180, 98, 0.42) 50%, transparent),
+        linear-gradient(180deg, rgba(36, 27, 18, 0.92), rgba(20, 15, 10, 0.96)),
+        var(--theme-tome-grain);
+    border-top-color: rgba(212, 168, 93, 0.36);
+    box-shadow: 0 -16px 34px -18px rgba(0, 0, 0, 0.85);
+}
+
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .chat-input textarea,
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .chat-input input {
+    background-color: #140f0a;
+    border-color: rgba(212, 168, 93, 0.30);
+    box-shadow: inset 0 1px 6px rgba(0, 0, 0, 0.48);
+}
+
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .home-room-members {
+    background-color: rgba(26, 20, 13, 0.92);
+    background-image:
+        linear-gradient(90deg, rgba(0, 0, 0, 0.38) 0%, transparent 14px),
+        radial-gradient(120% 24% at 50% 0%, rgba(232, 174, 86, 0.09), transparent 68%),
+        var(--theme-tome-grain);
+    background-size: 100% 100%, 100% 100%, 160px 160px;
+    background-repeat: no-repeat, no-repeat, repeat;
+    border-left-color: rgba(212, 168, 93, 0.26);
+}
+
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .home-room-members-header {
+    border-bottom-color: rgba(212, 168, 93, 0.2);
+}
+
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .home-room-members-title,
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .home-room-member-group-title,
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .kp-message .message-sender {
+    color: #e2b86a;
+}
+
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .room-usage-meter {
+    background-color: rgba(34, 26, 17, 0.88);
+    border-color: rgba(212, 168, 93, 0.32);
+    color: #dec9a0;
+}
+
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) #immersiveStage .immersive-stage-kicker,
+body.theme-tome.theme-tome-night:not(.theme-fx-simplified) .immersive-player-kicker {
+    color: #e2b86a;
+}
+
 /* --------------------------------------------------------------------------
    无障碍与减少动态降级
    -------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
+    body.theme-tome:not(.theme-fx-simplified) .sidebar-title {
+        animation: none;
+        background-position: 30% center;
+    }
+
+    body.theme-tome:not(.theme-fx-simplified) .btn-primary::after {
+        display: none;
+    }
+
     body.theme-tome .btn {
         transition: none;
     }

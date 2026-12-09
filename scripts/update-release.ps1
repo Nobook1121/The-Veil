@@ -58,15 +58,15 @@ Write-Step "本地版本: $LocalVersion"
 $Headers = @{ 'User-Agent' = 'The-Veil-Updater'; 'Accept' = 'application/vnd.github+json' }
 $Release = $null
 try {
-    $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $Headers -TimeoutSec 30
+    $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $Headers -UseBasicParsing -TimeoutSec 30
 } catch {
     Fail "无法访问 GitHub Releases（$($_.Exception.Message)）。请检查网络后重试，或手动下载新版本。"
 }
 
 $RemoteTag = [string]$Release.tag_name
 $RemoteVersion = $RemoteTag.TrimStart('v', 'V')
-if ([string]::IsNullOrWhiteSpace($RemoteVersion)) {
-    Fail 'GitHub 返回的版本号为空'
+if ([string]::IsNullOrWhiteSpace($RemoteVersion) -or $RemoteVersion.Contains('..') -or -not ($RemoteVersion -match '^[0-9A-Za-z._-]+$')) {
+    Fail "GitHub 返回的版本号格式非法: $RemoteTag"
 }
 Write-Step "最新版本: $RemoteVersion ($RemoteTag)"
 
@@ -155,40 +155,71 @@ $ZipPath = Join-Path $TempRoot $AssetName
 $HashPath = Join-Path $TempRoot "$AssetName.sha256"
 
 Write-Step "下载发布包: $AssetName"
+if (-not $HashAsset) {
+    Remove-Item -Recurse -Force $TempRoot -ErrorAction SilentlyContinue
+    Fail "GitHub 上找不到 $AssetName.sha256，无法校验发布包完整性，已中止。"
+}
+
 try {
-    Invoke-WebRequest -Uri $ZipAsset.browser_download_url -OutFile $ZipPath -Headers $Headers -TimeoutSec 600
+    Invoke-WebRequest -Uri $ZipAsset.browser_download_url -OutFile $ZipPath -Headers $Headers -UseBasicParsing -TimeoutSec 600
 } catch {
+    Remove-Item -Recurse -Force $TempRoot -ErrorAction SilentlyContinue
     Fail "下载失败：$($_.Exception.Message)"
 }
 
 $ExpectedHash = $null
-if ($HashAsset) {
-    try {
-        Invoke-WebRequest -Uri $HashAsset.browser_download_url -OutFile $HashPath -Headers $Headers -TimeoutSec 60
-        $HashText = [System.IO.File]::ReadAllText($HashPath, [System.Text.Encoding]::UTF8).Trim()
-        $ExpectedHash = ($HashText -split '\s+')[0].ToLowerInvariant()
-    } catch {
-        Write-Host "[update] 警告：.sha256 下载失败，跳过哈希校验" -ForegroundColor Yellow
-    }
+try {
+    Invoke-WebRequest -Uri $HashAsset.browser_download_url -OutFile $HashPath -Headers $Headers -UseBasicParsing -TimeoutSec 60
+    $HashText = [System.IO.File]::ReadAllText($HashPath, [System.Text.Encoding]::UTF8).Trim()
+    $ExpectedHash = ($HashText -split '\s+')[0].ToLowerInvariant()
+} catch {
+    Remove-Item -Recurse -Force $TempRoot -ErrorAction SilentlyContinue
+    Fail "下载 .sha256 校验文件失败：$($_.Exception.Message)"
 }
+if (-not ($ExpectedHash -match '^[a-f0-9]{64}$')) {
+    Remove-Item -Recurse -Force $TempRoot -ErrorAction SilentlyContinue
+    Fail "SHA-256 校验文件格式非法，已中止。"
+}
+
 $ActualHash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($ExpectedHash) {
-    if ($ActualHash -ne $ExpectedHash) {
-        Remove-Item -Recurse -Force $TempRoot -ErrorAction SilentlyContinue
-        Fail "SHA-256 校验失败（下载损坏或被替换），已中止。期望 $ExpectedHash，实际 $ActualHash"
-    }
-    Write-Step 'SHA-256 校验通过'
-} else {
-    Write-Step "未取得 .sha256，已计算 SHA-256: $ActualHash"
+if ($ActualHash -ne $ExpectedHash) {
+    Remove-Item -Recurse -Force $TempRoot -ErrorAction SilentlyContinue
+    Fail "SHA-256 校验失败（下载损坏或被替换），已中止。期望 $ExpectedHash，实际 $ActualHash"
 }
+Write-Step 'SHA-256 校验通过'
 
 # ---------------------------------------------------------------- 解压
 $ExtractRoot = Join-Path $TempRoot 'extract'
 New-Item -ItemType Directory -Path $ExtractRoot -Force | Out-Null
 try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $ExtractRoot)
+    $fullRoot = [System.IO.Path]::GetFullPath($ExtractRoot).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        foreach ($entry in $archive.Entries) {
+            $norm = $entry.FullName.Replace('\', '/')
+            $unixMode = ([uint32]$entry.ExternalAttributes -shr 16) -band 0xF000
+            if ($norm.StartsWith('/') -or ($norm -match '^[A-Za-z]:') -or ($norm.Split('/') -contains '..') -or ($unixMode -eq 0xA000)) {
+                throw "发布包含有非法路径或符号链接：$($entry.FullName)"
+            }
+            $dest = [System.IO.Path]::GetFullPath((Join-Path $ExtractRoot $norm))
+            if ($norm -eq '' -or $norm -eq './') { continue }
+            if (-not $dest.StartsWith($fullRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "发布包含有越界路径：$($entry.FullName)"
+            }
+            if ($norm.EndsWith('/')) {
+                [System.IO.Directory]::CreateDirectory($dest) | Out-Null
+            } else {
+                $parent = [System.IO.Path]::GetDirectoryName($dest)
+                if ($parent) { [System.IO.Directory]::CreateDirectory($parent) | Out-Null }
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest, $true)
+            }
+        }
+    } finally {
+        $archive.Dispose()
+    }
 } catch {
+    Remove-Item -Recurse -Force $TempRoot -ErrorAction SilentlyContinue
     Fail "解压失败：$($_.Exception.Message)"
 }
 

@@ -18,6 +18,7 @@ from trpg_server.agents.narrative.logger import log_event
 from trpg_server.agents.profiles import AgentProfile
 from trpg_server.agents.runtime import run_agent_completion
 from trpg_server.ai_capabilities import chat_completions_endpoint
+from trpg_server.ai_platform_config import LOCAL_PLACEHOLDER_API_KEY
 from trpg_server.json_store import read_json
 from trpg_server.site_agent_auth import Actor, AgentAuthError, authorize_tool, build_actor
 from trpg_server.site_agent_config import SiteAgentConfig, load_site_agent_config
@@ -108,7 +109,7 @@ def _platform_candidates(provider_id: Any = None) -> list[dict[str, Any]]:
         if not base_url:
             continue
         if not api_key and platform_id == "lmstudio":
-            api_key = "lm-studio"
+            api_key = LOCAL_PLACEHOLDER_API_KEY
         elif not api_key:
             continue
         raw_models = platform_config.get("models") if isinstance(platform_config, dict) else None

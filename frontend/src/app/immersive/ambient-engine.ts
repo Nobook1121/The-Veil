@@ -425,8 +425,10 @@ namespace TrpgImmersiveAmbientModule {
             const rising = value > currentValue;
             for (let index = 0; index < samples; index += 1) {
                 const progress = index / (samples - 1);
-                const shape = rising ? Math.sin((progress * Math.PI) / 2) : Math.cos((progress * Math.PI) / 2);
-                curve[index] = Math.max(0.0001, currentValue + (value - currentValue) * shape);
+                const level = rising
+                    ? currentValue + (value - currentValue) * Math.sin((progress * Math.PI) / 2)
+                    : value + (currentValue - value) * Math.cos((progress * Math.PI) / 2);
+                curve[index] = Math.max(0.0001, level);
             }
             this.gain.gain.setValueAtTime(currentValue, now);
             this.gain.gain.setValueCurveAtTime(curve, now, Math.max(0.2, seconds));

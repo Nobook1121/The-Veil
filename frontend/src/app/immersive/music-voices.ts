@@ -2,12 +2,13 @@
  * 合成声部库：每个函数对应一种「电影配乐声部」，而不是通用的和弦垫。
  *
  * 声部写作上的硬规则：
- * - 弦乐用锯齿波 + 低通 + 缓慢起音 + 轻微颤音，长音之间允许重叠，制造「弓弦持续」感；
- * - 铜管用带通扫频模拟 formant，起音更晚、渐强更陡，只在高潮段落进入；
- * - 管风琴/持续音用整数谐波叠加，稳定、无颤音，负责 pedal point；
+ * - 弦乐用微失谐双振荡器 + 低通渐开 + 缓慢起音 + 延迟进入的轻颤音，长音之间允许重叠；
+ * - 铜管用温暖低通绽放 + 中频共鸣峰，只在高潮段落进入；
+ * - 管风琴/持续音用整数谐波叠加 + 柔和低通，稳定无颤音，负责 pedal point；
+ * - 合唱用双元音共振峰并行塑形，呈现空气感与和声厚度；
  * - 定音鼓 = 低频正弦的下滑音高 + 低通噪声，承担「心跳」节奏；
- * - 钟声用非整数倍频程（1 : 2.76），衰减长，用于 cue 的钩子与留白后的第一声；
- * - 所有声部都输出到总线的低通/动态链，混响与延迟由总线统一发送，避免每个声部各自加湿。
+ * - 钟声用柔和泛音比例 + 轻高切，衰减长，用于 cue 的钩子与留白后的第一声；
+ * - 所有声部都严格经由自身包络与滤波器输出到总线，混响与延迟由总线统一发送。
  *
  * 低性能设备（quality=2）只保留最必要的正弦/三角波骨架，不创建颤音 LFO、钟声与噪声。
  */
@@ -27,6 +28,19 @@ namespace TrpgImmersiveMusicVoices {
     export function midiToFreq(note: number): number {
         const safe = Number.isFinite(note) ? note : 60;
         return FREQ_A4 * Math.pow(2, (safe - NOTE_A4) / 12);
+    }
+
+    /** 互补的等功率淡入/淡出曲线：rising 用 sin 从 from 升到 to，falling 用 cos 从 from 降到 to。 */
+    export function equalPowerCurve(from: number, to: number, rising: boolean, samples = 32): Float32Array<ArrayBuffer> {
+        const curve = new Float32Array(new ArrayBuffer(samples * 4));
+        for (let index = 0; index < samples; index += 1) {
+            const progress = samples <= 1 ? 1 : index / (samples - 1);
+            const value = rising
+                ? from + (to - from) * Math.sin((progress * Math.PI) / 2)
+                : to + (from - to) * Math.cos((progress * Math.PI) / 2);
+            curve[index] = Math.max(0.0001, value);
+        }
+        return curve;
     }
 
     function clampValue(value: number, min: number, max: number): number {
@@ -57,10 +71,10 @@ namespace TrpgImmersiveMusicVoices {
             const decay = Math.exp(-t * 4.2);
             const freq = 38 + 62 * Math.exp(-t * 9);
             const body = Math.sin(2 * Math.PI * freq * t) * decay;
-            noise = noise * 0.72 + (Math.random() * 2 - 1) * 0.28;
-            const crack = noise * Math.exp(-t * 14) * 0.55;
-            const tail = noise * Math.exp(-t * 2.4) * 0.12;
-            data[index] = Math.tanh((body * 0.8 + crack + tail) * 1.4) * 0.9;
+            noise = noise * 0.78 + (Math.random() * 2 - 1) * 0.22;
+            const crack = noise * Math.exp(-t * 14) * 0.42;
+            const tail = noise * Math.exp(-t * 2.4) * 0.1;
+            data[index] = Math.tanh((body * 0.85 + crack + tail) * 1.3) * 0.88;
         }
         return buffer;
     }
@@ -70,22 +84,22 @@ namespace TrpgImmersiveMusicVoices {
         const length = Math.floor(ctx.sampleRate * seconds);
         const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
         const data = buffer.getChannelData(0);
-        // 一阶状态变量滤波：中心频率从 180Hz 指数升到 5kHz，幅度同步抬升。
+        // 一阶状态变量滤波：中心频率从 180Hz 指数升到 3.6kHz，幅度同步抬升，避免高频刺耳。
         let low = 0;
         let band = 0;
         for (let index = 0; index < length; index += 1) {
             const t = index / length;
-            const center = 180 * Math.pow(5000 / 180, Math.pow(t, 0.8));
-            const f = 2 * Math.sin(Math.PI * Math.min(0.24, center / ctx.sampleRate));
-            const q = 0.9;
+            const center = 180 * Math.pow(3600 / 180, Math.pow(t, 0.85));
+            const f = 2 * Math.sin(Math.PI * Math.min(0.22, center / ctx.sampleRate));
+            const q = 0.95;
             const input = Math.random() * 2 - 1;
             low += f * band;
             const high = input - low - q * band;
             band += f * high;
-            const swell = Math.pow(t, 1.7);
+            const swell = Math.pow(t, 1.8);
             const noise = band * swell;
-            const gliss = Math.sin(2 * Math.PI * (120 + 820 * t * t) * t) * 0.05 * swell;
-            data[index] = Math.tanh((noise * 0.85 + gliss) * 1.2);
+            const gliss = Math.sin(2 * Math.PI * (120 + 620 * t * t) * t) * 0.04 * swell;
+            data[index] = Math.tanh((noise * 0.75 + gliss) * 1.1);
         }
         // 末尾 30ms 淡出，避免一次性播放结束时出现爆音。
         const fade = Math.floor(ctx.sampleRate * 0.03);
@@ -101,10 +115,10 @@ namespace TrpgImmersiveMusicVoices {
         const length = Math.floor(ctx.sampleRate * seconds);
         const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
         const data = buffer.getChannelData(0);
-        const pitches = [0, 7, 12, 15, 19, 24];
-        const grainCount = 120;
+        const pitches = [0, 7, 12, 19, 24];
+        const grainCount = 110;
         for (let grain = 0; grain < grainCount; grain += 1) {
-            const duration = 0.06 + Math.random() * 0.16;
+            const duration = 0.08 + Math.random() * 0.18;
             const size = Math.max(8, Math.floor(duration * ctx.sampleRate));
             const start = Math.floor(Math.random() * length);
             const freq = 110 * Math.pow(2, (pitches[Math.floor(Math.random() * pitches.length)] ?? 0) / 12);
@@ -114,7 +128,7 @@ namespace TrpgImmersiveMusicVoices {
                 // 环绕写入，保证 3 秒 buffer 首尾相接时没有空洞。
                 const at = (start + index) % length;
                 data[at] = (data[at] ?? 0)
-                    + Math.sin(2 * Math.PI * freq * (index / ctx.sampleRate)) * window * 0.014;
+                    + Math.sin(2 * Math.PI * freq * (index / ctx.sampleRate)) * window * 0.012;
             }
         }
         return buffer;
@@ -148,11 +162,11 @@ namespace TrpgImmersiveMusicVoices {
         }
 
         /**
-         * 增益包络。
+         * 增益包络：只连接到指定的下游节点（默认为 host.out），杜绝任何声部绕过包络或重复直连。
          *
          * 持续声部（pad/strings/organ/choir/bass）在段落交接处使用等功率曲线：
          * 旧声部按 cos 收尾、新声部按 sin 起音，两条曲线在同一段时间内互补，
-         * 叠加后的功率保持恒定；普通瞬态声部仍沿用原来的线性起音 + 指数收尾。
+         * 叠加后的功率保持恒定；普通瞬态声部仍沿用线性起音 + 指数收尾。
          */
         private envelope(
             start: number,
@@ -161,6 +175,7 @@ namespace TrpgImmersiveMusicVoices {
             attack: number,
             release: number,
             shapes: { attack?: "natural" | "equalPower"; release?: "exponential" | "equalPower" } = {},
+            target: AudioNode = this.host.out,
         ): GainNode {
             const node = this.ctx.createGain();
             const safeDuration = Math.max(0.08, duration);
@@ -175,31 +190,18 @@ namespace TrpgImmersiveMusicVoices {
             const peak = Math.max(0.0002, gain);
             node.gain.setValueAtTime(0.0001, start);
             if (shapes.attack === "equalPower") {
-                node.gain.setValueCurveAtTime(this.fadeCurve(0.0001, peak, true), start, safeAttack);
+                node.gain.setValueCurveAtTime(equalPowerCurve(0.0001, peak, true), start, safeAttack);
             } else {
                 node.gain.linearRampToValueAtTime(peak, peakTime);
             }
             node.gain.setValueAtTime(peak, releaseTime);
             if (shapes.release === "equalPower") {
-                node.gain.setValueCurveAtTime(this.fadeCurve(peak, 0.0001, false), releaseTime, safeRelease);
+                node.gain.setValueCurveAtTime(equalPowerCurve(peak, 0.0001, false), releaseTime, safeRelease);
             } else {
                 node.gain.exponentialRampToValueAtTime(0.0001, start + safeDuration);
             }
-            node.connect(this.host.out);
+            node.connect(target);
             return node;
-        }
-
-        /** 互补的等功率淡入/淡出曲线，采样密度足够让 3–10ms 的音频块平滑过渡。 */
-        private fadeCurve(from: number, to: number, rising: boolean, samples = 32): Float32Array<ArrayBuffer> {
-            const curve = new Float32Array(new ArrayBuffer(samples * 4));
-            for (let index = 0; index < samples; index += 1) {
-                const progress = samples <= 1 ? 1 : index / (samples - 1);
-                const shape = rising
-                    ? Math.sin((progress * Math.PI) / 2)
-                    : Math.cos((progress * Math.PI) / 2);
-                curve[index] = Math.max(0.0001, from + (to - from) * shape);
-            }
-            return curve;
         }
 
         private osc(type: OscillatorType, note: number, start: number, duration: number, detune = 0): OscillatorNode {
@@ -217,16 +219,16 @@ namespace TrpgImmersiveMusicVoices {
             return (this.host.random() - 0.5) * amount * 2;
         }
 
-        private detune(base: number, spread = 7): number {
+        private detune(base: number, spread = 6): number {
             return base + this.jitter(spread);
         }
 
-        private startAt(start: number, amount = 0.012): number {
+        private startAt(start: number, amount = 0.01): number {
             return Math.max(0, start + this.jitter(amount));
         }
 
         /**
-         * 瞬态/气息层：用滤波噪声给合成音色加「真实乐器」的起音与空气感。
+         * 瞬态/气息层：用滤波噪声给合成音色加克制的起音与空气感。
          * 只用于完整/精简档；最小档（quality=2）不创建，保持移动端开销可控。
          */
         private air(
@@ -236,7 +238,7 @@ namespace TrpgImmersiveMusicVoices {
             gain: number,
             type: BiquadFilterType,
             frequency: number,
-            q = 0.8,
+            q = 0.9,
         ): void {
             if (this.quality >= 2 || !this.host.noise) return;
             const source = this.ctx.createBufferSource();
@@ -259,7 +261,7 @@ namespace TrpgImmersiveMusicVoices {
             source.stop(start + safe + 0.05);
         }
 
-        /** 长音和声垫：每个音 1~2 个振荡器，整体一个低通，避免逐音建滤波器。 */
+        /** 长音和声垫：每个音 1~2 个微失谐振荡器汇入统一包络，再经慢呼吸低通与立体声声像输出。 */
         pad(
             notes: number[],
             start: number,
@@ -272,18 +274,19 @@ namespace TrpgImmersiveMusicVoices {
         ): void {
             const list = notes.filter((note) => Number.isFinite(note));
             if (!list.length) return;
-            const at = this.startAt(start, 0.01);
+            const at = this.startAt(start, 0.008);
+            const safeCutoff = clampValue(cutoff * 1.15, 180, 4800);
             const filter = this.ctx.createBiquadFilter();
             filter.type = "lowpass";
-            filter.frequency.setValueAtTime(clampValue(cutoff, 120, 6000), at);
-            filter.Q.setValueAtTime(0.6, at);
+            filter.frequency.setValueAtTime(safeCutoff, at);
+            filter.Q.setValueAtTime(0.55, at);
             // 缓慢的滤波呼吸：让 pad 不是一块死掉的和弦，而是持续在变形的织体。
             if (this.quality <= 1) {
                 const lfo = this.ctx.createOscillator();
                 lfo.type = "sine";
-                lfo.frequency.value = 0.045 + this.host.random() * 0.07;
+                lfo.frequency.value = 0.045 + this.host.random() * 0.06;
                 const depth = this.ctx.createGain();
-                depth.gain.value = clampValue(cutoff, 120, 6000) * 0.22;
+                depth.gain.value = safeCutoff * 0.18;
                 lfo.connect(depth);
                 depth.connect(filter.frequency);
                 lfo.start(at);
@@ -299,13 +302,14 @@ namespace TrpgImmersiveMusicVoices {
                 at,
                 duration,
                 gain,
-                shape.legato ? release : 0.5,
+                shape.legato ? release : 0.55,
                 release,
                 { attack: shape.legato ? "equalPower" : "natural", release: shape.continuous ? "equalPower" : "exponential" },
+                filter,
             );
-            envelope.connect(filter);
 
-            const perNote = gain / Math.max(1, list.length);
+            // 归一化单音权重（总增益由 envelope 控制），避免二次相乘或绕过包络。
+            const perNote = 1 / Math.max(1, Math.sqrt(list.length) * 1.15);
             const oscCount = this.quality >= 2 ? 1 : 2;
             list.forEach((note) => {
                 for (let index = 0; index < oscCount; index += 1) {
@@ -313,18 +317,18 @@ namespace TrpgImmersiveMusicVoices {
                         index === 0 ? "triangle" : "sawtooth",
                         note,
                         at,
-                        duration,
-                        this.detune((index === 0 ? -1 : 1) * (this.quality >= 2 ? 2 : 7), 4),
+                        duration + 0.04,
+                        this.detune((index === 0 ? -1 : 1) * (this.quality >= 2 ? 2 : 6), 3),
                     );
                     const mix = this.ctx.createGain();
-                    mix.gain.value = perNote / oscCount;
+                    mix.gain.value = perNote * (oscCount === 1 ? 0.85 : index === 0 ? 0.65 : 0.35);
                     osc.connect(mix);
-                    mix.connect(filter);
+                    mix.connect(envelope);
                 }
             });
         }
 
-        /** 弦乐：锯齿波 + 低通 + 轻微颤音，起音比 pad 慢。 */
+        /** 弦乐：双微失谐锯齿/三角融合 + 缓慢弓起滤波展开 + 延迟进入的轻颤音。 */
         strings(
             notes: number[],
             start: number,
@@ -337,94 +341,109 @@ namespace TrpgImmersiveMusicVoices {
         ): void {
             const list = notes.filter((note) => Number.isFinite(note));
             if (!list.length) return;
-            const at = this.startAt(start, 0.015);
+            const at = this.startAt(start, 0.012);
+            const baseCut = clampValue(cutoff * 1.45, 240, 4200);
             const filter = this.ctx.createBiquadFilter();
             filter.type = "lowpass";
-            filter.frequency.setValueAtTime(clampValue(cutoff * 1.6, 180, 7000), at);
-            filter.Q.setValueAtTime(0.9, at);
+            // 弓弦自然展开：起音略暖，随后打开共鸣。
+            filter.frequency.setValueAtTime(Math.max(180, baseCut * 0.62), at);
+            filter.frequency.linearRampToValueAtTime(baseCut, at + Math.min(0.65, Math.max(0.12, duration * 0.35)));
+            filter.Q.setValueAtTime(0.65, at);
             const panner = this.ctx.createStereoPanner();
             panner.pan.setValueAtTime(clampValue(pan, -0.85, 0.85), at);
             filter.connect(panner);
             panner.connect(this.host.out);
-            // 弓噪：真实弦乐起音时的高频摩擦，是「合成弦乐」最缺的一层。
-            this.air(panner, at, Math.min(0.7, duration * 0.55), gain * 0.12, "bandpass", 2700, 1.2);
+            // 极轻的弓弦空气感，不喧宾夺主。
+            this.air(panner, at, Math.min(0.55, duration * 0.45), gain * 0.055, "bandpass", 2400, 1.4);
+
             const envelope = this.envelope(
                 at,
                 duration,
                 gain,
-                shape.legato ? release : 0.7,
+                shape.legato ? release : 0.62,
                 release,
                 { attack: shape.legato ? "equalPower" : "natural", release: shape.continuous ? "equalPower" : "exponential" },
+                filter,
             );
-            envelope.connect(filter);
 
-            const perNote = gain / Math.max(1, list.length);
+            const perNote = 1 / Math.max(1, Math.sqrt(list.length) * 1.2);
+            const pairCount = this.quality >= 1 ? 1 : 2;
             list.forEach((note, noteIndex) => {
-                const osc = this.osc(
-                    "sawtooth",
-                    note,
-                    at,
-                    duration,
-                    this.detune(noteIndex % 2 === 0 ? -6 : 6, 5),
-                );
-                const tone = this.ctx.createGain();
-                tone.gain.value = perNote * 0.85;
-                osc.connect(tone);
-                tone.connect(filter);
-                if (this.quality <= 0) {
-                    const vibrato = this.ctx.createOscillator();
-                    vibrato.type = "sine";
-                    vibrato.frequency.value = 4.6 + noteIndex * 0.35;
-                    const depth = this.ctx.createGain();
-                    depth.gain.value = 7;
-                    vibrato.connect(depth);
-                    depth.connect(osc.detune);
-                    vibrato.start(at);
-                    vibrato.stop(at + Math.max(0.1, duration));
+                for (let layer = 0; layer < pairCount; layer += 1) {
+                    const osc = this.osc(
+                        layer === 0 ? "sawtooth" : "triangle",
+                        note,
+                        at,
+                        duration + 0.04,
+                        this.detune((layer === 0 ? -5.5 : 5.5) + (noteIndex % 2 === 0 ? -2 : 2), 3.5),
+                    );
+                    const tone = this.ctx.createGain();
+                    tone.gain.value = perNote * (pairCount === 1 ? 0.82 : layer === 0 ? 0.46 : 0.42);
+                    osc.connect(tone);
+                    tone.connect(envelope);
+                    if (this.quality <= 0 && layer === 0) {
+                        const vibrato = this.ctx.createOscillator();
+                        vibrato.type = "sine";
+                        vibrato.frequency.value = 4.8 + (noteIndex % 3) * 0.25;
+                        const depth = this.ctx.createGain();
+                        // 颤音在起音后渐入，避免一开始就发抖。
+                        depth.gain.setValueAtTime(0.0001, at);
+                        depth.gain.linearRampToValueAtTime(5.5, at + Math.min(0.6, duration * 0.4));
+                        vibrato.connect(depth);
+                        depth.connect(osc.detune);
+                        vibrato.start(at);
+                        vibrato.stop(at + Math.max(0.1, duration + 0.04));
+                    }
                 }
             });
         }
 
-        /** 铜管：带通 formant 扫频 + 迟起音 + 上滑音，只在高潮进入。 */
+        /** 铜管：圆号/长号质感——温暖低通随起音绽放 + 中频共鸣峰，只在高潮段落进入。 */
         brass(notes: number[], start: number, duration: number, gain: number, cutoff: number): void {
             const list = notes.filter((note) => Number.isFinite(note));
             if (!list.length) return;
-            const at = this.startAt(start, 0.02);
-            const formant = this.ctx.createBiquadFilter();
-            formant.type = "bandpass";
-            formant.frequency.setValueAtTime(420, at);
-            formant.frequency.linearRampToValueAtTime(900, at + Math.min(0.6, duration * 0.4));
-            formant.Q.setValueAtTime(1.4, at);
-            const air = this.ctx.createBiquadFilter();
-            air.type = "lowpass";
-            air.frequency.setValueAtTime(clampValue(cutoff * 2.2, 300, 9000), at);
-            formant.connect(air);
-            air.connect(this.host.out);
-            // 铜管气息：起音瞬间的气流噪声，让 formant 扫频不至于像纯锯齿波。
-            this.air(air, at, Math.min(0.45, duration * 0.4), gain * 0.16, "bandpass", 760, 0.9);
+            const at = this.startAt(start, 0.014);
+            const warmth = this.ctx.createBiquadFilter();
+            warmth.type = "peaking";
+            warmth.frequency.setValueAtTime(640, at);
+            warmth.Q.setValueAtTime(1.1, at);
+            warmth.gain.setValueAtTime(3.2, at);
 
-            const envelope = this.envelope(at, duration, gain, 0.32, 0.45);
-            envelope.connect(formant);
+            const bloom = this.ctx.createBiquadFilter();
+            bloom.type = "lowpass";
+            const peakCut = clampValue(cutoff * 2.1, 950, 3600);
+            bloom.frequency.setValueAtTime(260, at);
+            bloom.frequency.exponentialRampToValueAtTime(peakCut, at + Math.min(0.42, Math.max(0.1, duration * 0.36)));
+            bloom.frequency.exponentialRampToValueAtTime(Math.max(320, peakCut * 0.55), at + Math.max(0.15, duration));
+            bloom.Q.setValueAtTime(1.1, at);
 
-            const perNote = gain / Math.max(1, list.length);
+            warmth.connect(bloom);
+            bloom.connect(this.host.out);
+            this.air(bloom, at, Math.min(0.32, duration * 0.32), gain * 0.07, "bandpass", 820, 1.0);
+
+            const envelope = this.envelope(at, duration, gain, 0.24, 0.42, {}, warmth);
+
+            const perNote = 1 / Math.max(1, Math.sqrt(list.length) * 1.25);
             list.forEach((note, index) => {
+                const targetDetune = this.detune(index % 2 === 0 ? -4 : 4, 3);
                 const osc = this.osc(
                     "sawtooth",
                     note,
                     at,
-                    duration,
-                    this.detune(index % 2 === 0 ? -4 : 4, 5),
+                    duration + 0.04,
+                    targetDetune,
                 );
-                osc.frequency.setValueAtTime(midiToFreq(note - 2), at);
-                osc.frequency.linearRampToValueAtTime(midiToFreq(note), at + Math.min(0.35, duration * 0.3));
+                // 极轻微的嘴唇起音微抬（约 12 音分），不做整音滑音走调。
+                osc.detune.setValueAtTime(index % 2 === 0 ? -14 : -10, at);
+                osc.detune.linearRampToValueAtTime(targetDetune, at + 0.055);
                 const tone = this.ctx.createGain();
-                tone.gain.value = perNote * 0.8;
+                tone.gain.value = perNote * 0.72;
                 osc.connect(tone);
-                tone.connect(formant);
+                tone.connect(envelope);
             });
         }
 
-        /** 管风琴式持续音：整数谐波叠加，稳定无颤音，承担 pedal point。 */
+        /** 管风琴式持续音：整数谐波音栓叠加 + 柔和低通，稳定无颤音，承担 pedal point。 */
         organ(
             notes: number[],
             start: number,
@@ -435,31 +454,37 @@ namespace TrpgImmersiveMusicVoices {
         ): void {
             const list = notes.filter((note) => Number.isFinite(note));
             if (!list.length) return;
-            const out = this.ctx.createGain();
-            out.gain.value = gain / Math.max(1, list.length);
-            out.connect(this.host.out);
+            const filter = this.ctx.createBiquadFilter();
+            filter.type = "lowpass";
+            filter.frequency.setValueAtTime(2200, start);
+            filter.Q.setValueAtTime(0.5, start);
+            filter.connect(this.host.out);
+
             const envelope = this.envelope(
                 start,
                 duration,
-                1,
-                shape.legato ? release : 0.3,
+                gain,
+                shape.legato ? release : 0.26,
                 release,
                 { attack: shape.legato ? "equalPower" : "natural", release: shape.continuous ? "equalPower" : "exponential" },
+                filter,
             );
-            envelope.connect(out);
+
+            const perNote = 1 / Math.max(1, list.length);
             const harmonics = this.quality >= 2 ? [1, 2] : [1, 2, 3, 4];
+            const weights = [0.54, 0.26, 0.13, 0.07];
             list.forEach((note) => {
                 harmonics.forEach((harmonic, index) => {
-                    const osc = this.osc("sine", note + 12 * Math.log2(harmonic), start, duration, 0);
+                    const osc = this.osc("sine", note + 12 * Math.log2(harmonic), start, duration + 0.04, 0);
                     const level = this.ctx.createGain();
-                    level.gain.value = 0.55 / (index + 1);
+                    level.gain.value = perNote * (weights[index] ?? 0.1);
                     osc.connect(level);
                     level.connect(envelope);
                 });
             });
         }
 
-        /** 人声般的合唱垫：带通共振 + 缓慢颤音。 */
+        /** 人声般的合唱垫：双元音共振峰（Ah/Oo）+ 柔和泛音 + 慢速自然颤音。 */
         choir(
             notes: number[],
             start: number,
@@ -471,50 +496,80 @@ namespace TrpgImmersiveMusicVoices {
             if (this.quality >= 2) return;
             const list = notes.filter((note) => Number.isFinite(note));
             if (!list.length) return;
-            const at = this.startAt(start, 0.02);
-            const formant = this.ctx.createBiquadFilter();
-            formant.type = "bandpass";
-            formant.frequency.setValueAtTime(760, at);
-            formant.Q.setValueAtTime(1.1, at);
-            formant.connect(this.host.out);
-            // 合唱呼吸：长音下的低幅气流噪声，避免「一群人形正弦波」。
-            this.air(formant, at, Math.min(1.2, duration * 0.7), gain * 0.1, "bandpass", 640, 0.9);
+            const at = this.startAt(start, 0.018);
+
+            const mixOut = this.ctx.createGain();
+            mixOut.gain.value = 1;
+            const warmth = this.ctx.createBiquadFilter();
+            warmth.type = "lowpass";
+            warmth.frequency.setValueAtTime(2600, at);
+            mixOut.connect(warmth);
+            warmth.connect(this.host.out);
+
+            // 双共振峰并行：F1（460Hz 胸腔厚度）+ F2（1020Hz 元音明晰度）。
+            const formantA = this.ctx.createBiquadFilter();
+            formantA.type = "bandpass";
+            formantA.frequency.setValueAtTime(460, at);
+            formantA.Q.setValueAtTime(2.2, at);
+            const gainA = this.ctx.createGain();
+            gainA.gain.value = 0.82;
+            formantA.connect(gainA);
+            gainA.connect(mixOut);
+
+            const formantB = this.ctx.createBiquadFilter();
+            formantB.type = "bandpass";
+            formantB.frequency.setValueAtTime(1020, at);
+            formantB.Q.setValueAtTime(2.8, at);
+            const gainB = this.ctx.createGain();
+            gainB.gain.value = 0.42;
+            formantB.connect(gainB);
+            gainB.connect(mixOut);
+
+            const split = this.ctx.createGain();
+            split.gain.value = 1;
+            split.connect(formantA);
+            split.connect(formantB);
+
+            this.air(mixOut, at, Math.min(1.0, duration * 0.6), gain * 0.045, "bandpass", 680, 1.0);
             const envelope = this.envelope(
                 at,
                 duration,
                 gain,
-                shape.legato ? release : 0.8,
+                shape.legato ? release : 0.75,
                 release,
                 { attack: shape.legato ? "equalPower" : "natural", release: shape.continuous ? "equalPower" : "exponential" },
+                split,
             );
-            envelope.connect(formant);
-            const perNote = gain / Math.max(1, list.length);
+
+            const perNote = 1 / Math.max(1, Math.sqrt(list.length) * 1.15);
             list.forEach((note, index) => {
+                // 使用锯齿/三角提供足够谐波供共振峰塑形，不再拿无泛音纯正弦硬切带通。
                 const osc = this.osc(
-                    index % 2 === 0 ? "sine" : "triangle",
+                    index % 2 === 0 ? "sawtooth" : "triangle",
                     note,
                     at,
-                    duration,
-                    this.detune(index % 2 === 0 ? -9 : 9, 6),
+                    duration + 0.04,
+                    this.detune(index % 2 === 0 ? -7 : 7, 5),
                 );
                 const tone = this.ctx.createGain();
-                tone.gain.value = perNote * 0.7;
+                tone.gain.value = perNote * (index % 2 === 0 ? 0.52 : 0.65);
                 osc.connect(tone);
                 tone.connect(envelope);
                 if (this.quality <= 0) {
                     const vibrato = this.ctx.createOscillator();
-                    vibrato.frequency.value = 3.1 + index * 0.2;
+                    vibrato.frequency.value = 3.8 + (index % 3) * 0.22;
                     const depth = this.ctx.createGain();
-                    depth.gain.value = 10;
+                    depth.gain.setValueAtTime(0.0001, at);
+                    depth.gain.linearRampToValueAtTime(7.5, at + Math.min(0.7, duration * 0.45));
                     vibrato.connect(depth);
                     depth.connect(osc.detune);
                     vibrato.start(at);
-                    vibrato.stop(at + Math.max(0.1, duration));
+                    vibrato.stop(at + Math.max(0.1, duration + 0.04));
                 }
             });
         }
 
-        /** 低音：正弦 + 低通锯齿，短起音，负责和声根音与低频脉冲。 */
+        /** 低音：正弦根基 + 温暖三角泛音，严格经由低通输出，不漏干声。 */
         bass(
             note: number,
             start: number,
@@ -524,64 +579,95 @@ namespace TrpgImmersiveMusicVoices {
             shape: { legato?: boolean; continuous?: boolean } = {},
         ): void {
             if (!Number.isFinite(note)) return;
+            const safeNote = Math.max(28, note);
             const filter = this.ctx.createBiquadFilter();
             filter.type = "lowpass";
-            filter.frequency.setValueAtTime(320, start);
+            filter.frequency.setValueAtTime(280, start);
+            filter.Q.setValueAtTime(0.55, start);
             filter.connect(this.host.out);
             const envelope = this.envelope(
                 start,
                 duration,
                 gain,
-                shape.legato ? release : 0.08,
+                shape.legato ? release : 0.055,
                 release,
                 { attack: shape.legato ? "equalPower" : "natural", release: shape.continuous ? "equalPower" : "exponential" },
+                filter,
             );
-            envelope.connect(filter);
-            const sine = this.osc("sine", note, start, duration);
+            const sine = this.osc("sine", safeNote, start, duration + 0.04);
             const sub = this.ctx.createGain();
-            sub.gain.value = 0.75;
+            sub.gain.value = 0.72;
             sine.connect(sub);
             sub.connect(envelope);
             if (this.quality <= 1) {
-                const saw = this.osc("triangle", note, start, duration, 0);
-                const sawGain = this.ctx.createGain();
-                sawGain.gain.value = 0.28;
-                saw.connect(sawGain);
-                sawGain.connect(envelope);
+                const tri = this.osc("triangle", safeNote, start, duration + 0.04, 0);
+                const triGain = this.ctx.createGain();
+                triGain.gain.value = 0.28;
+                tri.connect(triGain);
+                triGain.connect(envelope);
             }
         }
 
-        /** 拨弦/木琴：短促、干脆，用于 ostinato 与日常档位主题。 */
+        /** 拨弦/竖琴：快速滤波衰减模拟弦乐拨奏泛音收束，温暖且清晰。 */
         pluck(note: number, start: number, gain: number): void {
             if (!Number.isFinite(note)) return;
-            const at = this.startAt(start, 0.008);
-            const osc = this.osc("triangle", note, at, 0.42, this.detune(0, 4));
+            const at = this.startAt(start, 0.006);
+            const freq = midiToFreq(note);
+            const filter = this.ctx.createBiquadFilter();
+            filter.type = "lowpass";
+            const bright = clampValue(freq * 6.5, 900, 5200);
+            const warm = clampValue(freq * 1.7, 360, 1400);
+            filter.frequency.setValueAtTime(bright, at);
+            filter.frequency.exponentialRampToValueAtTime(warm, at + 0.26);
+            filter.Q.setValueAtTime(0.7, at);
+
             const envelope = this.ctx.createGain();
             envelope.gain.setValueAtTime(0.0001, at);
-            envelope.gain.exponentialRampToValueAtTime(Math.max(0.0003, gain), at + 0.012);
-            envelope.gain.exponentialRampToValueAtTime(0.0001, at + 0.4);
-            osc.connect(envelope);
+            envelope.gain.linearRampToValueAtTime(Math.max(0.0003, gain), at + 0.008);
+            envelope.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain * 0.28), at + 0.16);
+            envelope.gain.exponentialRampToValueAtTime(0.0001, at + 0.68);
+            filter.connect(envelope);
             envelope.connect(this.host.out);
-            // 拨弦起音的短促点击，补足合成三角波缺失的瞬态。
-            this.air(envelope, at, 0.055, gain * 0.3, "bandpass", 3600, 0.7);
+
+            const body = this.osc("triangle", note, at, 0.72, this.detune(0, 3));
+            const bodyGain = this.ctx.createGain();
+            bodyGain.gain.value = 0.72;
+            body.connect(bodyGain);
+            bodyGain.connect(filter);
+
+            if (this.quality <= 1) {
+                const string = this.osc("sawtooth", note, at, 0.45, this.detune(4, 3));
+                const stringGain = this.ctx.createGain();
+                stringGain.gain.value = 0.28;
+                string.connect(stringGain);
+                stringGain.connect(filter);
+            }
+            // 极轻的拨片触弦瞬态，不再用刺耳白噪爆点。
+            this.air(filter, at, 0.032, 0.08, "bandpass", 2800, 1.1);
         }
 
-        /** 钟声：非整数倍频程 + 长衰减，用于 cue 钩子与留白。 */
+        /** 钟声/钢片琴：柔和泛音比例 + 轻高切，营造空灵余韵而非尖锐警报。 */
         bell(note: number, start: number, gain: number): void {
             if (this.quality >= 2 || !Number.isFinite(note)) return;
+            const filter = this.ctx.createBiquadFilter();
+            filter.type = "lowpass";
+            filter.frequency.setValueAtTime(4600, start);
+            filter.Q.setValueAtTime(0.5, start);
             const base = this.ctx.createGain();
             base.gain.value = gain;
-            base.connect(this.host.out);
+            base.connect(filter);
+            filter.connect(this.host.out);
             const partials: Array<{ ratio: number; level: number; decay: number }> = [
-                { ratio: 1, level: 1, decay: 2.6 },
-                { ratio: 2.76, level: 0.42, decay: 1.6 },
-                { ratio: 5.4, level: 0.18, decay: 0.9 },
+                { ratio: 1, level: 0.9, decay: 2.8 },
+                { ratio: 2.0, level: 0.24, decay: 1.9 },
+                { ratio: 2.756, level: 0.16, decay: 1.3 },
+                { ratio: 4.07, level: 0.06, decay: 0.75 },
             ];
             partials.forEach((partial) => {
-                const osc = this.osc("sine", note + 12 * Math.log2(partial.ratio), start, partial.decay, 0);
+                const osc = this.osc("sine", note + 12 * Math.log2(partial.ratio), start, partial.decay + 0.04, 0);
                 const envelope = this.ctx.createGain();
                 envelope.gain.setValueAtTime(0.0001, start);
-                envelope.gain.exponentialRampToValueAtTime(Math.max(0.0003, partial.level), start + 0.02);
+                envelope.gain.linearRampToValueAtTime(Math.max(0.0003, partial.level), start + 0.012);
                 envelope.gain.exponentialRampToValueAtTime(0.0001, start + partial.decay);
                 osc.connect(envelope);
                 envelope.connect(base);
@@ -591,14 +677,14 @@ namespace TrpgImmersiveMusicVoices {
         /** 定音鼓：下滑音高的低频正弦 + 低通噪声，撑起「心跳」。 */
         timpani(note: number, start: number, gain: number): void {
             if (!Number.isFinite(note)) return;
-            const low = note + 0;
+            const low = clampValue(note, 31, 55);
             const thump = this.osc("sine", low + 2, start, 1.4, 0);
             thump.frequency.setValueAtTime(midiToFreq(low + 2), start);
-            thump.frequency.exponentialRampToValueAtTime(midiToFreq(low), start + 0.22);
+            thump.frequency.exponentialRampToValueAtTime(midiToFreq(low), start + 0.18);
             const env = this.ctx.createGain();
             env.gain.setValueAtTime(0.0001, start);
-            env.gain.exponentialRampToValueAtTime(Math.max(0.0003, gain), start + 0.014);
-            env.gain.exponentialRampToValueAtTime(0.0001, start + 1.1);
+            env.gain.linearRampToValueAtTime(Math.max(0.0003, gain), start + 0.01);
+            env.gain.exponentialRampToValueAtTime(0.0001, start + 1.15);
             thump.connect(env);
             env.connect(this.host.out);
 
@@ -607,11 +693,11 @@ namespace TrpgImmersiveMusicVoices {
                 source.buffer = this.host.noise;
                 const filter = this.ctx.createBiquadFilter();
                 filter.type = "lowpass";
-                filter.frequency.value = 220;
+                filter.frequency.value = 210;
                 const noiseEnv = this.ctx.createGain();
                 noiseEnv.gain.setValueAtTime(0.0001, start);
-                noiseEnv.gain.exponentialRampToValueAtTime(Math.max(0.0003, gain * 0.45), start + 0.02);
-                noiseEnv.gain.exponentialRampToValueAtTime(0.0001, start + 0.3);
+                noiseEnv.gain.linearRampToValueAtTime(Math.max(0.0003, gain * 0.36), start + 0.014);
+                noiseEnv.gain.exponentialRampToValueAtTime(0.0001, start + 0.28);
                 source.connect(filter);
                 filter.connect(noiseEnv);
                 noiseEnv.connect(this.host.out);
@@ -620,16 +706,16 @@ namespace TrpgImmersiveMusicVoices {
             }
         }
 
-        /** 次低频轰鸣：只负责压迫感，不参与和声。 */
+        /** 次低频轰鸣：只负责压迫感，严格经由 90Hz 低通输出。 */
         sub(note: number, start: number, duration: number, gain: number): void {
             if (this.quality >= 2 || !Number.isFinite(note)) return;
+            const safeNote = clampValue(note - 12, 28, 52);
             const freq = this.ctx.createBiquadFilter();
             freq.type = "lowpass";
             freq.frequency.value = 90;
             freq.connect(this.host.out);
-            const envelope = this.envelope(start, duration, gain, 0.8, 0.8);
-            envelope.connect(freq);
-            const osc = this.osc("sine", note - 12, start, duration, 0);
+            const envelope = this.envelope(start, duration, gain, 0.8, 0.8, {}, freq);
+            const osc = this.osc("sine", safeNote, start, duration + 0.04, 0);
             osc.connect(envelope);
         }
 
@@ -677,7 +763,7 @@ namespace TrpgImmersiveMusicVoices {
         }
 
         /**
-         * 心跳：Lub-Dub 两下，音高从 62Hz 滑到 46Hz，身体感来自低通与短促的噪声。
+         * 心跳：Lub-Dub 两下，音高从 62Hz 滑到 44Hz，身体感来自低通与短促的噪声。
          * 与定音鼓的区别是它不占拍点重音，只负责「房间在呼吸」。
          */
         heartbeat(start: number, gain: number): void {
@@ -692,7 +778,7 @@ namespace TrpgImmersiveMusicVoices {
                 filter.frequency.value = 140;
                 const env = this.ctx.createGain();
                 env.gain.setValueAtTime(0.0001, at);
-                env.gain.exponentialRampToValueAtTime(Math.max(0.0003, level), at + 0.018);
+                env.gain.linearRampToValueAtTime(Math.max(0.0003, level), at + 0.014);
                 env.gain.exponentialRampToValueAtTime(0.0001, at + 0.26);
                 osc.connect(filter);
                 filter.connect(env);
@@ -718,7 +804,7 @@ namespace TrpgImmersiveMusicVoices {
             filter.Q.value = 9;
             const env = this.ctx.createGain();
             env.gain.setValueAtTime(0.0001, start);
-            env.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), start + 0.004);
+            env.gain.linearRampToValueAtTime(Math.max(0.0002, gain), start + 0.004);
             env.gain.exponentialRampToValueAtTime(0.0001, start + 0.07);
             source.connect(filter);
             filter.connect(env);
@@ -728,7 +814,7 @@ namespace TrpgImmersiveMusicVoices {
             const ping = this.osc("sine", 96, start, 0.06, 0);
             const pingEnv = this.ctx.createGain();
             pingEnv.gain.setValueAtTime(0.0001, start);
-            pingEnv.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain * 0.35), start + 0.004);
+            pingEnv.gain.linearRampToValueAtTime(Math.max(0.0002, gain * 0.35), start + 0.004);
             pingEnv.gain.exponentialRampToValueAtTime(0.0001, start + 0.06);
             ping.connect(pingEnv);
             pingEnv.connect(panner);
@@ -744,7 +830,7 @@ namespace TrpgImmersiveMusicVoices {
             source.playbackRate.value = 0.85 + this.host.random() * 0.3;
             const filter = this.ctx.createBiquadFilter();
             filter.type = "lowpass";
-            filter.frequency.value = clampValue(cutoff * 0.9, 200, 5000);
+            filter.frequency.value = clampValue(cutoff * 0.9, 200, 4200);
             const env = this.ctx.createGain();
             const safe = Math.max(0.4, duration);
             env.gain.setValueAtTime(0.0001, start);
@@ -791,7 +877,7 @@ namespace TrpgImmersiveMusicVoices {
             source.stop(start + safe + 0.1);
         }
 
-        /** FM 钟：非整数比率调制器给铃音一层金属泛音，用于点缀与留白后的第一声。 */
+        /** FM 钟：克制的非整数比率调制器给铃音一层玻璃泛音，用于点缀与留白后的第一声。 */
         fmBell(note: number, start: number, gain: number): void {
             if (this.quality >= 1 || !Number.isFinite(note)) return;
             const freq = midiToFreq(note);
@@ -800,22 +886,22 @@ namespace TrpgImmersiveMusicVoices {
             carrier.frequency.value = freq;
             const modulator = this.ctx.createOscillator();
             modulator.type = "sine";
-            modulator.frequency.value = freq * 3.5;
+            modulator.frequency.value = freq * 2.756;
             const index = this.ctx.createGain();
-            index.gain.setValueAtTime(Math.max(0.0003, freq * 3.2), start);
-            index.gain.exponentialRampToValueAtTime(Math.max(0.0003, freq * 0.25), start + 1.4);
+            index.gain.setValueAtTime(Math.max(0.0003, freq * 1.05), start);
+            index.gain.exponentialRampToValueAtTime(Math.max(0.0003, freq * 0.08), start + 1.1);
             modulator.connect(index);
             index.connect(carrier.frequency);
             const env = this.ctx.createGain();
             env.gain.setValueAtTime(0.0001, start);
-            env.gain.exponentialRampToValueAtTime(Math.max(0.0003, gain), start + 0.01);
-            env.gain.exponentialRampToValueAtTime(0.0001, start + 2.4);
+            env.gain.linearRampToValueAtTime(Math.max(0.0003, gain), start + 0.012);
+            env.gain.exponentialRampToValueAtTime(0.0001, start + 2.3);
             carrier.connect(env);
             env.connect(this.host.out);
             carrier.start(start);
-            carrier.stop(start + 2.5);
+            carrier.stop(start + 2.4);
             modulator.start(start);
-            modulator.stop(start + 2.5);
+            modulator.stop(start + 2.4);
         }
     }
 }

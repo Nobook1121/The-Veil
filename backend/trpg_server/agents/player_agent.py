@@ -27,6 +27,7 @@ from trpg_server.agents.ruleset_knowledge import RulesetKnowledgeStore, search_r
 from trpg_server.agents.runtime import run_agent_completion
 from trpg_server.agents.tools import default_tool_registry
 from trpg_server.ai_capabilities import chat_completions_endpoint
+from trpg_server.ai_platform_config import LOCAL_PLACEHOLDER_API_KEY
 from trpg_server.ai_platform_resolver import CAPABILITY_CHAT
 from trpg_server.json_store import read_json
 from trpg_server.routes.chat_helpers import (
@@ -201,7 +202,7 @@ def run_player_turn(
     if not base_url:
         return {"ok": False, "error": "AI platform config is incomplete"}
     if not api_key and platform_id == "lmstudio":
-        api_key = "lm-studio"
+        api_key = LOCAL_PLACEHOLDER_API_KEY
     elif not api_key:
         return {"ok": False, "error": "AI platform config is incomplete"}
 

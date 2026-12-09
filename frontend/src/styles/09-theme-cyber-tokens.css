@@ -228,6 +228,68 @@ body.theme-cyber-2 .theme-cyber-frame {
     right: 3px;
 }
 
+/* —— 高级版取景框遥测微标与闪烁录制点 —— */
+body.theme-cyber-2:not(.theme-fx-simplified) .cyber-frame-corner {
+    width: 28px;
+    height: 28px;
+    border-color: rgba(94, 240, 200, 0.62);
+    box-shadow: 0 0 14px rgba(94, 240, 200, 0.24);
+}
+
+.cyber-frame-telemetry {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px;
+    font-family: var(--theme-font-family-mono);
+    font-size: 8.5px;
+    letter-spacing: 0.24em;
+    color: rgba(152, 238, 218, 0.72);
+    text-shadow: 0 0 10px rgba(0, 0, 0, 0.95);
+    white-space: nowrap;
+    pointer-events: none;
+}
+
+.cyber-frame-telemetry.top {
+    top: -1px;
+}
+
+.cyber-frame-telemetry.bottom {
+    bottom: -1px;
+    font-size: 7.5px;
+    color: rgba(126, 182, 255, 0.58);
+}
+
+.cyber-rec-dot {
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--cyber-amber);
+    box-shadow: 0 0 8px rgba(242, 180, 71, 0.85);
+    animation: cyberRecBlink 2.2s ease-in-out infinite;
+}
+
+@keyframes cyberRecBlink {
+    0%, 100% {
+        opacity: 0.95;
+        transform: scale(1);
+    }
+    50% {
+        opacity: 0.22;
+        transform: scale(0.75);
+    }
+}
+
+@media (max-width: 960px) {
+    .cyber-frame-telemetry {
+        display: none;
+    }
+}
+
 /* —— 主内容区透出背景，使数据雨与 HUD 在面板之间可见 —— */
 body.theme-cyber-2 .chat-history,
 body.theme-cyber-2 .character-workspace,
@@ -261,6 +323,27 @@ body.theme-cyber-2 .page-kicker,
 body.theme-cyber-2 .character-kicker,
 body.theme-cyber-2 .sidebar-title::after {
     font-family: var(--theme-font-family-mono);
+}
+
+/* —— 高级版标题冷光全息扫光 —— */
+body.theme-cyber-2:not(.theme-fx-simplified) .page-command-header h2,
+body.theme-cyber-2:not(.theme-fx-simplified) .character-command-header h2 {
+    background-image: linear-gradient(100deg, #eafdf7 0%, #92ffe5 28%, #9cc4ff 56%, #eafdf7 100%);
+    background-size: 220% auto;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: cyberHeadingSweep 11s linear infinite;
+    filter: drop-shadow(0 0 18px rgba(94, 240, 200, 0.22));
+}
+
+@keyframes cyberHeadingSweep {
+    from {
+        background-position: 0% center;
+    }
+    to {
+        background-position: 220% center;
+    }
 }
 
 /* —— 降低动态效果 / 关闭沉浸特效时的降级 —— */

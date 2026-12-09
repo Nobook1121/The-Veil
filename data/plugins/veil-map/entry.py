@@ -3399,7 +3399,12 @@ def _safe_background(value: Any) -> str | None:
         return ""
     if len(text) > 2048:
         return None
-    if text.startswith(("/", "http://", "https://", "data:image/")):
+    low = text.lower()
+    if low.startswith("//"):
+        return None
+    if text.startswith("/") or low.startswith("https://"):
+        return text
+    if re.match(r"^data:image/(?:png|jpe?g|webp|gif);base64,[a-z0-9+/=\s]+$", low):
         return text
     return None
 
@@ -3435,6 +3440,29 @@ def _apply_combat_cost(
         abs(int(target_cell_y) - from_row),
     )
     cost = cells * FEET_PER_CELL
+    ruleset_obj = None
+    room_info_cached: dict[str, Any] | None = None
+    try:
+        from trpg_server.combat.registry import get_ruleset
+        from trpg_server.room_rules import load_room_info
+
+        ruleset_obj = get_ruleset(str(combat.get("ruleset") or ""))
+        room_info_cached = load_room_info(room_dir)
+        dist_hook = getattr(ruleset_obj, "distance_feet", None)
+        if callable(dist_hook):
+            cost = max(
+                0,
+                int(
+                    dist_hook(
+                        (from_col, from_row),
+                        (int(target_cell_x), int(target_cell_y)),
+                        feet_per_cell=FEET_PER_CELL,
+                        room_info=room_info_cached,
+                    )
+                ),
+            )
+    except Exception:  # noqa: BLE001 - 规则集测距钩子不可用时回退 Chebyshev
+        logger.debug("veil_map_distance_feet_hook_fallback", exc_info=True)
     if cost <= 0:
         return True, "", ""
     budget = combatant.get("budget")
@@ -3465,6 +3493,61 @@ def _apply_combat_cost(
             "scene_id": str(scene_store.active_scene_id(room_dir) or map_state.get("scene_id") or ""),
             "cell": {"x": int(target_cell_x), "y": int(target_cell_y)},
         }
+        try:
+            if ruleset_obj is None:
+                from trpg_server.combat.registry import get_ruleset
+
+                ruleset_obj = get_ruleset(str(combat.get("ruleset") or ""))
+            moved_hook = getattr(ruleset_obj, "on_combatant_moved", None)
+            if callable(moved_hook):
+                fog = map_state.get("fog") if isinstance(map_state.get("fog"), dict) else {}
+                visible_ids: set[str] | None = None
+                if fog.get("enabled") and str(token.get("kind") or "") == "pc":
+                    obs_view, _fog_p, _vis = _observer_scope(
+                        map_state, Path(room_dir), str(token.get("owner_user_id") or ""), False
+                    )
+                    visible_ids = {
+                        str(item.get("id") or "")
+                        for item in (obs_view.get("tokens") or [])
+                        if isinstance(item, dict) and item.get("id")
+                    }
+                pos_map: dict[str, tuple[int, int]] = {}
+                for t_item in map_state.get("tokens") or []:
+                    if not isinstance(t_item, dict):
+                        continue
+                    if t_item.get("hidden"):
+                        continue
+                    if visible_ids is not None and str(t_item.get("id") or "") not in visible_ids:
+                        continue
+                    tc, tr = _cell_of(t_item, grid, offset_x, offset_y)
+                    if str(t_item.get("id") or "") == str(token.get("id") or ""):
+                        tc, tr = int(target_cell_x), int(target_cell_y)
+                    for k_name in (t_item.get("combatant_name"), t_item.get("combatant"), t_item.get("name")):
+                        ks = str(k_name or "").strip()
+                        if ks:
+                            pos_map[ks] = (tc, tr)
+                            pos_map[ks.casefold()] = (tc, tr)
+                try:
+                    moved_hook(
+                        combat,
+                        name,
+                        (from_col, from_row),
+                        (int(target_cell_x), int(target_cell_y)),
+                        pos_map,
+                        feet_per_cell=FEET_PER_CELL,
+                        room_info=room_info_cached,
+                    )
+                except TypeError:
+                    moved_hook(
+                        combat,
+                        name,
+                        (from_col, from_row),
+                        (int(target_cell_x), int(target_cell_y)),
+                        pos_map,
+                        feet_per_cell=FEET_PER_CELL,
+                    )
+        except Exception:  # noqa: BLE001 - 借机攻击检测失败不阻断移动
+            logger.debug("veil_map_on_combatant_moved_failed", exc_info=True)
         save_combat(
             SimpleNamespace(
                 room_dir=room_dir,
@@ -5001,6 +5084,26 @@ def _move_token_agent(
 
         distance = max(abs(to_cell_x - from_cell_x), abs(to_cell_y - from_cell_y))
         cost_ft = distance * FEET_PER_CELL if combat_active else 0
+        if combat_active:
+            try:
+                from trpg_server.combat.registry import get_ruleset
+
+                _rs = get_ruleset(str(combat.get("ruleset") or ""))
+                _dh = getattr(_rs, "distance_feet", None)
+                if callable(_dh):
+                    cost_ft = max(
+                        0,
+                        int(
+                            _dh(
+                                (from_cell_x, from_cell_y),
+                                (to_cell_x, to_cell_y),
+                                feet_per_cell=FEET_PER_CELL,
+                                room_info=info,
+                            )
+                        ),
+                    )
+            except Exception:  # noqa: BLE001
+                pass
         _set_token_cell(token, to_cell_x, to_cell_y, 0.0, 0.0, grid, offset_x, offset_y)
         state = _save_map(
             room_dir,
@@ -5929,6 +6032,44 @@ class _MapService:
         except Exception:  # noqa: BLE001
             logger.warning("veil_map_list_scenes_failed", exc_info=True)
             return {"ok": False, "code": "map.scene_unavailable", "error": "读取场景目录失败。", "scenes": []}
+
+    def token_positions(
+        self,
+        room_dir: Any,
+        *,
+        viewer_user_id: str | None = None,
+        manager: bool = False,
+    ) -> dict[str, tuple[int, int]]:
+        """返回可见棋子的格坐标映射（给 dnd5e 测距与近战威胁判定使用）。"""
+        try:
+            rdir = Path(room_dir)
+            state = _load_map(rdir)
+        except Exception:  # noqa: BLE001
+            return {}
+        if not isinstance(state, dict):
+            return {}
+        if manager:
+            tokens = state.get("tokens") or []
+        else:
+            view, _fog, _vis = _observer_scope(state, Path(room_dir), str(viewer_user_id or ""), False)
+            tokens = [
+                tok
+                for tok in (view.get("tokens") or [])
+                if isinstance(tok, dict) and not tok.get("hidden")
+            ]
+        grid, offset_x, offset_y = _grid_of(state)
+        out: dict[str, tuple[int, int]] = {}
+        for tok in tokens:
+            if not isinstance(tok, dict):
+                continue
+            cx, cy = _cell_of(tok, grid, offset_x, offset_y)
+            coord = (int(cx), int(cy))
+            for key in (tok.get("combatant_name"), tok.get("combatant"), tok.get("name")):
+                text = str(key or "").strip()
+                if text:
+                    out[text] = coord
+                    out[text.casefold()] = coord
+        return out
 
     def broadcast_state(self, room_id, state) -> dict[str, Any]:
         """把（已切换的）地图状态按观察者裁剪广播给房间（AI 工具切场景后复用）。

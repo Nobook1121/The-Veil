@@ -291,7 +291,7 @@ def _roll_dice(dice: str, rng: Callable[[], float]) -> tuple[list[int], int]:
     """按骰式掷骰：返回 ``([每颗点数], 合计)``。"""
     count, sides, modifier = parse_dice(dice)
     if sides == 0:
-        return [], count + modifier
+        return [], modifier
     rolls = [1 + int(rng() * sides) for _ in range(count)]
     return rolls, sum(rolls) + modifier
 

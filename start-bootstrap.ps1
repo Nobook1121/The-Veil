@@ -204,7 +204,12 @@ function Test-InstallerFile([string]$Path) {
         } finally {
             $stream.Close()
         }
-        return ($header[0] -eq 0x4D -and $header[1] -eq 0x5A)
+        if (-not ($header[0] -eq 0x4D -and $header[1] -eq 0x5A)) { return $false }
+        $sig = Get-AuthenticodeSignature -FilePath $Path
+        if ($null -eq $sig -or $sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) {
+            return $false
+        }
+        return ($sig.SignerCertificate.Subject -match 'Python Software Foundation')
     } catch {
         return $false
     }
@@ -221,25 +226,31 @@ function Install-Python {
     if (Find-Python) { return $true }
 
     # winget 不可用或失败：改用安装包，仅当前用户安装，不需要管理员权限。
-    $target = Join-Path $env:TEMP 'the-veil-python-setup.exe'
-    foreach ($url in Get-PythonInstallerUrls) {
-        Write-Note "正在下载 Python 安装包（约 25MB）：$url"
-        try {
-            Invoke-WebRequest -Uri $url -OutFile $target -UseBasicParsing -TimeoutSec 600
-        } catch {
-            Write-Warn '这个下载源不可用，换一个再试 ...'
-            continue
+    $tempDir = Join-Path $env:TEMP ('the-veil-py-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+    $target = Join-Path $tempDir 'python-setup.exe'
+    try {
+        foreach ($url in Get-PythonInstallerUrls) {
+            Write-Note "正在下载 Python 安装包（约 25MB）：$url"
+            try {
+                Invoke-WebRequest -Uri $url -OutFile $target -UseBasicParsing -TimeoutSec 600
+            } catch {
+                Write-Warn '这个下载源不可用，换一个再试 ...'
+                continue
+            }
+            if (-not (Test-InstallerFile $target)) {
+                Write-Warn '下载到的文件不是有效的安装包，换一个下载源再试 ...'
+                continue
+            }
+            Write-Note '正在静默安装 Python（仅当前用户）...'
+            Start-Process -FilePath $target -Wait -ArgumentList @(
+                '/quiet', 'InstallAllUsers=0', 'PrependPath=1',
+                'Include_pip=1', 'Include_launcher=1', 'Include_test=0'
+            )
+            if (Find-Python) { return $true }
         }
-        if (-not (Test-InstallerFile $target)) {
-            Write-Warn '下载到的文件不是有效的安装包，换一个下载源再试 ...'
-            continue
-        }
-        Write-Note '正在静默安装 Python（仅当前用户）...'
-        Start-Process -FilePath $target -Wait -ArgumentList @(
-            '/quiet', 'InstallAllUsers=0', 'PrependPath=1',
-            'Include_pip=1', 'Include_launcher=1', 'Include_test=0'
-        )
-        if (Find-Python) { return $true }
+    } finally {
+        Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue
     }
     return $false
 }
@@ -575,7 +586,7 @@ function Test-PythonPackage([string]$Name) {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        & $VenvPython -c "import importlib.util; raise SystemExit(0 if importlib.util.find_spec('$Name') else 1)" 2>$null
+        & $VenvPython -c 'import importlib.util, sys; raise SystemExit(0 if importlib.util.find_spec(sys.argv[1]) else 1)' $Name 2>$null
         return ($LASTEXITCODE -eq 0)
     } catch {
         return $false
@@ -664,16 +675,22 @@ function Ensure-Frontend {
         Write-Warn '没有可用的 Node.js，已跳过前端构建。页面可能显示空白，建议改用包含 dist/ 的发布包。'
         return
     }
+    $hasLock = Test-Path (Join-Path $Root 'package-lock.json')
+    $npmCmd = if ($hasLock) { 'ci' } else { 'install' }
     if ($DryRun) {
-        Write-Note '（DryRun）将执行 npm install 与 npm run build:frontend'
+        Write-Note "（DryRun）将执行 npm $npmCmd 与 npm run build:frontend"
         return
     }
 
     Write-Note '正在安装前端依赖并构建页面（首次可能需要几分钟）...'
     Push-Location $Root
     try {
-        & $npm.Source install
-        & $npm.Source run build:frontend
+        & $npm.Source $npmCmd
+        if ($LASTEXITCODE -eq 0) {
+            & $npm.Source run build:frontend
+        } else {
+            Write-Warn "npm $npmCmd 失败（退出码 $LASTEXITCODE），已跳过前端构建"
+        }
     } finally {
         Pop-Location
     }

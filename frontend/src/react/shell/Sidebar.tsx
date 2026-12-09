@@ -66,49 +66,92 @@ function NavGroupSection({ group }: { group: NavGroup }) {
 
 export function Sidebar() {
     return (
-        <div className="col-2 sidebar-expanded" id="sidebar">
-            <div className="d-flex flex-column h-100 p-3">
-                <div className="sidebar-header">
-                    <h2 className="sidebar-title" data-i18n="app.title">
-                        帷幕
-                    </h2>
+        <>
+            <header className="mobile-app-bar" id="mobileAppBar" aria-label="移动端导航栏" data-i18n-aria-label="nav.mobile_bar">
+                <button
+                    type="button"
+                    className="mobile-app-bar-btn"
+                    id="mobileMenuToggle"
+                    aria-controls="sidebar"
+                    aria-expanded="false"
+                    aria-label="打开导航菜单"
+                    title="打开导航菜单"
+                    data-i18n-aria-label="nav.open_menu"
+                    data-i18n-title="nav.open_menu"
+                >
+                    <i className="fa fa-bars" aria-hidden="true" />
+                </button>
+                <div className="mobile-app-bar-title" id="mobileBarTitle" data-i18n="app.title">
+                    帷幕
+                </div>
+                <div className="mobile-app-bar-actions" id="mobileBarActions">
                     <button
                         type="button"
-                        className="sidebar-toggle"
-                        id="sidebarToggle"
-                        title="收起侧边栏"
-                        aria-label="收起侧边栏"
-                        data-i18n-title="nav.collapse_sidebar"
-                        data-i18n-aria-label="nav.collapse_sidebar"
-                        aria-expanded="true"
+                        className="mobile-app-bar-btn"
+                        id="mobileMembersToggle"
+                        aria-controls="homeRoomMembers"
+                        aria-expanded="false"
+                        aria-label="房间成员"
+                        title="房间成员"
+                        data-i18n-aria-label="nav.room_members"
+                        data-i18n-title="nav.room_members"
                     >
-                        <i className="fa fa-angle-double-left" aria-hidden="true" />
+                        <i className="fa fa-users" aria-hidden="true" />
                     </button>
                 </div>
-                <ul className="nav flex-column mt-4">
-                    {primaryLinks.map((link) => (
-                        <li className="nav-item" key={link.href}>
-                            <NavLink {...link} />
-                        </li>
-                    ))}
-                    {groupedLinks.map((group) => (
-                        <NavGroupSection key={group.label} group={group} />
-                    ))}
-                    <li className="nav-item" data-admin-only="true">
-                        <NavLink {...settingsLink} />
-                    </li>
-                </ul>
-                <div className="user-info mt-auto" id="userInfo" role="button" tabIndex={0} aria-label="打开用户设置" data-i18n-aria-label="nav.open_user_settings">
-                    <div className="user-avatar" id="userAvatar">
-                        <img src="https://via.placeholder.com/40" alt="用户头像" data-i18n-alt="nav.user_avatar" width="40" height="40" />
+            </header>
+            <div className="mobile-sidebar-backdrop" id="mobileSidebarBackdrop" aria-hidden="true" />
+            <div className="col-2 sidebar-expanded" id="sidebar">
+                <div className="d-flex flex-column h-100 p-3">
+                    <div className="sidebar-header">
+                        <h2 className="sidebar-title" data-i18n="app.title">
+                            帷幕
+                        </h2>
+                        <button
+                            type="button"
+                            className="sidebar-toggle"
+                            id="sidebarToggle"
+                            title="收起侧边栏"
+                            aria-label="收起侧边栏"
+                            data-i18n-title="nav.collapse_sidebar"
+                            data-i18n-aria-label="nav.collapse_sidebar"
+                            aria-expanded="true"
+                        >
+                            <i className="fa fa-angle-double-left" aria-hidden="true" />
+                        </button>
                     </div>
-                    <div className="user-details">
-                        <div className="user-name" id="userName" data-i18n="auth.status.guest">
-                            未登录
+                    <ul className="nav flex-column mt-4">
+                        {primaryLinks.map((link) => (
+                            <li className="nav-item" key={link.href}>
+                                <NavLink {...link} />
+                            </li>
+                        ))}
+                        {groupedLinks.map((group) => (
+                            <NavGroupSection key={group.label} group={group} />
+                        ))}
+                        <li className="nav-item" data-admin-only="true">
+                            <NavLink {...settingsLink} />
+                        </li>
+                    </ul>
+                    <div className="sidebar-plugin-actions" id="sidebarPluginActions" aria-label="插件快捷入口" data-i18n-aria-label="nav.plugin_actions" />
+                    <div className="user-info mt-auto" id="userInfo" role="button" tabIndex={0} aria-label="打开用户设置" data-i18n-aria-label="nav.open_user_settings">
+                        <div className="user-avatar" id="userAvatar">
+                            <img
+                                src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='20' fill='%23334155'/%3E%3Ccircle cx='20' cy='15' r='7' fill='%23cbd5e1'/%3E%3Cpath d='M8 35c2.2-6.6 7-10 12-10s9.8 3.4 12 10' fill='%23cbd5e1'/%3E%3C/svg%3E"
+                                alt="用户头像"
+                                data-i18n-alt="nav.user_avatar"
+                                width="40"
+                                height="40"
+                            />
+                        </div>
+                        <div className="user-details">
+                            <div className="user-name" id="userName" data-i18n="auth.status.guest">
+                                未登录
+                            </div>
                         </div>
                     </div>
                 </div>
             </div>
-        </div>
+        </>
     );
 }

@@ -1,0 +1,281 @@
+/* ==========================================================================
+   陀螺仪体感投骰子插件样式（data/plugins/motion-dice）
+   ========================================================================== */
+
+.motion-dice-composer-btn {
+    flex: 0 0 auto;
+    padding-inline: 0.65rem;
+    position: relative;
+}
+
+.motion-dice-composer-btn.is-armed {
+    color: var(--theme-accent-primary, #d8b56d);
+    border-color: color-mix(in srgb, var(--theme-accent-primary, #d8b56d) 65%, transparent);
+    background: color-mix(in srgb, var(--theme-accent-primary, #d8b56d) 16%, transparent);
+}
+
+.motion-dice-composer-btn.is-armed::after,
+.md-dot-live {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #4cd97b;
+    box-shadow: 0 0 0 2px rgba(76, 217, 123, 0.28);
+}
+
+.motion-dice-composer-btn.is-armed::after {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+}
+
+/* 设置弹窗（直接挂在 body 下，确保在房间与骰娘模式之上都可见） */
+.md-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1300;
+    background: rgba(6, 9, 13, 0.56);
+    backdrop-filter: blur(4px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: calc(14px + env(safe-area-inset-top, 0px)) 14px calc(14px + env(safe-area-inset-bottom, 0px));
+    box-sizing: border-box;
+}
+
+.md-backdrop[hidden] {
+    display: none !important;
+}
+
+.md-dialog {
+    width: min(440px, 100%);
+    max-height: calc(100dvh - 28px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    display: flex;
+    flex-direction: column;
+    border-radius: 18px;
+    background: color-mix(in srgb, var(--theme-bg-panel, #161b22) 96%, #000 4%);
+    border: 1px solid var(--theme-border-subtle, rgba(255, 255, 255, 0.14));
+    box-shadow: 0 22px 56px rgba(0, 0, 0, 0.55);
+    color: var(--theme-text-primary, #f2ede2);
+    overflow: hidden;
+}
+
+.md-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--theme-border-subtle, rgba(255, 255, 255, 0.1));
+}
+
+.md-header h3 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.md-close {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    border: 1px solid var(--theme-border-subtle, rgba(255, 255, 255, 0.14));
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.md-body {
+    padding: 14px 16px 18px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.md-card {
+    padding: 12px;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--theme-bg-panel-muted, rgba(255, 255, 255, 0.05)) 85%, transparent);
+    border: 1px solid var(--theme-border-subtle, rgba(255, 255, 255, 0.1));
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.md-card-title {
+    margin: 0;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--theme-accent-primary, #d8b56d);
+}
+
+.md-status-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.md-status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.md-status-badge.is-active {
+    background: rgba(76, 217, 123, 0.16);
+    color: #5ce088;
+}
+
+.md-status-badge.is-warn {
+    background: rgba(255, 209, 102, 0.16);
+    color: #ffd166;
+}
+
+.md-warning {
+    padding: 9px 11px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 209, 102, 0.42);
+    background: rgba(255, 209, 102, 0.1);
+    color: var(--theme-text-primary, #f5efe3);
+    font-size: 0.76rem;
+    line-height: 1.5;
+}
+
+.md-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 0.84rem;
+}
+
+.md-row small {
+    display: block;
+    font-size: 0.72rem;
+    color: var(--theme-text-muted, rgba(242, 237, 226, 0.65));
+    line-height: 1.4;
+}
+
+.md-row input[type="range"] {
+    flex: 1 1 120px;
+    accent-color: var(--theme-accent-primary, #d8b56d);
+}
+
+.md-row input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 18px;
+    accent-color: var(--theme-accent-primary, #d8b56d);
+    cursor: pointer;
+}
+
+.md-btn-primary {
+    min-height: 40px;
+    padding: 7px 14px;
+    border: none;
+    border-radius: 10px;
+    background: var(--theme-accent-primary, #d8b56d);
+    color: #161410;
+    font-size: 0.86rem;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+}
+
+.md-btn-secondary {
+    min-height: 36px;
+    padding: 6px 10px;
+    border-radius: 10px;
+    border: 1px solid var(--theme-border-subtle, rgba(255, 255, 255, 0.16));
+    background: rgba(255, 255, 255, 0.06);
+    color: inherit;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    flex: 1 1 0;
+}
+
+.md-btn-secondary:hover {
+    background: rgba(255, 255, 255, 0.14);
+}
+
+.md-sim-row {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+/* 实时传感器仪表条 */
+.md-meter-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    font-size: 0.74rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.md-meter-bar {
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    overflow: hidden;
+    margin-top: 4px;
+}
+
+.md-meter-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: var(--theme-accent-primary, #d8b56d);
+    transition: width 0.08s linear;
+}
+
+/* 触发瞬间的轻提示胶囊 */
+.md-toast {
+    position: fixed;
+    left: 50%;
+    top: calc(64px + env(safe-area-inset-top, 0px));
+    transform: translateX(-50%) translateY(-8px);
+    z-index: 1350;
+    padding: 7px 14px;
+    border-radius: 999px;
+    background: rgba(14, 18, 24, 0.88);
+    border: 1px solid color-mix(in srgb, var(--theme-accent-primary, #d8b56d) 65%, transparent);
+    color: #fff;
+    font-size: 0.82rem;
+    font-weight: 700;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.md-toast.is-show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+}

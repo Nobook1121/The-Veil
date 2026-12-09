@@ -16,6 +16,7 @@ from typing import Any, Mapping
 import requests
 from flask import Blueprint, current_app, request, session
 from trpg_server.ai_capabilities import chat_completions_endpoint
+from trpg_server.ai_platform_config import LOCAL_PLACEHOLDER_API_KEY
 from trpg_server.ai_platform_resolver import (
     CAPABILITY_CHAT,
     mark_platform_failure,
@@ -428,7 +429,7 @@ def _build_platform_request_state(
     if not base_url:
         return None
     if not api_key and platform_id == "lmstudio":
-        api_key = "lm-studio"
+        api_key = LOCAL_PLACEHOLDER_API_KEY
     elif not api_key:
         return None
 
@@ -624,7 +625,7 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
             )
 
         if not api_key and selected_platform == "lmstudio":
-            api_key = "lm-studio"
+            api_key = LOCAL_PLACEHOLDER_API_KEY
         elif not api_key:
             return error_response(
                 "AI platform config is incomplete",
@@ -1757,9 +1758,32 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
                     "prompt_segments": prompt_segments,
                 },
             )
+            cached_content = str(cached_result["content"])
+            cached_voice: dict[str, object] | None = None
+            try:
+                cached_scenario = room_snapshot.get("scenario") if isinstance(room_snapshot, dict) else None
+                cached_scene = room_snapshot.get("scene") if isinstance(room_snapshot, dict) else None
+                cached_clock = state_for_cache.get("clock") if isinstance(state_for_cache, dict) else {}
+                cached_voice_turn = prepare_voice(
+                    cached_content,
+                    room_id=str(room_id or ""),
+                    room_dir=agent_context.room_dir,
+                    house_rules=house_rules,
+                    scenario=cached_scenario if isinstance(cached_scenario, dict) else None,
+                    scene=cached_scene if isinstance(cached_scene, dict) else None,
+                    message_id=str(ai_request_id or ""),
+                    turn=int((cached_clock or {}).get("turn") or 0) if isinstance(cached_clock, dict) else 0,
+                    config_dir=current_app.config.get("CONFIG_DIR"),
+                )
+                if cached_voice_turn.get("content"):
+                    cached_content = str(cached_voice_turn["content"])
+                if isinstance(cached_voice_turn.get("voice"), dict):
+                    cached_voice = cached_voice_turn["voice"]
+            except Exception:  # noqa: BLE001 - 配音解析绝不能阻塞缓存命中回复
+                logger.exception("cached voice prepare failed room=%s", room_id)
             return success_response(
                 message=None,
-                content=cached_result["content"],
+                content=cached_content,
                 token_count=cached_result.get("token_count"),
                 prompt_tokens=0,
                 completion_tokens=0,
@@ -1769,6 +1793,7 @@ def run_turn(message_data, *, prefix_cache, exact_cache, semantic_cache):
                 prefix_cache_hit=True,
                 knowledge_usage=cached_knowledge_usage,
                 structured_output=cached_result.get("structured_output"),
+                voice=cached_voice,
             )
         request_data = {
             "messages": prompt_layers.messages,

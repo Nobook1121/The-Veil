@@ -7,6 +7,7 @@ from trpg_server.agents.ai_request import build_request_payload
 from trpg_server.agents.config import load_ai_runtime_config
 from trpg_server.agents.http_retry import post_with_retry
 from trpg_server.ai_capabilities import chat_completions_endpoint
+from trpg_server.ai_platform_config import LOCAL_PLACEHOLDER_API_KEY
 from trpg_server.ai_platform_resolver import (
     CAPABILITY_SCENARIO,
     mark_platform_failure,
@@ -62,7 +63,7 @@ def summarize_scenario_module():
                 mark_platform_failure(selected_platform, CAPABILITY_SCENARIO)
                 continue
             if not api_key and selected_platform == "lmstudio":
-                api_key = "lm-studio"
+                api_key = LOCAL_PLACEHOLDER_API_KEY
             elif not api_key:
                 mark_platform_failure(selected_platform, CAPABILITY_SCENARIO)
                 continue

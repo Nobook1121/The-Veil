@@ -71,6 +71,11 @@ def main() -> int:
 
     pending = Path(args.pending)
     log_path = ROOT / "data/runtime/update/apply.log"
+    update_root = (ROOT / "data/runtime/update").resolve()
+    pending_resolved = pending.resolve()
+    if pending.is_symlink() or not pending_resolved.is_relative_to(update_root):
+        log(f"拒绝超出更新目录范围的 pending 路径：{pending}", log_path)
+        return 1
     log(f"等待主进程退出（pid={args.parent_pid}）", log_path)
     if not wait_for_exit(args.parent_pid):
         log("主进程未在 180 秒内退出，放弃本次替换（pending 保留）", log_path)

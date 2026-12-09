@@ -6,6 +6,7 @@ interface BootstrapModalInstance {
 interface BootstrapModalConstructor {
     new(element: Element, options?: { backdrop?: boolean | "static" }): BootstrapModalInstance;
     getInstance(element: Element | null): BootstrapModalInstance | null;
+    getOrCreateInstance(element: Element, options?: { backdrop?: boolean | "static" }): BootstrapModalInstance;
 }
 
 declare const bootstrap: {

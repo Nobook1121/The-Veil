@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -56,13 +57,30 @@ def read_version(version_file: Path) -> str:
 
 
 def _safe_extract(archive: zipfile.ZipFile, target: Path) -> None:
-    """拒绝绝对路径与 ``..``，防止发布包写出目标目录。"""
+    """拒绝符号链接、盘符与越界路径，逐条安全解压发布包。"""
     root = target.resolve()
     for member in archive.infolist():
+        if stat.S_ISLNK(member.external_attr >> 16):
+            raise ValueError(f"发布包含有符号链接：{member.filename}")
         name = member.filename.replace("\\", "/")
-        if name.startswith("/") or ".." in name.split("/"):
+        if (
+            not name
+            or name.startswith("/")
+            or re.match(r"^[A-Za-z]:", name)
+            or Path(member.filename).drive
+            or ".." in name.split("/")
+        ):
             raise ValueError(f"发布包含有非法路径：{member.filename}")
-    archive.extractall(target)
+        dest = (root / name).resolve()
+        is_dir = member.is_dir() or name.endswith("/")
+        if not dest.is_relative_to(root) or (not is_dir and dest == root):
+            raise ValueError(f"发布包含有越界路径：{member.filename}")
+        if is_dir:
+            dest.mkdir(parents=True, exist_ok=True)
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(member, "r") as src, dest.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
 
 
 def stage_zip(zip_path: Path, update_dir: Path, expected_version: str) -> Path:
@@ -79,7 +97,7 @@ def stage_zip(zip_path: Path, update_dir: Path, expected_version: str) -> Path:
     entries = [item for item in target.iterdir() if item.is_dir()]
     staged = entries[0] if len(entries) == 1 and not (target / "server.py").exists() else target
     version = read_version(staged / "backend/trpg_server/version.py")
-    if expected_version and version and version != expected_version:
+    if expected_version and (not version or version != expected_version):
         raise ValueError(f"发布包版本 {version} 与目标版本 {expected_version} 不一致")
     missing = [name for name in REQUIRED_FILES if not (staged / name).exists()]
     if missing:
@@ -121,9 +139,11 @@ def _copy_tree(source: Path, target: Path) -> int:
     for item in source.iterdir():
         if item.name in PROTECTED_DIRS:
             continue
+        if item.is_symlink():
+            raise ValueError(f"暂存目录包含符号链接：{item}")
         destination = target / item.name
         if item.is_dir():
-            for current_root, dirs, files in os.walk(item):
+            for current_root, dirs, files in os.walk(item, followlinks=False):
                 dirs[:] = [name for name in dirs if name not in PROTECTED_DIRS]
                 relative = Path(current_root).relative_to(source)
                 (target / relative).mkdir(parents=True, exist_ok=True)
@@ -131,6 +151,8 @@ def _copy_tree(source: Path, target: Path) -> int:
                     if name.endswith((".pyc", ".pyo")):
                         continue
                     src = Path(current_root) / name
+                    if src.is_symlink():
+                        raise ValueError(f"暂存目录包含符号链接：{src}")
                     dst = target / relative / name
                     shutil.copy2(src, dst)
                     copied += 1
@@ -146,14 +168,20 @@ def apply_pending(path: Path, *, root: Path, cleanup: bool = True) -> dict[str, 
     if not data:
         return {"applied": False, "reason": "no-pending"}
     staged = Path(str(data.get("staging")))
+    if staged.is_symlink():
+        raise ValueError("暂存目录不能是符号链接")
     if not staged.exists():
         Path(path).unlink(missing_ok=True)
         return {"applied": False, "reason": "staging-missing"}
+    staging_root = (Path(path).resolve().parent / "staging").resolve()
+    staged_resolved = staged.resolve()
+    if not staged_resolved.is_relative_to(staging_root) or staged_resolved == staging_root:
+        raise ValueError("暂存目录超出允许范围")
     expected = str(data.get("version") or "")
-    actual = read_version(staged / "backend/trpg_server/version.py")
-    if expected and actual and expected != actual:
+    actual = read_version(staged_resolved / "backend/trpg_server/version.py")
+    if expected and (not actual or expected != actual):
         raise ValueError(f"暂存版本 {actual} 与 pending 版本 {expected} 不一致")
-    copied = _copy_tree(staged, root)
+    copied = _copy_tree(staged_resolved, root)
     # 更新完成后写入构建标记，关于页/日志能看出当前跑的是哪个版本。
     try:
         manifest = root / "backend/trpg_server/build_manifest.json"
@@ -170,6 +198,9 @@ def apply_pending(path: Path, *, root: Path, cleanup: bool = True) -> dict[str, 
     except OSError:
         pass
     if cleanup:
-        shutil.rmtree(staged.parent, ignore_errors=True)
+        top_name = staged_resolved.relative_to(staging_root).parts[0]
+        cleanup_target = (staging_root / top_name).resolve()
+        if cleanup_target.is_relative_to(staging_root) and cleanup_target != staging_root:
+            shutil.rmtree(cleanup_target, ignore_errors=True)
         Path(path).unlink(missing_ok=True)
     return {"applied": True, "version": actual, "files": copied}

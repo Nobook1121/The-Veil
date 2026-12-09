@@ -201,9 +201,15 @@ def open_attack_window(
     无论接受还是拒绝都基于同一颗骰子重算，不会二次掷骰。
     """
     engine = WorkflowEngine(room_dir, room_id=room_id)
+    opt_rows = [o for o in ((metadata or {}).get("reaction_options") or []) if isinstance(o, Mapping)]
+    react_label = (
+        "是否反应：" + " / ".join(str(o.get("label") or o.get("id")) for o in opt_rows[:3])
+        if opt_rows
+        else "是否使用护盾术"
+    )
     steps: list[dict[str, Any]] = [
         make_step("validate", "校验行动预算", policy="auto"),
-        *_reaction_steps([reactor], policy_overrides=policy_overrides, label="是否使用护盾术"),
+        *_reaction_steps([reactor], policy_overrides=policy_overrides, label=react_label),
         make_step("attack", "攻击检定", policy="auto", deferred=True),
         make_step("damage", "伤害结算", policy="auto", deferred=True),
     ]
@@ -218,7 +224,7 @@ def open_attack_window(
             "continuation": "dnd5e.attack_after_reaction",
             "attacker": str(attacker or ""),
             "target": str(target or ""),
-            "reaction": "shield",
+            "reaction": str((metadata or {}).get("reaction") or "shield"),
             "reaction_slot_level": int(reactor.get("slot_level") or 1),
             "attack_roll": int(attack_roll or 0),
             "attack_rolls": [int(item) for item in (attack_rolls or [])],

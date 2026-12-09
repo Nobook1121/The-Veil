@@ -1058,7 +1058,7 @@ async function openCreateRoomModal(scenarioId?: number): Promise<void> {
     const visibilitySelect = document.getElementById("roomVisibilitySelect") as HTMLSelectElement | null;
     if (visibilitySelect) visibilitySelect.value = "private";
     const modalElement = document.getElementById("createSaveModal");
-    if (modalElement) new bootstrap.Modal(modalElement).show();
+    if (modalElement) bootstrap.Modal.getOrCreateInstance(modalElement).show();
 
     await loadRoomScenarioPicker(scenarioId);
 }
@@ -1155,13 +1155,19 @@ function hideModalAndWait(modalId: string): Promise<void> {
     if (!instance || !element.classList.contains("show")) return Promise.resolve();
     return new Promise((resolve) => {
         let settled = false;
+        const retryHideOnShown = (): void => {
+            if (!settled) instance.hide();
+        };
         const finish = (): void => {
             if (settled) return;
             settled = true;
             element.removeEventListener("hidden.bs.modal", finish);
+            element.removeEventListener("shown.bs.modal", retryHideOnShown);
             resolve();
         };
         element.addEventListener("hidden.bs.modal", finish);
+        // 若弹窗仍在入场过渡中，Bootstrap 5 的 hide() 会直接忽略；待 shown 后立即补关一次。
+        element.addEventListener("shown.bs.modal", retryHideOnShown, { once: true });
         instance.hide();
         // 兜底：动画被外部环境打断时也要继续流程。
         window.setTimeout(finish, 600);
@@ -2984,7 +2990,7 @@ async function openHouseRulesModal(): Promise<void> {
         void refreshDnd5eProfileBanner();
         // 回复反馈汇总：只统计最近 20 条评价，没有任何反馈时整块隐藏。
         void refreshRoomFeedbackSummary();
-        new bootstrap.Modal(modalElement).show();
+        bootstrap.Modal.getOrCreateInstance(modalElement).show();
     } catch (error) {
         showNotification(`加载房规失败：${roomErrorMessage(error)}`, "error");
     }
@@ -3430,7 +3436,7 @@ function openRoomCharacterBindModal(userId: string, message = "\u8bf7\u9009\u62e
     const selfId = String(window.currentUser?.user_id || "");
     resetRoomBindPresetCards(Boolean(selfId) && userId === selfId);
     const modalElement = document.getElementById("roomCharacterBindModal");
-    if (modalElement) new bootstrap.Modal(modalElement).show();
+    if (modalElement) bootstrap.Modal.getOrCreateInstance(modalElement).show();
 }
 
 async function confirmRoomCharacterBinding(): Promise<void> {
@@ -3701,7 +3707,7 @@ function openRoomOwnerTransferModal(): void {
     });
     const modalElement = document.getElementById("roomTransferOwnerModal");
     if (modalElement) {
-        (bootstrap.Modal.getInstance(modalElement) || new bootstrap.Modal(modalElement)).show();
+        bootstrap.Modal.getOrCreateInstance(modalElement).show();
     }
 }
 
@@ -3797,7 +3803,7 @@ async function previewRoomNode(nodeFilename: string): Promise<void> {
         previewNodeFilename = nodeFilename;
         renderPreviewContent(data.data.messages || []);
         const modalElement = document.getElementById("saveNodePreviewModal");
-        if (modalElement) new bootstrap.Modal(modalElement).show();
+        if (modalElement) bootstrap.Modal.getOrCreateInstance(modalElement).show();
     } catch (error) {
         showNotification(`预览回档节点失败: ${roomErrorMessage(error)}`, "error");
     }
@@ -4187,8 +4193,7 @@ function renderRoomInviteModal(link: string, canRotate: boolean): void {
 async function openRoomInviteModal(): Promise<void> {
     const modalElement = document.getElementById("roomQrModal");
     if (modalElement && typeof bootstrap !== "undefined") {
-        const instance = bootstrap.Modal.getInstance(modalElement) || new bootstrap.Modal(modalElement);
-        instance.show();
+        bootstrap.Modal.getOrCreateInstance(modalElement).show();
     }
     try {
         const { token, canRotate } = await fetchRoomInviteToken();

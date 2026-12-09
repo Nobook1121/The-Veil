@@ -521,8 +521,8 @@ GENERAL_SPECS: tuple[FieldSpec, ...] = (
         "rule",
     ),
     FieldSpec("music_director_max_context_chars", "immersive", ("music_director_max_context_chars",), clamped_int(minimum=200, maximum=4000), 1200),
-    # [immersive] AI 对话语音配音：默认关闭，系统音色（浏览器 Web Speech）默认引擎。
-    FieldSpec("voice_enabled", "immersive", ("voice_enabled",), as_bool, False),
+    # [immersive] AI 对话语音配音：默认开启并自动朗读 KP 回复；系统音色开箱可用，本地 Kokoro 安装权重后可切换。
+    FieldSpec("voice_enabled", "immersive", ("voice_enabled",), as_bool, True),
     FieldSpec(
         "voice_engine",
         "immersive",
@@ -530,13 +530,13 @@ GENERAL_SPECS: tuple[FieldSpec, ...] = (
         as_enum("voice_engine", frozenset({"system", "local", "cloud"})),
         "system",
     ),
-    # 允许的引擎白名单（逗号分隔）；本阶段只有 system 真正可用。
-    FieldSpec("voice_engine_allowed", "immersive", ("voice_engine_allowed",), as_text, "system"),
-    FieldSpec("voice_autoplay", "immersive", ("voice_autoplay",), as_bool, False),
-    FieldSpec("voice_volume", "immersive", ("voice_volume",), clamped_int(minimum=0, maximum=100), 70),
+    # 允许的引擎白名单（逗号分隔）；默认允许 system 与 local（未安装权重或未启用时自动回落 system）。
+    FieldSpec("voice_engine_allowed", "immersive", ("voice_engine_allowed",), as_text, "system,local"),
+    FieldSpec("voice_autoplay", "immersive", ("voice_autoplay",), as_bool, True),
+    FieldSpec("voice_volume", "immersive", ("voice_volume",), clamped_int(minimum=0, maximum=100), 80),
     FieldSpec("voice_rate", "immersive", ("voice_rate",), clamped_int(minimum=50, maximum=200), 100),
     FieldSpec("voice_max_turn_chars", "immersive", ("voice_max_turn_chars",), clamped_int(minimum=40, maximum=4000), 800),
-    FieldSpec("voice_max_segment_chars", "immersive", ("voice_max_segment_chars",), clamped_int(minimum=10, maximum=500), 40),
+    FieldSpec("voice_max_segment_chars", "immersive", ("voice_max_segment_chars",), clamped_int(minimum=10, maximum=500), 60),
     FieldSpec("voice_max_segments", "immersive", ("voice_max_segments",), clamped_int(minimum=1, maximum=200), 24),
     FieldSpec(
         "voice_interrupt_policy",

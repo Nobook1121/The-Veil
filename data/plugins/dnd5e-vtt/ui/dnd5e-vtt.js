@@ -148,12 +148,53 @@
     }
 
     function escapeHtml(value) {
+        if (window.TrpgPluginKit && typeof window.TrpgPluginKit.escapeHtml === "function") {
+            return window.TrpgPluginKit.escapeHtml(value);
+        }
         return String(value == null ? "" : value)
             .replace(/&/g, "&amp;")
             .replace(/</g, "&lt;")
             .replace(/>/g, "&gt;")
             .replace(/"/g, "&quot;")
             .replace(/'/g, "&#039;");
+    }
+
+    function safeImgUrl(raw) {
+        if (typeof raw !== "string") return "";
+        var s = raw.trim();
+        if (!s) return "";
+        if (window.TrpgPluginKit && typeof window.TrpgPluginKit.isSafeSameOriginUrl === "function" && window.TrpgPluginKit.isSafeSameOriginUrl(s)) {
+            return s;
+        }
+        if (/^\/(?!\/)/.test(s) && s.indexOf("\\") < 0 && !/[\u0000-\u001f]/.test(s)) {
+            var pathOnly = s.split(/[?#]/, 1)[0];
+            if (pathOnly.split("/").indexOf("..") < 0) return s;
+        }
+        if (/^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml)(?:;charset=[^;,]+)?(?:;base64)?,/i.test(s)) {
+            return s;
+        }
+        return "";
+    }
+
+    var lastHudForward = { hud: null, key: "", at: 0 };
+    function forwardCombatHud(hud, payload, fallbackRoomId) {
+        if (!hud || typeof hud.onCombatSocket !== "function") return;
+        var data = payload || {};
+        var c = data.combat && typeof data.combat === "object" ? data.combat : data;
+        var rid = String(data.room_id || fallbackRoomId || "");
+        var key = [
+            rid,
+            String(c.round || 0),
+            String(c.turn_index || 0),
+            String(c.active ? 1 : 0),
+            String(Array.isArray(c.log) ? c.log.length : 0)
+        ].join("|");
+        var now = Date.now();
+        if (lastHudForward.hud === hud && lastHudForward.key === key && now - lastHudForward.at < 150) {
+            return;
+        }
+        lastHudForward = { hud: hud, key: key, at: now };
+        hud.onCombatSocket(data);
     }
 
     function mountRail(host, ctx) {
@@ -197,8 +238,15 @@
                 }
                 stageTools = null;
             }
-            stageTools = mountStageTools(ctx, roomObserver);
+            stageTools = mountStageTools(ctx, roomObserver, {
+                onCombatOptions: function (optsData) {
+                    combatHudSnapshot = optsData || null;
+                    renderCombat();
+                }
+            });
         }
+
+        var combatHudSnapshot = null;
 
         function findPanel(id) {
             var panels = (panelsData && panelsData.panels) || [];
@@ -342,15 +390,37 @@
         function renderCombat() {
             var el = ensurePanelBody("combat");
             var view = combatView();
+            var hud = window.TrpgDnd5eCombatHud;
+            if (hud && typeof hud.renderRailCombatPanel === "function") {
+                var isDmRole = String((panelsData && panelsData.observer) || "") === "dm";
+                hud.renderRailCombatPanel(el, view, combatHudSnapshot, { isDm: isDmRole });
+                if (!el.dataset.railCombatBound) {
+                    el.dataset.railCombatBound = "1";
+                    el.addEventListener("click", function (ev) {
+                        var btn = ev.target && ev.target.closest ? ev.target.closest("[data-rail-cmd]") : null;
+                        if (!btn || !stageTools || !stageTools.combatHud) return;
+                        var cmd = btn.getAttribute("data-rail-cmd");
+                        if (cmd === "expand_dock") {
+                            stageTools.combatHud.expandDock();
+                        } else if (cmd === "end_turn" || cmd === "next_turn") {
+                            void stageTools.combatHud.execAction({ kind: cmd });
+                        } else if (cmd === "end_combat") {
+                            if (window.confirm("确定要结束当前战斗吗？")) {
+                                void stageTools.combatHud.execAction({ kind: "end_combat" });
+                            }
+                        }
+                    });
+                }
+                return;
+            }
             if (!view.active) {
                 el.innerHTML =
                     panelHeader("战斗") +
                     emptyState(
                         "fa fa-shield",
                         "尚未开始战斗",
-                        "战斗由 AI DM 或房主发起后，先攻次序、当前回合与 HP 会显示在这里；掷骰与回合操作沿用房间现有战斗流程。"
-                    ) +
-                    noteBox("接线点：面板数据来自现有战斗状态接口，后续刀接入掷先攻与回合步进按钮。");
+                        "战斗由 AI DM 或房主发起后，先攻次序、当前回合与 HP 会显示在这里。"
+                    );
                 return;
             }
             var rows = (view.order || []).map(function (item) {
@@ -470,8 +540,9 @@
 
         function myCharacterCard(player) {
             var initial = String(player.name || player.username || "?").slice(0, 1) || "?";
-            var image = player.avatar
-                ? '<img src="' + escapeHtml(player.avatar) + '" alt="" loading="lazy">'
+            var avatarUrl = safeImgUrl(player.avatar);
+            var image = avatarUrl
+                ? '<img src="' + escapeHtml(avatarUrl) + '" alt="" loading="lazy">'
                 : "<span>" + escapeHtml(initial) + "</span>";
             var meta = [player.race, player.class ? player.class + " · Lv." + (player.level || "1") : ""]
                 .filter(Boolean)
@@ -500,8 +571,9 @@
 
         function playerRow(player, expandable) {
             var initial = String(player.name || player.username || "?").slice(0, 1) || "?";
-            var image = player.avatar
-                ? '<img src="' + escapeHtml(player.avatar) + '" alt="" loading="lazy">'
+            var avatarUrl = safeImgUrl(player.avatar);
+            var image = avatarUrl
+                ? '<img src="' + escapeHtml(avatarUrl) + '" alt="" loading="lazy">'
                 : "<span>" + escapeHtml(initial) + "</span>";
             var meta = [player.race, player.class ? player.class + " · Lv." + (player.level || "1") : ""]
                 .filter(Boolean)
@@ -651,7 +723,7 @@
                 .map(function (scene, index) {
                     var id = String(scene.scene_id || "");
                     var title = String(scene.title || id || "未命名场景");
-                    var thumb = typeof scene.thumb === "string" && scene.thumb ? scene.thumb : "";
+                    var thumb = safeImgUrl(scene.thumb);
                     var tokens = Number(scene.tokens || 0);
                     var active = scene.active === true;
                     var thumbHtml = thumb
@@ -829,6 +901,9 @@
             ctx.events.on("combat", function (payload) {
                 combatState = payload || null;
                 renderCombat();
+                if (stageTools && stageTools.combatHud) {
+                    forwardCombatHud(stageTools.combatHud, payload || {}, ctx.room.id);
+                }
             })
         );
         unsubscribers.push(
@@ -1003,19 +1078,57 @@ var diceBundlePromise = null;
 
 function loadDice3DBundle() {
     if (window.TrpgDice3D) return Promise.resolve(true);
+    if (window.TrpgPluginKit && typeof window.TrpgPluginKit.loadDice3DBundle === "function") {
+        return window.TrpgPluginKit.loadDice3DBundle();
+    }
     if (diceBundlePromise) return diceBundlePromise;
     diceBundlePromise = new Promise(function (resolve) {
         var script = document.createElement("script");
         script.src = DICE_BUNDLE_URL;
         script.async = true;
-        script.onload = function () { resolve(Boolean(window.TrpgDice3D)); };
-        script.onerror = function () { resolve(false); };
+        var settled = false;
+        var timer = window.setTimeout(function () {
+            if (settled) return;
+            settled = true;
+            if (script.parentNode) script.parentNode.removeChild(script);
+            diceBundlePromise = null;
+            resolve(false);
+        }, 15000);
+        script.onload = function () {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            var ok = Boolean(window.TrpgDice3D);
+            if (!ok) {
+                if (script.parentNode) script.parentNode.removeChild(script);
+                diceBundlePromise = null;
+            }
+            resolve(ok);
+        };
+        script.onerror = function () {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            if (script.parentNode) script.parentNode.removeChild(script);
+            diceBundlePromise = null;
+            resolve(false);
+        };
         document.head.appendChild(script);
     });
     return diceBundlePromise;
 }
 
 /* ------------------------------------------------------------ 外观（本机偏好，照 diceAppearance.ts 精简移植） */
+
+function diceSanitizeColor(raw) {
+    if (typeof raw !== "string") return "";
+    var s = raw.trim();
+    if (!s) return "";
+    if (window.TrpgPluginKit && typeof window.TrpgPluginKit.isSafeHexColor === "function") {
+        return window.TrpgPluginKit.isSafeHexColor(s) ? s : "";
+    }
+    return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s) ? s : "";
+}
 
 function diceLoadAppearance() {
     var defaults = { body: "", text: "", table: "", edge: "", tableSkinId: "", diceSkinIds: {} };
@@ -1024,10 +1137,10 @@ function diceLoadAppearance() {
         var config = raw ? JSON.parse(raw) : {};
         if (!config || typeof config !== "object") return defaults;
         return {
-            body: String(config.body || ""),
-            text: String(config.text || ""),
-            table: String(config.table || ""),
-            edge: String(config.edge || ""),
+            body: diceSanitizeColor(config.body),
+            text: diceSanitizeColor(config.text),
+            table: diceSanitizeColor(config.table),
+            edge: diceSanitizeColor(config.edge),
             tableSkinId: String(config.tableSkinId || ""),
             diceSkinIds: config.diceSkinIds && typeof config.diceSkinIds === "object" ? config.diceSkinIds : {}
         };
@@ -1977,12 +2090,13 @@ function createRulesLookup(host, options) {
 /**
  * 画布工具组挂载。返回 ``{observer, destroy}``；宿主缺失时返回 ``null``。
  */
-function mountStageTools(ctx, roomObserver) {
+function mountStageTools(ctx, roomObserver, callbacks) {
     var stageHost = document.getElementById("wsStageHost");
     if (!stageHost) return null;
     var isDm = roomObserver === "dm";
     var roomId = String(ctx.room.id);
     var destroyed = false;
+    var combatHud = null;
 
     var tool = "select";
     var templates = [];
@@ -3178,7 +3292,8 @@ function mountStageTools(ctx, roomObserver) {
         var token = card.token;
         var cardData = (data && data.card) || {};
         var hp = tokenHpView(token, data);
-        var avatarImage = (token && (token.img || token.avatar)) || cardData.avatar || "";
+        var rawAvatar = (token && (token.img || token.avatar)) || cardData.avatar || "";
+        var avatarImage = safeImgUrl(rawAvatar);
         var initial = String((token && token.name) || cardData.name || "?").slice(0, 1) || "?";
         var avatarHtml = avatarImage
             ? '<img src="' + escapeHtml(avatarImage) + '" alt="" loading="lazy">'
@@ -3714,6 +3829,9 @@ function mountStageTools(ctx, roomObserver) {
         loadTemplates();
         loadMapTokens();
         loadDiceSettings();
+        if (combatHud && typeof combatHud.refresh === "function") {
+            void combatHud.refresh(true);
+        }
     }
 
     function onSocketSceneSwitch(payload) {
@@ -3754,6 +3872,16 @@ function mountStageTools(ctx, roomObserver) {
         bind("dnd5e_vtt_dice_settings", onSocketDiceSettings);
         bind("combat_dice", onSocketCombatDice);
         bind("new_message", onSocketNewMessage);
+        bind("combat_updated", function (payload) {
+            if (destroyed) return;
+            if (payload && payload.room_id && String(payload.room_id) !== roomId) return;
+            if (combatHud) forwardCombatHud(combatHud, payload || {}, roomId);
+        });
+        bind("workflow_updated", function (payload) {
+            if (destroyed) return;
+            if (payload && payload.room_id && String(payload.room_id) !== roomId) return;
+            if (combatHud) combatHud.onWorkflowSocket(payload);
+        });
         if (typeof socket.on === "function") {
             bind("connect", onSocketReconnect);
             bind("reconnect", onSocketReconnect);
@@ -3784,12 +3912,25 @@ function mountStageTools(ctx, roomObserver) {
     document.addEventListener("pointerdown", onDocumentPointerDown);
     document.addEventListener("keydown", onKeyDown);
 
-    unsubscribers.push(ctx.events.on("camera", scheduleDraw));
-    unsubscribers.push(ctx.events.on("resize", scheduleDraw));
+    unsubscribers.push(ctx.events.on("camera", function () {
+        scheduleDraw();
+        if (combatHud) {
+            combatHud.updateReticle();
+            if (typeof combatHud.renderAoeOverlay === "function") combatHud.renderAoeOverlay();
+        }
+    }));
+    unsubscribers.push(ctx.events.on("resize", function () {
+        scheduleDraw();
+        if (combatHud) {
+            combatHud.updateReticle();
+            if (typeof combatHud.renderAoeOverlay === "function") combatHud.renderAoeOverlay();
+        }
+    }));
     unsubscribers.push(
         ctx.events.on("grid", function () {
             highlightCache = {}; // 网格重标定后重算受影响格。
             scheduleDraw();
+            if (combatHud && typeof combatHud.renderAoeOverlay === "function") combatHud.renderAoeOverlay();
         })
     );
 
@@ -3801,11 +3942,66 @@ function mountStageTools(ctx, roomObserver) {
         });
     }
 
+    function anchorForCombatantName(name) {
+        var key = String(name || "").trim().toLowerCase();
+        if (!key || !hasMapStage()) return null;
+        var tokens = (mapState && Array.isArray(mapState.tokens)) ? mapState.tokens : [];
+        for (var i = 0; i < tokens.length; i += 1) {
+            var tok = tokens[i];
+            if (!tok) continue;
+            var cands = [tok.combatant_name, tok.combatant, tok.name];
+            for (var j = 0; j < cands.length; j += 1) {
+                var text = String(cands[j] || "").trim().toLowerCase();
+                if (text && (text === key || text === "npc:" + key)) {
+                    var world = tokenWorld(tok);
+                    return ctx.worldToScreen(world.x, world.y);
+                }
+            }
+        }
+        return null;
+    }
+
+    if (window.TrpgDnd5eCombatHud && typeof window.TrpgDnd5eCombatHud.mount === "function") {
+        combatHud = window.TrpgDnd5eCombatHud.mount({
+            roomId: roomId,
+            root: root,
+            stageHost: stageHost,
+            isDm: isDm,
+            notify: notify,
+            anchorForName: anchorForCombatantName,
+            cellFromScreen: function (sx, sy) {
+                var info = gridInfo();
+                var world = ctx.screenToWorld(sx, sy);
+                return {
+                    cell_x: Math.floor((world.x - info.x) / info.grid),
+                    cell_y: Math.floor((world.y - info.y) / info.grid)
+                };
+            },
+            cellCenterToScreen: function (cx, cy) {
+                var info = gridInfo();
+                return ctx.worldToScreen(info.x + (cx + 0.5) * info.grid, info.y + (cy + 0.5) * info.grid);
+            },
+            pixelsPerCell: function () {
+                var info = gridInfo();
+                var cam = typeof ctx.getCamera === "function" ? ctx.getCamera() : null;
+                var zoom = Number(cam && cam.zoom) || 1;
+                return Math.max(8, info.grid * zoom);
+            },
+            onOptionsChanged: function (data) {
+                if (callbacks && typeof callbacks.onCombatOptions === "function") {
+                    callbacks.onCombatOptions(data);
+                }
+            }
+        });
+    }
+
     activateTool("select");
     resizeCanvas();
     attachSocket();
     void loadTemplates();
-    void loadMapTokens();
+    void loadMapTokens().then(function () {
+        if (combatHud) combatHud.updateReticle();
+    });
     void loadDiceSettings();
     scheduleDraw();
     pollTimer = window.setInterval(function () {
@@ -3815,19 +4011,26 @@ function mountStageTools(ctx, roomObserver) {
             void loadTemplates();
             void loadMapTokens();
             void loadDiceSettings();
+            if (combatHud) void combatHud.refresh(true);
             return;
         }
         if (!window.TrpgSocket || (socket && socket.connected === false)) {
             void loadTemplates();
             void loadMapTokens();
             void loadDiceSettings();
+            if (combatHud) void combatHud.refresh(true);
         }
     }, TEMPLATE_POLL);
 
     return {
         observer: roomObserver,
+        combatHud: combatHud,
         destroy: function () {
             destroyed = true;
+            if (combatHud) {
+                combatHud.destroy();
+                combatHud = null;
+            }
             window.clearInterval(pollTimer);
             window.clearTimeout(rulerQueryTimer);
             window.clearTimeout(rotateTimer);

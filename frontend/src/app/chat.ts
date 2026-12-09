@@ -465,56 +465,75 @@ function syncChatTargetUi(): void {
 
     const effectiveTarget: ChatSendTarget = aiAvailable ? chatSendTarget : "players";
     const composer = document.getElementById("chatComposer");
-    const switcher = document.getElementById("chatTargetSwitch");
-    const kpBtn = document.getElementById("chatTargetKpBtn") as HTMLButtonElement | null;
-    const playersBtn = document.getElementById("chatTargetPlayersBtn") as HTMLButtonElement | null;
+    const switcher = document.getElementById("chatTargetSwitch") as HTMLButtonElement | null;
+    const switcherIcon = document.getElementById("chatTargetSwitchIcon");
+    const switcherLabel = document.getElementById("chatTargetSwitchLabel");
     const chatInput = document.getElementById("chatInput") as HTMLInputElement | null;
     const sendButton = document.getElementById("sendButton") as HTMLButtonElement | null;
     const sendLabel = document.getElementById("sendButtonLabel");
 
     if (composer) composer.dataset.chatTarget = effectiveTarget;
-    if (switcher) switcher.hidden = !aiAvailable;
-    if (kpBtn) {
+    if (switcher) {
         const isKp = effectiveTarget === "kp";
-        kpBtn.classList.toggle("is-active", isKp);
-        kpBtn.setAttribute("aria-checked", isKp ? "true" : "false");
-        kpBtn.disabled = chatReadOnly || !aiAvailable;
+        switcher.hidden = !aiAvailable;
+        switcher.disabled = chatReadOnly || !aiAvailable;
+        switcher.dataset.chatTarget = effectiveTarget;
+        switcher.classList.toggle("is-kp", isKp);
+        switcher.classList.toggle("is-players", !isKp);
+        switcher.setAttribute("aria-pressed", isKp ? "true" : "false");
+        switcher.setAttribute(
+            "aria-label",
+            isKp
+                ? chatT("chat.target.kp_aria", `当前发给 ${aiName}，点击切换为发给玩家`, { name: aiName })
+                : chatT("chat.target.players_aria", `当前发给玩家，点击切换为发给 ${aiName}`, { name: aiName }),
+        );
+        switcher.title = isKp
+            ? chatT("chat.target.kp_title", `当前：发给 ${aiName}（点击切换为发给玩家，快捷键 Alt+K，输入框为空时也可按 Tab）`, { name: aiName })
+            : chatT("chat.target.players_title", `当前：发给玩家（点击切换为发给 ${aiName}，快捷键 Alt+K，输入框为空时也可按 Tab）`, { name: aiName });
     }
-    if (playersBtn) {
-        const isPlayers = effectiveTarget === "players";
-        playersBtn.classList.toggle("is-active", isPlayers);
-        playersBtn.setAttribute("aria-checked", isPlayers ? "true" : "false");
-        playersBtn.disabled = chatReadOnly || !aiAvailable;
+    if (switcherIcon) {
+        switcherIcon.className = effectiveTarget === "kp"
+            ? "fa fa-magic chat-target-toggle-icon"
+            : "fa fa-users chat-target-toggle-icon";
+    }
+    if (switcherLabel) {
+        switcherLabel.textContent = effectiveTarget === "kp"
+            ? chatT("chat.target.kp_label", `发给 ${aiName}`, { name: aiName })
+            : chatT("chat.target.players_label", "发给玩家");
     }
     if (chatInput) {
         if (!room) {
             chatInput.placeholder = chatT("chat.placeholder.room_required", "加入房间后可发送消息");
             chatInput.dataset.i18nPlaceholder = "chat.placeholder.room_required";
         } else if (room.archived) {
-            chatInput.placeholder = "该房间已归档，AI 已关闭；仍可在玩家群聊或掷骰";
-            delete chatInput.dataset.i18nPlaceholder;
+            chatInput.placeholder = chatT("chat.placeholder.archived", "该房间已归档，AI 已关闭；仍可在玩家群聊或掷骰");
+            chatInput.dataset.i18nPlaceholder = "chat.placeholder.archived";
         } else if (room.ai_kp_enabled === false) {
-            chatInput.placeholder = "无 AI KP 房间：消息仅发送给房间玩家，掷骰仍可用";
-            delete chatInput.dataset.i18nPlaceholder;
+            chatInput.placeholder = chatT("chat.placeholder.no_ai", "无 AI KP 房间：消息仅发送给房间玩家，掷骰仍可用");
+            chatInput.dataset.i18nPlaceholder = "chat.placeholder.no_ai";
         } else if (effectiveTarget === "kp") {
-            chatInput.placeholder = `向 ${aiName} 声明行动或提问…（Alt+K 切至玩家群聊）`;
+            chatInput.placeholder = chatT("chat.placeholder.to_kp", `向 ${aiName} 声明行动或提问…（Alt+K 切至玩家群聊）`, { name: aiName });
             delete chatInput.dataset.i18nPlaceholder;
         } else {
-            chatInput.placeholder = `仅发给房间内其他玩家，不呼叫 AI（临时呼叫可打 @${aiName}，Alt+K 切回）`;
+            chatInput.placeholder = chatT("chat.placeholder.to_players", `仅发给房间内其他玩家，不呼叫 AI（临时呼叫可打 @${aiName}，Alt+K 切回）`, { name: aiName });
             delete chatInput.dataset.i18nPlaceholder;
         }
     }
     if (sendButton) {
         sendButton.dataset.chatTarget = effectiveTarget;
         sendButton.title = aiAvailable
-            ? (effectiveTarget === "kp" ? `发送给 ${aiName} 并推进剧情` : "仅发送给房间内玩家（不触发 AI）")
-            : "发送消息";
+            ? (effectiveTarget === "kp"
+                ? chatT("chat.send.to_kp_title", `发送给 ${aiName} 并推进剧情`, { name: aiName })
+                : chatT("chat.send.to_players_title", "仅发送给房间内玩家（不触发 AI）"))
+            : chatT("chat.send.default_title", "发送消息");
     }
     if (sendLabel) {
         if (!aiAvailable) {
             sendLabel.textContent = chatT("chat.action.send", "发送");
         } else {
-            sendLabel.textContent = effectiveTarget === "kp" ? `发给 ${aiName}` : "发给玩家";
+            sendLabel.textContent = effectiveTarget === "kp"
+                ? chatT("chat.target.kp_label", `发给 ${aiName}`, { name: aiName })
+                : chatT("chat.target.players_label", "发给玩家");
         }
     }
 }
@@ -522,15 +541,16 @@ function syncChatTargetUi(): void {
 let chatTargetSwitcherBound = false;
 
 function initChatTargetSwitcher(chatInput: HTMLInputElement): void {
-    const switcher = document.getElementById("chatTargetSwitch");
-    if (switcher && !chatTargetSwitcherBound) {
-        chatTargetSwitcherBound = true;
-        switcher.addEventListener("click", (event) => {
-            const option = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-chat-target-option]");
-            if (!option || option.disabled) return;
-            const target = option.dataset.chatTargetOption === "players" ? "players" : "kp";
-            setChatSendTarget(target, true);
+    const switcher = document.getElementById("chatTargetSwitch") as HTMLButtonElement | null;
+    if (switcher && switcher.dataset.chatTargetBound !== "1") {
+        switcher.dataset.chatTargetBound = "1";
+        switcher.addEventListener("click", () => {
+            if (switcher.disabled) return;
+            toggleChatSendTarget(chatInput);
         });
+    }
+    if (!chatTargetSwitcherBound) {
+        chatTargetSwitcherBound = true;
         window.addEventListener("keydown", (event) => {
             if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
             if (event.key.toLowerCase() !== "k") return;
@@ -758,6 +778,8 @@ async function sendToAI(chatInput: HTMLInputElement, sendButton: HTMLButtonEleme
     const isPropQuestion = Boolean(propId);
 
     isAIThinking = true;
+    // 用户刚发起与 KP 的交互，顺手解锁语音自动播放，确保首条 KP 回复直接出声。
+    window.TrpgVoice?.unlock?.();
     updateInputState(chatInput, sendButton);
 
     const aiRequestId = `ai-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -848,24 +870,43 @@ async function sendToAI(chatInput: HTMLInputElement, sendButton: HTMLButtonEleme
                 // 配音片段随消息 metadata 持久化，历史回看也能单条重播。
                 ...(data.voice ? { voice: data.voice, voice_segments: data.voice.segments } : {}),
             });
+        let voiceHandled = false;
         if (persisted) {
             persisted.sender_name = role.name || "KP";
             broadcastMessage(persisted);
             // 发起端不渲染自己的广播消息，这里把语音按钮挂到已替换的思考消息并触发自动播放。
             const voiceElement = document.querySelector<HTMLElement>(
                 `#chatHistory .message[data-ai-request-id="${String(aiRequestId)}"]`
+            ) || document.querySelector<HTMLElement>(
+                `#chatHistory .message[data-id="${String(persisted.id)}"]`
             );
-            if (voiceElement) {
+            if (voiceElement && data.voice) {
                 window.TrpgVoice?.attachMessageButton(
                     voiceElement,
                     { id: persisted.id, metadata: { voice: data.voice } },
                     true,
                 );
+                voiceHandled = true;
             }
             // 发起端不渲染自己的广播消息，评价按钮要按落库后的消息 id 补挂到这条气泡上。
             const feedbackElement = voiceElement
                 || document.querySelector<HTMLElement>(`#chatHistory .message[data-id="${String(persisted.id)}"]`);
             attachMessageFeedbackBar(feedbackElement, { ...persisted, type: "kp" });
+        }
+        if (!voiceHandled && data.voice) {
+            // 道具问答等不落库消息或 DOM 兜底路径：仍自动朗读 KP 回复。
+            const fallbackElement = document.querySelector<HTMLElement>(
+                `#chatHistory .message[data-ai-request-id="${String(aiRequestId)}"]`
+            );
+            if (fallbackElement) {
+                window.TrpgVoice?.attachMessageButton(
+                    fallbackElement,
+                    { id: persisted?.id || aiRequestId, metadata: { voice: data.voice } },
+                    true,
+                );
+            } else {
+                window.TrpgVoice?.playPayload(data.voice, { messageId: persisted?.id || aiRequestId });
+            }
         }
 
         // Action suggestions returned by the KP tool are transient UI state: the

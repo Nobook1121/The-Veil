@@ -21,6 +21,7 @@ from trpg_server.agents.ai_request import build_request_payload
 from trpg_server.agents.config import load_ai_runtime_config
 from trpg_server.agents.http_retry import post_with_retry
 from trpg_server.ai_capabilities import chat_completions_endpoint
+from trpg_server.ai_platform_config import LOCAL_PLACEHOLDER_API_KEY
 from trpg_server.role_config import CHARACTER_GENERATOR_ROLE_ID, load_roles
 from trpg_server.scenario_ai import (
     ai_platform_dir,
@@ -230,7 +231,7 @@ def resolve_connection(role: dict[str, Any]) -> dict[str, Any]:
     if not base_url:
         raise CharacterGenerationError("AI platform config is incomplete", "platform", 400)
     if not api_key and platform == "lmstudio":
-        api_key = "lm-studio"
+        api_key = LOCAL_PLACEHOLDER_API_KEY
     elif not api_key:
         raise CharacterGenerationError("AI platform config is incomplete", "platform", 400)
 

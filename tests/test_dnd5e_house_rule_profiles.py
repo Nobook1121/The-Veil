@@ -197,8 +197,8 @@ def test_profiles_declared_against_schema(tmp_path):
     # 对角线档 5-5-5 与 schema 默认同值（自文档化声明）；唯一差异是位置口径。
     assert diff == {"dnd5e_positioning"}
 
-    # 预留键在 schema 里明确标注「尚未生效」，不给假行为背书。
-    assert "尚未生效" in schema["dnd5e_diagonal_rule"]["description_i18n"]["zh-CN"]
+    # 对角线规则已实装生效；里程碑升级仍为预留键、明确标注「尚未生效」。
+    assert "尚未生效" not in schema["dnd5e_diagonal_rule"]["description_i18n"]["zh-CN"]
     assert "尚未生效" in schema["dnd5e_milestone_leveling"]["description_i18n"]["zh-CN"]
 
     # 档案目录可展示：名称/描述/完整取值齐备。
@@ -486,13 +486,13 @@ def test_kp_context_fragment_carries_distance_conventions(tmp_path, monkeypatch)
         assert (
             service.kp_prompt_fragments(SimpleNamespace(room_dir=None, room_info=lambda: {})) == []
         )
-        # 预留未生效键不进提示词：即便存了 5-10-5，也不声称引擎已按其结算。
-        reserved_info = dict(
+        # 对角线规则 5-10-5 已实装生效：方格房提示词如实反映当前对角线口径。
+        alt_info = dict(
             info, house_rules={"dnd5e_positioning": "grid", "dnd5e_diagonal_rule": "5-10-5"}
         )
-        reserved_line = module.profile_prompt_line(module.current_values(reserved_info))
-        assert "5-5-5" in reserved_line
-        assert "5-10-5" not in reserved_line
+        alt_line = module.profile_prompt_line(module.current_values(alt_info))
+        assert "5-10-5" in alt_line
+        assert "5-5-5" not in alt_line
 
 
 # ---------------------------------------------------------------- 判定链降级

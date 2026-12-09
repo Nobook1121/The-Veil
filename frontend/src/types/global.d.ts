@@ -110,6 +110,7 @@ interface Window {
     TrpgChat?: {
         askAboutProp: (propId: string, question: string) => Promise<void>;
     };
+    TrpgPluginKit?: TrpgPluginKitApi;
     TrpgThemeFx?: {
         emit: (
             type: "critical_success" | "fumble" | "san_loss" | "madness" | "kp_arrival" | "scene_transition",
@@ -137,6 +138,83 @@ interface Window {
         getPerformanceMode: () => "high" | "balanced" | "static";
         isRunning: () => boolean;
     };
+    TrpgAppPlugins?: Record<string, Record<string, (ctx: TrpgAppPluginContext) => TrpgAppPluginInstance | void>>;
+    TrpgAppPluginHost?: {
+        init: () => void;
+        refresh: () => Promise<void>;
+        isMounted: (pluginId: string) => boolean;
+    };
+}
+
+interface TrpgAppPluginAsset {
+    path?: string;
+    url: string;
+    type: string;
+}
+
+interface TrpgAppPluginSlot {
+    plugin_id: string;
+    plugin_name?: string;
+    plugin_version?: string;
+    id: string;
+    slot: string;
+    title_i18n?: string;
+    mount: string;
+    layout?: Record<string, unknown>;
+    priority?: number;
+    assets?: TrpgAppPluginAsset[];
+}
+
+interface TrpgAppPluginActionOptions {
+    id?: string;
+    label: string;
+    icon?: string;
+    title?: string;
+    active?: boolean;
+    onClick: () => void;
+}
+
+interface TrpgAppPluginActionHandle {
+    element: HTMLButtonElement;
+    setActive: (active: boolean) => void;
+    setLabel: (text: string) => void;
+    setHidden: (hidden: boolean) => void;
+    remove: () => void;
+}
+
+interface TrpgAppPluginContext {
+    pluginId: string;
+    slotId: string;
+    version: string;
+    assets: TrpgAppPluginAsset[];
+    assetUrl: (relPath: string) => string;
+    addSidebarAction: (options: TrpgAppPluginActionOptions) => TrpgAppPluginActionHandle | null;
+    addMobileBarAction: (options: TrpgAppPluginActionOptions) => TrpgAppPluginActionHandle | null;
+    onDispose: (fn: () => void) => void;
+    notify: (message: string, type?: string) => void;
+    getUser: () => AuthUser | null;
+    getRoom: () => Room | null;
+    isMobile: () => boolean;
+}
+
+interface TrpgAppPluginInstance {
+    unmount?: () => void;
+}
+
+interface TrpgPluginKitApi {
+    escapeHtml: (value: unknown) => string;
+    csrfToken: () => string;
+    fetchJson: (url: string, options?: RequestInit) => Promise<unknown>;
+    loadDice3DBundle: () => Promise<boolean>;
+    isSafeSameOriginUrl: (rawUrl: unknown, allowedPrefixes?: string[]) => boolean;
+    isSafeHexColor: (raw: unknown) => boolean;
+    parseHexColor: (raw: unknown, fallback?: { r: number; g: number; b: number }) => { r: number; g: number; b: number };
+    colorLuminance: (raw: unknown) => number;
+    currentUserId: () => string;
+    scopedStorageKey: (pluginId: string, key: string, userId?: string) => string;
+    readUserStorage: (pluginId: string, key: string, fallback?: string | null, userId?: string) => string | null;
+    writeUserStorage: (pluginId: string, key: string, value: string, userId?: string) => boolean;
+    removeUserStorage: (pluginId: string, key: string, userId?: string) => void;
 }
 
 interface TrpgDialogOptions {

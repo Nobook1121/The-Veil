@@ -17,7 +17,9 @@
   "capabilities": {
     "http_blueprints": {
       "module": "entry.py",
-      "blueprints": ["bp"]
+      "blueprints": [
+        "bp"
+      ]
     },
     "agent_tools": {
       "module": "agent_tools.py",
@@ -35,7 +37,9 @@
           "id": "dnd5e-vtt-rail",
           "slot": "room.rail.right",
           "title_i18n": "dnd5e_vtt.rail_title",
-          "rulesets": ["dnd5e"],
+          "rulesets": [
+            "dnd5e"
+          ],
           "requires": [],
           "priority": 100,
           "layout": {
@@ -49,6 +53,26 @@
       ]
     },
     "frontend_assets": [
+      {
+        "path": "ui/dnd5e-combat-hud.css",
+        "type": "style"
+      },
+      {
+        "path": "ui/dnd5e-combat-fx.js",
+        "type": "script"
+      },
+      {
+        "path": "ui/dnd5e-combat-aoe.js",
+        "type": "script"
+      },
+      {
+        "path": "ui/dnd5e-combat-render.js",
+        "type": "script"
+      },
+      {
+        "path": "ui/dnd5e-combat-hud.js",
+        "type": "script"
+      },
       {
         "path": "ui/dnd5e-vtt.js",
         "type": "script"

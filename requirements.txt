@@ -4,7 +4,7 @@ bcrypt==4.0.1
 Werkzeug>=3.1.6,<4
 flask-socketio>=5.7,<6
 python-socketio>=5.16.2,<6
-pytest==8.4.0
+pytest>=9.0.3,<10
 pytest-timeout==2.4.0
 olefile==0.47
 requests>=2.32.4,<3

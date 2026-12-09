@@ -1,0 +1,864 @@
+/* D&D 5e 类 FVTT 战斗自动化 HUD、反应中断横幅与画布沉浸动效 */
+
+.vtt-chud-strip {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 28;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: calc(100% - 140px);
+    padding: 6px 10px;
+    border-radius: 12px;
+    background: rgba(15, 19, 28, 0.88);
+    border: 1px solid rgba(212, 175, 102, 0.36);
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(8px);
+    color: #f3ede0;
+    pointer-events: auto;
+    font-size: 12px;
+}
+
+.vtt-chud-strip[hidden] { display: none; }
+
+.vtt-chud-round {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 2px 8px;
+    border-right: 1px solid rgba(255, 255, 255, 0.14);
+    font-weight: 700;
+    color: #f0cf85;
+    white-space: nowrap;
+}
+.vtt-chud-round small {
+    font-size: 10px;
+    font-weight: 500;
+    opacity: 0.78;
+}
+
+.vtt-chud-cards {
+    display: flex;
+    align-items: stretch;
+    gap: 5px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    padding: 1px 0;
+}
+
+.vtt-chud-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-width: 82px;
+    max-width: 118px;
+    padding: 4px 7px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(30, 36, 50, 0.85);
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.vtt-chud-card:hover {
+    border-color: rgba(240, 207, 133, 0.65);
+    transform: translateY(-1px);
+}
+.vtt-chud-card.is-current {
+    border-color: #f4c85d;
+    background: linear-gradient(180deg, rgba(84, 62, 24, 0.9), rgba(34, 28, 20, 0.92));
+    box-shadow: 0 0 0 1px rgba(244, 200, 93, 0.55), 0 0 16px rgba(244, 200, 93, 0.3);
+}
+.vtt-chud-card.is-targeted {
+    border-color: #ef5b5b;
+    box-shadow: 0 0 0 2px rgba(239, 91, 91, 0.55);
+}
+.vtt-chud-card.is-dead {
+    opacity: 0.45;
+    filter: grayscale(0.75);
+}
+.vtt-chud-card.is-dying {
+    border-color: #e05252;
+    animation: vttChudPulse 1.6s infinite ease-in-out;
+}
+.vtt-chud-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    font-weight: 600;
+    font-size: 11px;
+}
+.vtt-chud-card-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.vtt-chud-init {
+    font-size: 10px;
+    padding: 0 4px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.12);
+    color: #f0cf85;
+    flex-shrink: 0;
+}
+.vtt-chud-hp-track {
+    height: 4px;
+    border-radius: 99px;
+    background: rgba(0, 0, 0, 0.45);
+    overflow: hidden;
+    margin: 3px 0 2px;
+}
+.vtt-chud-hp-fill {
+    height: 100%;
+    border-radius: 99px;
+    background: #52b788;
+    transition: width 0.25s ease;
+}
+.vtt-chud-card.is-enemy .vtt-chud-hp-fill { background: #e06666; }
+.vtt-chud-card.tier-bloodied .vtt-chud-hp-fill { background: #f59f00; }
+.vtt-chud-card.tier-critical .vtt-chud-hp-fill { background: #e03131; }
+.vtt-chud-card-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 3px;
+    font-size: 10px;
+    opacity: 0.88;
+}
+.vtt-chud-tier-tag {
+    padding: 0 4px;
+    border-radius: 3px;
+    font-size: 9px;
+    background: rgba(255, 255, 255, 0.09);
+}
+.vtt-chud-tier-tag.tier-bloodied { background: rgba(245, 159, 0, 0.28); color: #ffd07a; }
+.vtt-chud-tier-tag.tier-critical,
+.vtt-chud-tier-tag.tier-downed { background: rgba(224, 49, 49, 0.35); color: #ffb3b3; }
+.vtt-chud-badges-mini {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    margin-top: 2px;
+}
+.vtt-chud-badge-dot {
+    font-size: 9px;
+    line-height: 1.1;
+    padding: 1px 3px;
+    border-radius: 3px;
+    background: rgba(114, 168, 224, 0.28);
+    color: #cbe5ff;
+    white-space: nowrap;
+}
+.vtt-chud-badge-dot.is-conc {
+    background: rgba(169, 112, 255, 0.34);
+    color: #e6d4ff;
+}
+
+.vtt-chud-strip-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding-left: 6px;
+    border-left: 1px solid rgba(255, 255, 255, 0.14);
+}
+.vtt-chud-btn {
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(42, 50, 68, 0.9);
+    color: #f3ede0;
+    border-radius: 7px;
+    padding: 5px 9px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+}
+.vtt-chud-btn:hover:not(:disabled) {
+    background: rgba(64, 76, 102, 0.95);
+    border-color: rgba(240, 207, 133, 0.6);
+}
+.vtt-chud-btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+}
+.vtt-chud-btn.is-primary {
+    background: linear-gradient(135deg, #c7953b, #9c6e22);
+    border-color: #f4c85d;
+    color: #16120b;
+}
+.vtt-chud-btn.is-primary:hover:not(:disabled) {
+    filter: brightness(1.09);
+}
+.vtt-chud-btn.is-danger {
+    background: rgba(166, 44, 44, 0.86);
+    border-color: rgba(255, 128, 128, 0.55);
+}
+.vtt-chud-btn.is-ai {
+    background: rgba(56, 92, 138, 0.88);
+    border-color: rgba(126, 188, 255, 0.55);
+}
+.vtt-chud-btn.is-active {
+    background: rgba(212, 166, 74, 0.34);
+    border-color: #f4c85d;
+    color: #ffe39e;
+}
+.vtt-chud-select {
+    background: rgba(20, 25, 36, 0.95);
+    color: #f3ede0;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 6px;
+    padding: 3px 6px;
+    font-size: 11px;
+}
+
+/* ---------------- 反应 / 豁免 / 借机攻击 中断横幅 ---------------- */
+.vtt-chud-interrupts {
+    position: absolute;
+    top: 84px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 36;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: min(540px, calc(100% - 40px));
+    pointer-events: none;
+}
+.vtt-chud-interrupt {
+    pointer-events: auto;
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, rgba(46, 22, 30, 0.96), rgba(20, 24, 38, 0.96));
+    border: 1px solid #f59f00;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55), 0 0 22px rgba(245, 159, 0, 0.25);
+    color: #fff6e6;
+    animation: vttChudSlideDown 0.22s ease-out;
+}
+.vtt-chud-interrupt.is-save {
+    border-color: #74c0fc;
+    background: linear-gradient(135deg, rgba(20, 36, 56, 0.96), rgba(16, 20, 32, 0.96));
+}
+.vtt-chud-interrupt.is-oa {
+    border-color: #ff6b6b;
+}
+.vtt-chud-interrupt-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 700;
+    color: #ffd479;
+    margin-bottom: 4px;
+}
+.vtt-chud-interrupt-desc {
+    font-size: 12px;
+    line-height: 1.45;
+    margin-bottom: 8px;
+    opacity: 0.94;
+}
+.vtt-chud-interrupt-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.vtt-chud-ttl-bar {
+    height: 3px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.16);
+    overflow: hidden;
+    margin-top: 8px;
+}
+.vtt-chud-ttl-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #f59f00, #ff6b6b);
+    transition: width 0.5s linear;
+}
+
+/* ---------------- 底部类 FVTT 战术行动栏 ---------------- */
+.vtt-chud-dock {
+    position: absolute;
+    bottom: 58px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 29;
+    width: min(760px, calc(100% - 28px));
+    border-radius: 14px;
+    background: rgba(14, 18, 27, 0.92);
+    border: 1px solid rgba(212, 175, 102, 0.38);
+    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.52);
+    backdrop-filter: blur(10px);
+    color: #f3ede0;
+    pointer-events: auto;
+    overflow: hidden;
+    font-size: 12px;
+}
+.vtt-chud-dock[hidden] { display: none; }
+.vtt-chud-dock.is-collapsed .vtt-chud-dock-body,
+.vtt-chud-dock.is-collapsed .vtt-chud-mods {
+    display: none;
+}
+
+.vtt-chud-dock-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 11px;
+    background: rgba(26, 32, 46, 0.92);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+.vtt-chud-actor-info {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+}
+.vtt-chud-turn-pill {
+    font-size: 10px;
+    padding: 2px 6px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.12);
+    color: #d7deeb;
+}
+.vtt-chud-turn-pill.is-yours {
+    background: rgba(244, 200, 93, 0.24);
+    border: 1px solid rgba(244, 200, 93, 0.65);
+    color: #ffe294;
+}
+.vtt-chud-economy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+}
+.vtt-chud-pip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 99px;
+    font-size: 11px;
+    background: rgba(82, 183, 136, 0.22);
+    border: 1px solid rgba(82, 183, 136, 0.52);
+    color: #b7f0d3;
+}
+.vtt-chud-pip.is-bonus {
+    background: rgba(245, 159, 0, 0.2);
+    border-color: rgba(245, 159, 0, 0.5);
+    color: #ffe09e;
+}
+.vtt-chud-pip.is-react {
+    background: rgba(116, 192, 252, 0.2);
+    border-color: rgba(116, 192, 252, 0.5);
+    color: #c5e6ff;
+}
+.vtt-chud-pip.is-move {
+    background: rgba(177, 151, 252, 0.2);
+    border-color: rgba(177, 151, 252, 0.5);
+    color: #e2d6ff;
+}
+.vtt-chud-pip.is-spent {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.14);
+    color: rgba(255, 255, 255, 0.42);
+    text-decoration: line-through;
+}
+
+.vtt-chud-mods {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 11px;
+    background: rgba(19, 24, 36, 0.85);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 11px;
+}
+.vtt-chud-mod-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+}
+.vtt-chud-seg {
+    display: inline-flex;
+    border-radius: 6px;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+}
+.vtt-chud-seg button {
+    border: none;
+    background: transparent;
+    color: #cfd6e3;
+    padding: 2px 7px;
+    font-size: 11px;
+    cursor: pointer;
+}
+.vtt-chud-seg button.is-active {
+    background: rgba(212, 166, 74, 0.88);
+    color: #16120b;
+    font-weight: 700;
+}
+.vtt-chud-chip-toggle {
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(34, 40, 56, 0.85);
+    color: #cfd6e3;
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 11px;
+    cursor: pointer;
+}
+.vtt-chud-chip-toggle.is-on {
+    background: rgba(239, 91, 91, 0.3);
+    border-color: #ff8787;
+    color: #ffd3d3;
+    font-weight: 600;
+}
+.vtt-chud-chip-toggle.is-ai-on {
+    background: rgba(77, 171, 247, 0.28);
+    border-color: #74c0fc;
+    color: #d0ebff;
+    font-weight: 600;
+}
+
+.vtt-chud-tabs {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 5px 11px 0;
+}
+.vtt-chud-tab-list {
+    display: flex;
+    gap: 4px;
+}
+.vtt-chud-tab {
+    border: 1px solid transparent;
+    border-bottom: none;
+    background: transparent;
+    color: rgba(243, 237, 224, 0.68);
+    padding: 4px 10px;
+    border-radius: 7px 7px 0 0;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.vtt-chud-tab.is-active {
+    background: rgba(36, 44, 62, 0.92);
+    border-color: rgba(240, 207, 133, 0.35);
+    color: #f4c85d;
+}
+
+.vtt-chud-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+    gap: 6px;
+    max-height: 158px;
+    overflow-y: auto;
+    padding: 8px 11px 10px;
+    background: rgba(24, 30, 44, 0.65);
+    scrollbar-width: thin;
+}
+.vtt-chud-action-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 7px 9px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(33, 41, 58, 0.92);
+    color: #f3ede0;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.14s ease, transform 0.1s ease, background 0.14s ease;
+}
+.vtt-chud-action-card:hover:not(.is-disabled) {
+    border-color: #f4c85d;
+    background: rgba(46, 56, 78, 0.96);
+    transform: translateY(-1px);
+}
+.vtt-chud-action-card.is-disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+.vtt-chud-ac-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    font-weight: 700;
+    font-size: 12px;
+}
+.vtt-chud-ac-sub {
+    font-size: 10px;
+    opacity: 0.8;
+    line-height: 1.3;
+}
+.vtt-chud-ac-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin-top: 2px;
+}
+.vtt-chud-tag {
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(244, 200, 93, 0.2);
+    color: #ffe294;
+}
+.vtt-chud-tag.is-dmg {
+    background: rgba(239, 91, 91, 0.22);
+    color: #ffc2c2;
+}
+.vtt-chud-tag.is-slot {
+    background: rgba(116, 192, 252, 0.2);
+    color: #c5e6ff;
+}
+.vtt-chud-mini-btn {
+    border: 1px solid rgba(244, 200, 93, 0.45);
+    background: rgba(212, 166, 74, 0.2);
+    color: #ffe294;
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-size: 10px;
+    cursor: pointer;
+}
+.vtt-chud-mini-btn:hover {
+    background: rgba(212, 166, 74, 0.42);
+}
+
+/* ---------------- 回合横幅 / 飘字伤害 / 画布 VFX ---------------- */
+.vtt-chud-turn-toast {
+    position: absolute;
+    top: 138px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 35;
+    padding: 9px 22px;
+    border-radius: 999px;
+    background: rgba(16, 19, 28, 0.92);
+    border: 1px solid #f4c85d;
+    color: #ffe7a3;
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55), 0 0 26px rgba(244, 200, 93, 0.32);
+    pointer-events: none;
+    animation: vttChudToast 2.1s ease forwards;
+}
+.vtt-chud-turn-toast.is-enemy {
+    border-color: #ff6b6b;
+    color: #ffc9c9;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55), 0 0 26px rgba(255, 107, 107, 0.3);
+}
+
+.vtt-chud-float {
+    position: absolute;
+    z-index: 36;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    font-weight: 900;
+    font-size: 18px;
+    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.9), 0 0 12px rgba(0, 0, 0, 0.7);
+    white-space: nowrap;
+    animation: vttChudFloatUp 1.55s cubic-bezier(0.18, 0.85, 0.35, 1) forwards;
+}
+.vtt-chud-float.is-dmg { color: #ff6b6b; }
+.vtt-chud-float.is-crit { color: #ffd43b; font-size: 24px; }
+.vtt-chud-float.is-heal { color: #69db7c; }
+.vtt-chud-float.is-miss { color: #adb5bd; font-size: 14px; }
+.vtt-chud-float.is-shield { color: #74c0fc; font-size: 16px; }
+.vtt-chud-float.is-tactical { color: #d0bfff; font-size: 14px; }
+
+.vtt-chud-ring {
+    position: absolute;
+    z-index: 31;
+    width: 68px;
+    height: 68px;
+    border-radius: 50%;
+    transform: translate(-50%, -50%) scale(0.4);
+    pointer-events: none;
+    border: 3px solid #ff6b6b;
+    box-shadow: 0 0 18px rgba(255, 107, 107, 0.65);
+    animation: vttChudRing 0.58s ease-out forwards;
+}
+.vtt-chud-ring.is-crit {
+    border-color: #ffd43b;
+    width: 96px;
+    height: 96px;
+    box-shadow: 0 0 28px rgba(255, 212, 59, 0.9);
+}
+.vtt-chud-ring.is-shield {
+    border-color: #74c0fc;
+    background: radial-gradient(circle, rgba(116, 192, 252, 0.28), transparent 68%);
+    box-shadow: 0 0 22px rgba(116, 192, 252, 0.85);
+}
+.vtt-chud-ring.is-heal {
+    border-color: #69db7c;
+    box-shadow: 0 0 22px rgba(105, 219, 124, 0.8);
+}
+
+.vtt-chud-vfx-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 30;
+}
+.vtt-chud-beam {
+    stroke-linecap: round;
+    animation: vttChudBeam 0.45s ease-out forwards;
+}
+
+.vtt-chud-reticle {
+    position: absolute;
+    z-index: 24;
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
+    border: 2px dashed rgba(255, 99, 99, 0.9);
+    box-shadow: 0 0 14px rgba(255, 99, 99, 0.45);
+    pointer-events: none;
+    animation: vttChudSpin 6s linear infinite;
+}
+
+.vtt-chud-shake {
+    animation: vttChudShake 0.34s ease-in-out;
+}
+
+/* 右侧栏战斗面板增强 */
+.vtt-rail-combat-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 8px 0;
+}
+.vtt-rail-combat-log {
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 8px;
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.22);
+    max-height: 170px;
+    overflow-y: auto;
+    font-size: 11px;
+    line-height: 1.45;
+}
+.vtt-rail-combat-log li {
+    padding: 3px 0;
+    border-bottom: 1px dashed rgba(255, 255, 255, 0.08);
+}
+.vtt-rail-combat-log li:last-child { border-bottom: none; }
+.vtt-init-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+    margin-top: 2px;
+    font-size: 10px;
+}
+
+@keyframes vttChudFloatUp {
+    0% { opacity: 0; transform: translate(-50%, -20%) scale(0.75); }
+    16% { opacity: 1; transform: translate(-50%, -55%) scale(1.12); }
+    100% { opacity: 0; transform: translate(-50%, -145%) scale(0.96); }
+}
+@keyframes vttChudRing {
+    0% { opacity: 0.95; transform: translate(-50%, -50%) scale(0.35); }
+    100% { opacity: 0; transform: translate(-50%, -50%) scale(1.55); }
+}
+@keyframes vttChudBeam {
+    0% { opacity: 0.95; stroke-width: 6; }
+    100% { opacity: 0; stroke-width: 1; }
+}
+@keyframes vttChudToast {
+    0% { opacity: 0; transform: translate(-50%, -14px) scale(0.95); }
+    14% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+    82% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+    100% { opacity: 0; transform: translate(-50%, -10px) scale(0.97); }
+}
+@keyframes vttChudSlideDown {
+    from { opacity: 0; transform: translateY(-10px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+@keyframes vttChudPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(224, 82, 82, 0.45); }
+    50% { box-shadow: 0 0 0 4px rgba(224, 82, 82, 0.15); }
+}
+@keyframes vttChudSpin {
+    from { transform: translate(-50%, -50%) rotate(0deg); }
+    to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+@keyframes vttChudShake {
+    0%, 100% { transform: translate3d(0, 0, 0); }
+    20% { transform: translate3d(-5px, 2px, 0); }
+    40% { transform: translate3d(5px, -3px, 0); }
+    60% { transform: translate3d(-4px, -2px, 0); }
+    80% { transform: translate3d(3px, 2px, 0); }
+}
+
+/* ---------------- 客户端 AoE 范围法术预览 & 自动框选目标 ---------------- */
+.vtt-chud-aoe-capture {
+    position: absolute;
+    inset: 0;
+    z-index: 25;
+    cursor: crosshair;
+    pointer-events: auto;
+    background: transparent;
+}
+.vtt-chud-aoe-capture[hidden] { display: none; }
+
+.vtt-chud-aoe-shape {
+    fill: rgba(255, 146, 43, 0.22);
+    stroke: #ffa94d;
+    stroke-width: 2.2;
+    stroke-dasharray: 7 4;
+    transition: fill 0.15s ease;
+}
+.vtt-chud-aoe-shape.is-locked {
+    fill: rgba(255, 107, 107, 0.26);
+    stroke: #ffd43b;
+    stroke-dasharray: none;
+    stroke-width: 2.6;
+}
+.vtt-chud-aoe-origin {
+    fill: #ffd43b;
+    stroke: #1b150c;
+    stroke-width: 1.8;
+}
+.vtt-chud-aoe-hit-ring {
+    fill: rgba(255, 212, 59, 0.14);
+    stroke: #ffe066;
+    stroke-width: 2.6;
+    stroke-dasharray: 5 3;
+}
+
+.vtt-chud-aoe-bar {
+    position: absolute;
+    top: auto;
+    bottom: 168px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 33;
+    width: min(680px, calc(100% - 28px));
+    padding: 8px 12px;
+    border-radius: 12px;
+    background: rgba(16, 20, 31, 0.95);
+    border: 1px solid rgba(255, 169, 77, 0.65);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.56);
+    backdrop-filter: blur(10px);
+    color: #f8f0df;
+    font-size: 12px;
+    pointer-events: auto;
+    animation: vttChudSlideDown 0.18s ease-out;
+}
+.vtt-chud-aoe-bar[hidden] { display: none; }
+
+.vtt-chud-aoe-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 6px;
+}
+.vtt-chud-aoe-hint {
+    font-size: 11px;
+    color: rgba(248, 240, 223, 0.72);
+}
+.vtt-chud-aoe-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+}
+.vtt-chud-aoe-size {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+}
+.vtt-chud-aoe-size input {
+    width: 54px;
+    padding: 2px 5px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(28, 34, 48, 0.92);
+    color: #fff;
+    font-size: 11px;
+}
+.vtt-chud-aoe-deg {
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    min-width: 30px;
+    text-align: center;
+    color: #ffd43b;
+}
+.vtt-chud-aoe-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+.vtt-chud-aoe-pill {
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(30, 36, 52, 0.85);
+    color: #cfd6e3;
+    border-radius: 99px;
+    padding: 2px 9px;
+    font-size: 11px;
+    cursor: pointer;
+}
+.vtt-chud-aoe-pill.is-in-area {
+    border-color: rgba(255, 169, 77, 0.55);
+}
+.vtt-chud-aoe-pill.is-hit {
+    background: rgba(255, 146, 43, 0.34);
+    border-color: #ffd43b;
+    color: #fff3bf;
+    font-weight: 600;
+}
+.vtt-chud-tag.is-aoe {
+    background: rgba(255, 146, 43, 0.22);
+    border: 1px solid rgba(255, 169, 77, 0.5);
+    color: #ffd8a8;
+}
+.vtt-chud-mini-btn.is-aoe {
+    background: rgba(255, 146, 43, 0.28);
+    border-color: rgba(255, 169, 77, 0.65);
+    color: #ffe8cc;
+}
+
+@media (max-width: 768px) {
+    .vtt-chud-strip {
+        padding: 4px 6px;
+        gap: 6px;
+    }
+    .vtt-chud-dock {
+        left: 6px;
+        right: 6px;
+        bottom: 6px;
+        padding: 6px 8px;
+        font-size: 11px;
+    }
+    .vtt-chud-interrupts {
+        top: 66px;
+        width: calc(100% - 16px);
+    }
+    .vtt-chud-aoe-bar {
+        bottom: 120px;
+        width: calc(100% - 16px);
+        font-size: 11px;
+    }
+}

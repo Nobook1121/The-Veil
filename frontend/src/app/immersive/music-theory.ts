@@ -135,7 +135,7 @@ namespace TrpgImmersiveMusicTheory {
         daily: {
             tempo: 78,
             root: 60,
-            mode: "dorian",
+            mode: "major",
             strategy: "functional",
             progression: [0, 5, 3, 4, 0],
             colors: ["add9", "sus2", "maj7", "min7", "plain"],

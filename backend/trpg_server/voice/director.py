@@ -237,7 +237,7 @@ def _payload(
             "interrupt_policy": str(effective.get("interrupt_policy") or "interrupt"),
             "ducking": bool(effective.get("ducking")),
             "ducking_level": int(effective.get("ducking_level") or 0),
-            "max_segment_chars": int(effective.get("max_segment_chars") or 40),
+            "max_segment_chars": int(effective.get("max_segment_chars") or 60),
             "max_turn_chars": int(effective.get("max_turn_chars") or 800),
             "max_segments": int(effective.get("max_segments") or 24),
             "allow_personal": bool(effective.get("allow_personal")),

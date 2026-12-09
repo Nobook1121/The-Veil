@@ -228,6 +228,23 @@ class ConfigManager {
         configSetInputValue("immersiveScenarioQuotaMb", this.get("general", "immersive", "illustration_scenario_quota_mb", 256));
         configSetInputValue("immersiveScenarioMaxImageMb", this.get("general", "immersive", "illustration_scenario_max_image_mb", 8));
         configSetSelectValue("immersiveScenarioOverflow", this.get("general", "immersive", "illustration_scenario_overflow", "lru"));
+        // AI 对话语音配音：必须完整回填全部语音控件，否则保存设置页其它项时会被空表单钳回最小值。
+        configSetCheckboxValue("voiceEnabled", this.get("general", "immersive", "voice_enabled", true));
+        configSetSelectValue("voiceEngine", this.get("general", "immersive", "voice_engine", "system"));
+        configSetInputValue("voiceEngineAllowed", this.get("general", "immersive", "voice_engine_allowed", "system,local"));
+        configSetCheckboxValue("voiceAutoplay", this.get("general", "immersive", "voice_autoplay", true));
+        configSetInputValue("voiceVolume", this.get("general", "immersive", "voice_volume", 80));
+        configSetInputValue("voiceRate", this.get("general", "immersive", "voice_rate", 100));
+        configSetInputValue("voiceMaxTurnChars", this.get("general", "immersive", "voice_max_turn_chars", 800));
+        configSetInputValue("voiceMaxSegmentChars", this.get("general", "immersive", "voice_max_segment_chars", 60));
+        configSetInputValue("voiceMaxSegments", this.get("general", "immersive", "voice_max_segments", 24));
+        configSetSelectValue("voiceInterruptPolicy", this.get("general", "immersive", "voice_interrupt_policy", "interrupt"));
+        configSetCheckboxValue("voiceDucking", this.get("general", "immersive", "voice_ducking", true));
+        configSetInputValue("voiceDuckingLevel", this.get("general", "immersive", "voice_ducking_level", 35));
+        configSetInputValue("voiceRoomHourlyCap", this.get("general", "immersive", "voice_room_hourly_cap", 120));
+        configSetCheckboxValue("voiceAllowPersonal", this.get("general", "immersive", "voice_allow_personal", true));
+        configSetInputValue("voiceCloudBaseUrl", this.get("general", "immersive", "voice_cloud_base_url", ""));
+        configSetInputValue("voiceCloudModel", this.get("general", "immersive", "voice_cloud_model", ""));
         // 本地多音色语音：权重路径、并发、超时与房间缓存额度。
         configSetCheckboxValue("voiceLocalEnabled", this.get("general", "immersive", "voice_local_enabled", false));
         configSetInputValue("voiceLocalBaseUrl", this.get("general", "immersive", "voice_local_base_url", ""));

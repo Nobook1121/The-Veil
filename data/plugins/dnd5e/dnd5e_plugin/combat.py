@@ -18,7 +18,10 @@ from typing import Any, Callable, Mapping
 from dnd5e_plugin.effect_changes import effective_sheet, weapon_row as merge_weapon_row
 from dnd5e_plugin.effects import (
     attack_modifiers,
+    consume_attack_stances,
+    effect_ac_bonus,
     effective_speed,
+    flags_of,
 )
 from dnd5e_plugin.rules import (
     ability_modifier,
@@ -27,6 +30,7 @@ from dnd5e_plugin.rules import (
     sheet_of,
 )
 from trpg_server.combat.contracts import DamageOutcome, RoundEndOutcome
+from trpg_server.ruleset.effects import add_effect, effects_of, remove_effect
 from trpg_server.ruleset.resources import ResourceDelta, apply_delta
 
 logger = logging.getLogger(__name__)
@@ -45,6 +49,9 @@ DEFAULT_UNARMED = {
 _DICE_RE = re.compile(r"^\s*(\d*)d(\d+)\s*([+-]\s*\d+)?\s*$", re.IGNORECASE)
 _FLAT_RE = re.compile(r"^\s*([+-]?\d+)\s*$")
 _COMBATANT_ID_UNSAFE = re.compile(r"[^A-Za-z0-9_-]+")
+MAX_DICE_COUNT = 30
+MAX_DIE_SIDES = 100
+MAX_DICE_FIXED = 100
 
 
 def combatant_id_for(name: Any) -> str:
@@ -154,20 +161,20 @@ def _pack_entry(type_name: str, identifier: Any) -> dict[str, Any] | None:
 
 
 def _parse_damage(expression: Any) -> tuple[list[tuple[int, int]], int]:
-    """把 ``1d8`` / ``2d6+3`` / ``1`` 解析成 ``([(count, sides)], fixed)``。"""
+    """把 ``1d8`` / ``2d6+3`` / ``1`` 解析成受限的 ``([(count, sides)], fixed)``。"""
     text = _text(expression)
     if not text:
         return [(1, 4)], 0
     flat = _FLAT_RE.match(text)
     if flat:
-        return [], max(0, int(flat.group(1)))
+        return [], max(0, min(MAX_DICE_FIXED, int(flat.group(1))))
     match = _DICE_RE.match(text)
     if not match:
         return [(1, 4)], 0
-    count = int(match.group(1) or 1)
-    sides = int(match.group(2) or 4)
-    fixed = int((match.group(3) or "0").replace(" ", ""))
-    return [(max(0, count), max(1, sides))], fixed
+    count = max(0, min(MAX_DICE_COUNT, int(match.group(1) or 1)))
+    sides = max(1, min(MAX_DIE_SIDES, int(match.group(2) or 4)))
+    fixed = max(-MAX_DICE_FIXED, min(MAX_DICE_FIXED, int((match.group(3) or "0").replace(" ", ""))))
+    return [(count, sides)], fixed
 
 
 def _roll_terms(
@@ -178,24 +185,25 @@ def _roll_terms(
     critical: bool = False,
     critical_mode: str = "double_dice",
 ) -> tuple[int, list[dict[str, Any]]]:
-    """掷伤害骰。
+    """掷伤害骰（受最大骰数与面数护栏保护）。
 
     ``critical_mode`` 决定暴击时的骰子处理：``double_dice``（默认，骰数翻倍）
     或 ``max_dice``（骰数不变、每颗取最大值）。非暴击时两者一致。
     """
-    total = max(0, int(fixed))
+    total = max(0, min(MAX_DICE_FIXED, int(fixed)))
     detail: list[dict[str, Any]] = []
     for count, sides in terms:
-        base = max(0, int(count))
+        safe_sides = max(1, min(MAX_DIE_SIDES, int(sides)))
+        base = max(0, min(MAX_DICE_COUNT, int(count)))
         if critical and critical_mode == "max_dice":
             actual = base
-            rolls = [max(1, int(sides)) for _ in range(actual)]
+            rolls = [safe_sides for _ in range(actual)]
         else:
             actual = base * (2 if critical else 1)
-            rolls = [_roll_die(rng, sides) for _ in range(actual)]
+            rolls = [_roll_die(rng, safe_sides) for _ in range(actual)]
         subtotal = sum(rolls)
         total += subtotal
-        detail.append({"count": actual, "sides": sides, "rolls": rolls, "total": subtotal})
+        detail.append({"count": actual, "sides": safe_sides, "rolls": rolls, "total": subtotal})
     return total, detail
 
 
@@ -398,10 +406,41 @@ def _apply_workflow_actions(
         elif kind == "condition.add":
             condition = _text(action.get("condition"))
             if condition:
-                bucket = target.setdefault("conditions", [])
-                if isinstance(bucket, list) and condition not in bucket:
-                    bucket.append(condition)
+                effects_engine = getattr(rules, "effects", None)
+                routed = False
+                if effects_engine is not None and callable(getattr(effects_engine, "apply", None)):
+                    res = effects_engine.apply(
+                        target,
+                        {
+                            "condition": condition,
+                            "source": _text(attack.get("name")) or "workflow",
+                        },
+                        combat=combat,
+                    )
+                    if not res.get("error"):
+                        routed = True
+                        if res.get("immune"):
+                            applied.append({"type": kind, "condition": condition, "target": "target", "immune": True})
+                        else:
+                            applied.append({"type": kind, "condition": condition, "target": "target"})
+                if not routed:
+                    bucket = target.setdefault("conditions", [])
+                    if isinstance(bucket, list) and condition not in bucket:
+                        bucket.append(condition)
+                    applied.append({"type": kind, "condition": condition, "target": "target"})
+        elif kind == "condition.remove":
+            condition = _text(action.get("condition"))
+            if condition:
+                effects_engine = getattr(rules, "effects", None)
+                if effects_engine is not None and callable(getattr(effects_engine, "remove", None)):
+                    effects_engine.remove(target, condition)
+                bucket = target.get("conditions")
+                if isinstance(bucket, list) and condition in bucket:
+                    bucket.remove(condition)
                 applied.append({"type": kind, "condition": condition, "target": "target"})
+        elif kind == "damage.reduce":
+            amount = max(0, _as_int(action.get("amount"), 0))
+            applied.append({"type": kind, "amount": amount})
         elif kind == "resource.spend":
             uses = attack.get("uses") if isinstance(attack.get("uses"), Mapping) else None
             if uses is not None:
@@ -448,6 +487,31 @@ def _grants_attack_modes(effects: Any) -> dict[str, Any]:
             modes[kind] = True
     return modes
 
+def _run_named_hooks(
+    trigger: str,
+    context: Mapping[str, Any],
+    hooks: list[dict[str, Any]],
+    *,
+    rng: Any,
+) -> dict[str, Any] | None:
+    if not hooks:
+        return None
+    try:
+        from dnd5e_plugin import effect_runtime as runtime
+    except Exception:  # noqa: BLE001 - 模块缺席时静默跳过
+        return None
+
+    def hook_rng() -> float:
+        """运行时求值器要 ``[0,1)`` 均匀随机；战斗引擎的 rng 是 ``rng(sides)``。"""
+        try:
+            roll = int(rng(20))
+        except Exception:  # noqa: BLE001 - 不可用的 rng 退化为中值
+            return 0.5
+        return max(0.0, min(0.9999, (roll - 1) / 20.0))
+
+    return runtime.run(trigger, dict(context), hooks, rng=hook_rng)
+
+
 def _run_workflow_hooks(
     rules: Any,
     attacker: dict[str, Any],
@@ -458,31 +522,22 @@ def _run_workflow_hooks(
     hit: bool,
     rng: Any,
     combat: Mapping[str, Any] | None,
+    trigger: str | None = None,
 ) -> dict[str, Any] | None:
     hooks = _combat_hooks(attacker_card, attack, attacker)
     if not hooks:
         return None
-    try:
-        from dnd5e_plugin import effect_runtime as runtime
-    except Exception:  # noqa: BLE001 - 模块缺席时静默跳过
-        return None
+    actual_trigger = trigger or ("onHit" if hit else "onMiss")
     context = {"self": attacker, "target": target, "weapon": dict(attack), "hit": bool(hit)}
-
-    def hook_rng() -> float:
-        """运行时求值器要 ``[0,1)`` 均匀随机；战斗引擎的 rng 是 ``rng(sides)``。"""
-        try:
-            roll = int(rng(20))
-        except Exception:  # noqa: BLE001 - 不可用的 rng 退化为中值
-            return 0.5
-        return max(0.0, min(0.9999, (roll - 1) / 20.0))
-
-    outcome = runtime.run("onHit" if hit else "onMiss", context, hooks, rng=hook_rng)
+    outcome = _run_named_hooks(actual_trigger, context, hooks, rng=rng)
+    if not isinstance(outcome, Mapping):
+        return None
     actions = [item for item in outcome.get("actions") or [] if isinstance(item, Mapping)]
     applied = _apply_workflow_actions(
         rules, attacker, target, attack, actions, rng=rng, combat=combat
     )
     return {
-        "trigger": "onHit" if hit else "onMiss",
+        "trigger": actual_trigger,
         "hooks": len(hooks),
         "actions": applied,
         "notes": list(outcome.get("notes") or []),
@@ -579,7 +634,14 @@ def _weapon_attack(row: Mapping[str, Any], sheet: Mapping[str, Any]) -> dict[str
     elif override in {"str", "dex", "con", "int", "wis", "cha"}:
         ability = override
     else:
-        ability = "dex" if ("finesse" in properties or kind == "ranged") else "str"
+        if "finesse" in properties:
+            ability = (
+                "dex"
+                if ability_score(sheet, "dex") >= ability_score(sheet, "str")
+                else "str"
+            )
+        else:
+            ability = "dex" if kind == "ranged" else "str"
     modifier = ability_modifier(ability_score(sheet, ability))
     level = sheet.get("level", 1)
     bonus = modifier + (_effective_proficiency(sheet, level) if _proficient_with_weapon(sheet, row) else 0)
@@ -688,6 +750,8 @@ def _player_attacks(sheet: Mapping[str, Any], effects: Any = None) -> list[dict[
 
 
 def _monster_attacks(monster: Mapping[str, Any]) -> list[dict[str, Any]]:
+    from dnd5e_plugin.combat_actions import parse_rider_save
+
     attacks: list[dict[str, Any]] = []
     for action in monster.get("actions") or []:
         if not isinstance(action, Mapping):
@@ -695,21 +759,42 @@ def _monster_attacks(monster: Mapping[str, Any]) -> list[dict[str, Any]]:
         action_type = _text(action.get("type")).casefold()
         if "weapon" not in action_type and action_type not in {"melee", "ranged"}:
             continue
-        damage_rows = action.get("damage") if isinstance(action.get("damage"), list) else []
-        damage = damage_rows[0] if damage_rows and isinstance(damage_rows[0], Mapping) else {}
-        attacks.append(
+        damage_rows = [
+            item for item in (action.get("damage") if isinstance(action.get("damage"), list) else [])
+            if isinstance(item, Mapping)
+        ]
+        damage = damage_rows[0] if damage_rows else {}
+        extra_damage = [
             {
-                "id": _text(action.get("name")),
-                "name": _text(action.get("name")),
-                "kind": "ranged" if "ranged" in action_type and "melee" not in action_type else "melee",
-                "attack_bonus": _as_int(action.get("attack_bonus"), 0),
-                "damage_bonus": 0,
-                "damage_dice": _text(damage.get("dice") or "1d4"),
-                "damage_type": _text(damage.get("type") or "bludgeoning"),
-                "versatile_dice": "",
-                "properties": [],
+                "dice": _text(row.get("dice")),
+                "type": _text(row.get("type") or "untyped"),
             }
-        )
+            for row in damage_rows[1:]
+            if _text(row.get("dice"))
+        ]
+        row_out: dict[str, Any] = {
+            "id": _text(action.get("name")),
+            "name": _text(action.get("name")),
+            "kind": "ranged" if "ranged" in action_type and "melee" not in action_type else "melee",
+            "attack_bonus": _as_int(action.get("attack_bonus"), 0),
+            "damage_bonus": 0,
+            "damage_dice": _text(damage.get("dice") or "1d4"),
+            "damage_type": _text(damage.get("type") or "bludgeoning"),
+            "versatile_dice": "",
+            "properties": [],
+        }
+        if _as_int(action.get("reach_ft"), 0) > 0:
+            row_out["reach_ft"] = _as_int(action.get("reach_ft"), 5)
+        if isinstance(action.get("range"), Mapping) and action.get("range"):
+            row_out["range"] = dict(action["range"])
+        if extra_damage:
+            row_out["extra_damage"] = extra_damage
+        rider = parse_rider_save(action)
+        if rider is not None:
+            row_out["rider_save"] = rider
+        if _text(action.get("text")):
+            row_out["text"] = _text(action.get("text"))
+        attacks.append(row_out)
     return attacks
 
 
@@ -988,6 +1073,21 @@ class Dnd5eCombatRules:
         from dnd5e_plugin.spells import prepare_spellcasting
 
         prepare_spellcasting(combatant, sheet)
+        from dnd5e_plugin.combat_actions import (
+            class_id_of,
+            ensure_feature_uses,
+            extra_attacks_count,
+        )
+
+        cid = class_id_of(combatant, card)
+        if cid:
+            combatant["class_id"] = cid
+        if isinstance(sheet.get("features"), list) and sheet.get("features"):
+            combatant["features"] = list(sheet["features"])
+        extra_atk = extra_attacks_count(combatant, card)
+        if extra_atk > 1:
+            combatant["extra_attacks"] = extra_atk
+        ensure_feature_uses(combatant, card)
         if not effects.empty:
             profile = combatant.get("spellcasting")
             delta = effects.spell_attack_bonus()
@@ -1024,8 +1124,41 @@ class Dnd5eCombatRules:
         combatant["damage_resistances"] = list(monster.get("damage_resistances") or [])
         combatant["damage_vulnerabilities"] = list(monster.get("damage_vulnerabilities") or [])
         combatant["damage_immunities"] = list(monster.get("damage_immunities") or [])
+        if isinstance(monster.get("traits"), list) and monster.get("traits"):
+            combatant["traits"] = [dict(t) if isinstance(t, Mapping) else {"name": str(t)} for t in monster["traits"]]
+        if isinstance(monster.get("reactions"), list) and monster.get("reactions"):
+            combatant["reactions"] = [dict(r) if isinstance(r, Mapping) else {"name": str(r)} for r in monster["reactions"]]
+        if isinstance(monster.get("legendary_actions"), list) and monster.get("legendary_actions"):
+            combatant["legendary_actions"] = [
+                dict(la) if isinstance(la, Mapping) else {"name": str(la)} for la in monster["legendary_actions"]
+            ]
+        if isinstance(monster.get("senses"), Mapping) and monster.get("senses"):
+            combatant["senses"] = dict(monster["senses"])
+        if isinstance(monster.get("skills"), Mapping) and monster.get("skills"):
+            combatant["skills"] = dict(monster["skills"])
+        from dnd5e_plugin.combat_actions import parse_monster_multiattack
+
+        multi = parse_monster_multiattack(monster)
+        if multi > 1:
+            combatant["multiattack"] = multi
+            combatant["extra_attacks"] = multi
 
     # -- 攻击结算 ---------------------------------------------------------
+    def reaction_candidates_for_attack(
+        self,
+        attacker: Mapping[str, Any],
+        target: Mapping[str, Any],
+        action: Mapping[str, Any],
+        plan: Mapping[str, Any],
+        *,
+        attacker_card: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """返回命中后目标可用的全部 5e 反应选项（护盾/直觉闪避/吸收元素/招架）。"""
+        from dnd5e_plugin.combat_actions import reaction_candidates_for_attack as _candidates
+
+        attack = self._select_attack(attacker, action.get("weapon"), attacker_card)
+        return _candidates(target, attacker, attack, plan)
+
     def resolve_attack_action(
         self,
         attacker: dict[str, Any],
@@ -1033,10 +1166,13 @@ class Dnd5eCombatRules:
         action: Mapping[str, Any],
         *,
         attacker_card: Mapping[str, Any] | None = None,
+        target_card: Mapping[str, Any] | None = None,
         rng: Callable[[int], int] | None = None,
         settings: Any = None,
         combat: Mapping[str, Any] | None = None,
         ac_bonus: int = 0,
+        damage_multiplier: float = 1.0,
+        temp_resist_type: str = "",
         dry_run: bool = False,
     ) -> dict[str, Any]:
         slot = _text(action.get("slot") or action.get("action_slot") or "action").lower()
@@ -1046,19 +1182,47 @@ class Dnd5eCombatRules:
         if attack is None:
             return {"error": f"{attacker.get('name')} 没有可用的攻击"}
 
+        is_ranged = _text(attack.get("kind")).casefold() == "ranged"
+        attack_ability = _text(attack.get("ability")).casefold() or ("dex" if is_ranged else "str")
+        # 射程判定（传入 range_distance_ft 时生效：超远射程拒绝，普通~远射程劣势）
+        range_disadv = False
+        range_note = ""
+        dist_raw = action.get("range_distance_ft")
+        if is_ranged and dist_raw not in (None, ""):
+            dist_ft = _as_int(dist_raw, 0)
+            rng_info = attack.get("range") if isinstance(attack.get("range"), Mapping) else {}
+            normal_ft = _as_int(rng_info.get("normal_ft", rng_info.get("value")), 0)
+            long_ft = _as_int(rng_info.get("long_ft", rng_info.get("long")), 0)
+            if long_ft > 0 and dist_ft > long_ft:
+                return {"error": f"目标距离 {dist_ft} ft，超出{attack.get('name')}最大射程 {long_ft} ft。"}
+            if normal_ft > 0 and dist_ft > normal_ft:
+                range_disadv = True
+                range_note = f"远射程劣势（{dist_ft} ft > {normal_ft} ft）"
+
+        # 消耗品/有限次数武器（显式 consume_use=True 且非 dry_run 时扣减）
+        if action.get("consume_use") and not dry_run:
+            for orig in attacker.get("attacks") or []:
+                if isinstance(orig, dict) and _text(orig.get("name")).casefold() == _text(attack.get("name")).casefold():
+                    uses_row = orig.get("uses")
+                    if isinstance(uses_row, dict) and _as_int(uses_row.get("max"), 0) > 0:
+                        cur_u = _as_int(uses_row.get("value"), 0)
+                        if cur_u <= 0:
+                            return {"error": f"{attack.get('name')} 的可用次数已耗尽。"}
+                        uses_row["value"] = cur_u - 1
+                        attack = {**attack, "uses": dict(uses_row)}
+                    break
+
         # 效果引擎（midi-qol 子集）：攻击 d20 模式与暴击阈值。卡面没效果时零影响。
         effect_roll_mode = 0
         crit_threshold = 20
         card_effects = None
-        attack_kind = "rwak" if _text(attack.get("kind")).casefold() == "ranged" else "mwak"
+        attack_kind = "rwak" if is_ranged else "mwak"
         if isinstance(attacker_card, Mapping):
             card_effects = effective_sheet(sheet_of(attacker_card))
             if not card_effects.empty:
                 effect_roll_mode = card_effects.attack_roll_mode(attack_kind)
                 crit_threshold = card_effects.critical_threshold(attack_kind)
         if card_effects is None or card_effects.empty:
-            # 卡面没传（例如已准备的好战斗者直接被 AI 工具使用）时，用
-            # 准备阶段写进战斗者的效果值，口径一致。
             modes = attacker.get("effect_attack_roll_mode")
             if isinstance(modes, Mapping):
                 effect_roll_mode = _as_int(modes.get(attack_kind), 0)
@@ -1066,10 +1230,54 @@ class Dnd5eCombatRules:
             if isinstance(thresholds, Mapping):
                 crit_threshold = max(2, min(20, _as_int(thresholds.get(attack_kind), 20)))
 
+        # onUse 掷骰前工作流钩子（只读 pre-roll 优劣势，dry_run 安全）
+        on_use_adv = False
+        on_use_dis = False
+        all_hooks = _combat_hooks(attacker_card, attack, attacker)
+        if all_hooks:
+            pre_outcome = _run_named_hooks(
+                "onUse",
+                {"self": attacker, "target": target, "weapon": dict(attack), "hit": False},
+                all_hooks,
+                rng=rng,
+            )
+            for act in (pre_outcome or {}).get("actions") or []:
+                if not isinstance(act, Mapping):
+                    continue
+                atype = _text(act.get("type")).lower()
+                if atype == "attack.advantage":
+                    on_use_adv = True
+                elif atype == "attack.disadvantage":
+                    on_use_dis = True
+
+        # 鲁莽攻击开关：内联开启时立刻挂上鲁莽姿态（非 dry_run）
+        flavor_tags: list[str] = []
+        a_flags = flags_of(attacker)
+        reckless_used = bool(action.get("reckless")) and not is_ranged and attack_ability == "str"
+        if reckless_used and not dry_run:
+            remove_effect(attacker, kind="feature", source="reckless_attack")
+            add_effect(
+                attacker,
+                {
+                    "kind": "feature",
+                    "label": "鲁莽攻击",
+                    "source": "reckless_attack",
+                    "duration": {"unit": "turn", "remaining": 1, "timing": "turn_start"},
+                    "detail": {
+                        "feature": "reckless_attack",
+                        "effects": {
+                            "melee_str_attack_advantage": True,
+                            "attacks_against_advantage": True,
+                        },
+                    },
+                },
+            )
+            flavor_tags.append("reckless_attack")
+
         condition_mods = attack_modifiers(
             attacker,
             target,
-            ranged=_text(attack.get("kind")).casefold() == "ranged",
+            ranged=is_ranged,
         )
         preset_rolls = action.get("attack_rolls")
         if isinstance(preset_rolls, list) and preset_rolls:
@@ -1085,25 +1293,33 @@ class Dnd5eCombatRules:
             else:
                 natural = _roll_die(rng, 20)
                 rolls = [natural]
-        advantage = bool(action.get("advantage") or action.get("adv")) or condition_mods["advantage"]
+        advantage = (
+            bool(action.get("advantage") or action.get("adv"))
+            or condition_mods["advantage"]
+            or on_use_adv
+            or reckless_used
+            or (bool(a_flags.get("melee_str_attack_advantage")) and not is_ranged and attack_ability == "str")
+        )
         disadvantage = (
-            bool(action.get("disadvantage") or action.get("dis")) or condition_mods["disadvantage"]
+            bool(action.get("disadvantage") or action.get("dis"))
+            or condition_mods["disadvantage"]
+            or on_use_dis
+            or range_disadv
+            or (is_ranged and bool(action.get("ranged_in_melee")))
         )
         if effect_roll_mode > 0:
             advantage = True
         elif effect_roll_mode < 0:
             disadvantage = True
-        # 夹击：房间开启且本次近战攻击被标记为夹击时给优势。
         if (
             _rule_flag(settings, "dnd5e_flanking")
             and (action.get("flanking") or action.get("flank"))
-            and _text(attack.get("kind")).casefold() != "ranged"
+            and not is_ranged
         ):
             advantage = True
-        # 变体负重达到重载时，攻击检定带劣势（分级在开战准备时算好）。
+            flavor_tags.append("flanking")
         if _text(attacker.get("encumbrance")).lower() == "heavy":
             disadvantage = True
-        # 目标侧 grants：持有者让「攻击者对其攻击」获得优势/劣势（可按类型过滤）。
         granted = target.get("grants_attack") if isinstance(target, Mapping) else None
         if isinstance(granted, Mapping):
             attacker_type = _text(attacker.get("creature_type")).casefold()
@@ -1131,13 +1347,15 @@ class Dnd5eCombatRules:
             rolls.append(rerolled)
             natural = rerolled
 
+        # 一次性姿态（隐匿/协助/被牵制）：掷骰后消耗（dry_run 不消耗）
+        if not dry_run:
+            consume_attack_stances(attacker, target)
+
         target_ac = _as_int(target.get("armorClass") or target.get("ac"), 10)
-        # ``attributes.ac.cover`` 已经并进 ``armorClass``（见 :meth:`_prepare_player`
-        # 与 ``statblock`` 的 ``ac_cover``）：这里按 FVTT 的「掩蔽取高、不叠加」
-        # 口径**只补差额**——action 的 cover 参数与效果里的同名值加起来只算一次。
+        # 生效中的临时 AC 效果（如护盾术 +5 持续至下回合开始、虔诚护盾 +2）
+        target_ac += effect_ac_bonus(target)
         baked_cover = max(0, _as_int(target.get("ac_cover"), 0))
         cover = _text(action.get("cover")).lower()
-        # 掩体规则关闭时忽略所有掩体加值与全掩体禁攻。
         cover_enabled = _text(house_rule(settings, "dnd5e_cover_rule", "standard")).lower() != "none"
         action_cover = 0
         if cover_enabled and cover in {"half", "半", "half_cover"}:
@@ -1163,37 +1381,72 @@ class Dnd5eCombatRules:
         if cover_enabled:
             target_ac += max(0, action_cover - baked_cover)
         else:
-            # 房规关掉掩体时，效果并进 AC 的那份也要摘掉——否则「忽略掩体」
-            # 只对 action 参数生效，对效果路径失效。
             target_ac = max(0, target_ac - baked_cover)
         target_ac += max(0, _as_int(ac_bonus, 0))
 
-        attack_bonus = _as_int(attack.get("attack_bonus"), 0)
+        # 额外攻击加值骰（如祝福术 1d4 / 诗人激励）与固定修正；忽略整数 0（CoC 奖励骰字段）
+        attack_bonus = _as_int(attack.get("attack_bonus"), 0) + _as_int(action.get("attack_bonus_extra"), 0)
+        bonus_die_note = ""
+        frozen_bonus_rolled: int | None = None
+        raw_bonus_dice = action.get("bonus_dice_formula")
+        if raw_bonus_dice is None and isinstance(action.get("bonus_dice"), str):
+            raw_bonus_dice = action.get("bonus_dice")
+        bonus_dice_expr = _text(raw_bonus_dice)
+        if action.get("bonus_dice_rolled") not in (None, ""):
+            frozen_bonus_rolled = _as_int(action.get("bonus_dice_rolled"), 0)
+            attack_bonus += frozen_bonus_rolled
+            bonus_die_note = _text(action.get("bonus_dice_note")) or (
+                f"加值骰 {bonus_dice_expr}={frozen_bonus_rolled}" if bonus_dice_expr else f"加值骰={frozen_bonus_rolled}"
+            )
+            if not dry_run and action.get("consume_inspiration"):
+                remove_effect(attacker, kind="feature", source="bardic_inspiration")
+        elif bonus_dice_expr and bonus_dice_expr != "0":
+            b_terms, b_fixed = _parse_damage(bonus_dice_expr)
+            b_rolled, _b_det = _roll_terms(b_terms, b_fixed, rng, critical=False)
+            frozen_bonus_rolled = b_rolled
+            attack_bonus += b_rolled
+            bonus_die_note = f"加值骰 {bonus_dice_expr}={b_rolled}"
+            if not dry_run and action.get("consume_inspiration"):
+                remove_effect(attacker, kind="feature", source="bardic_inspiration")
         total = natural + attack_bonus
-        # 暴击阈值：midi-qol ``critical.*`` 可给到 19/18（默认 20）。阈值只扩大
-        # 「暴击候选」范围，仍要先命中才算暴击（20 依旧必中，19 不保证命中）。
         critical_candidate = natural >= crit_threshold
         hit = natural >= 20 or (natural != 1 and total >= target_ac)
-        critical = bool(hit and critical_candidate)
-        if hit and condition_mods["auto_crit"]:
-            critical = True
+        auto_crit_triggered = bool(hit and condition_mods["auto_crit"] and not critical_candidate)
+        critical = bool(hit and (critical_candidate or condition_mods["auto_crit"]))
         critical_mode = "double_dice"
         critical_rule = _text(house_rule(settings, "dnd5e_critical_rule", "standard")).lower()
+        frozen_confirm_roll: int | None = None
         if critical_rule == "none":
             critical = False
+            auto_crit_triggered = False
         elif critical and critical_rule == "confirm":
-            # 二次确认：再掷一次攻击，命中 AC 才保留暴击，否则按普通命中。
-            confirm = _roll_die(rng, 20)
+            if action.get("confirm_roll") not in (None, ""):
+                confirm = max(1, min(20, _as_int(action.get("confirm_roll"), 10)))
+            else:
+                confirm = _roll_die(rng, 20)
+            frozen_confirm_roll = confirm
             if confirm + attack_bonus < target_ac:
                 critical = False
+                auto_crit_triggered = False
         elif critical and critical_rule == "max_dice":
             critical_mode = "max_dice"
 
+        extra_notes: list[str] = []
+        if range_note:
+            extra_notes.append(range_note)
+        if bonus_die_note:
+            extra_notes.append(bonus_die_note)
+        if is_ranged and action.get("ranged_in_melee"):
+            extra_notes.append("近战威胁内远程射击劣势")
+
         damage_result = None
         if hit and not dry_run:
+            from dnd5e_plugin.combat_actions import class_id_of, level_of, sneak_attack_dice
+
             terms, fixed = _parse_damage(attack.get("damage_dice"))
             if action.get("two_handed") and attack.get("versatile_dice"):
                 terms, fixed = _parse_damage(attack.get("versatile_dice"))
+                flavor_tags.append("two_handed")
             rolled, detail = _roll_terms(
                 terms,
                 fixed,
@@ -1201,34 +1454,242 @@ class Dnd5eCombatRules:
                 critical=critical,
                 critical_mode=critical_mode,
             )
-            amount = max(0, rolled + _as_int(attack.get("damage_bonus"), 0))
-            damage_result = self._apply_damage(
+            dmg_mod = _as_int(attack.get("damage_bonus"), 0)
+            if action.get("offhand") and not action.get("twf_style") and dmg_mod > 0:
+                dmg_mod = 0
+                extra_notes.append("副手攻击（不加正属性调整值）")
+                flavor_tags.append("offhand")
+            # 狂暴近战力量加伤
+            if not is_ranged and attack_ability == "str":
+                for eff in effects_of(attacker, kind="feature"):
+                    det = eff.get("detail") if isinstance(eff.get("detail"), Mapping) else {}
+                    if det.get("feature") == "rage":
+                        r_bonus = _as_int(det.get("rage_damage"), 2)
+                        dmg_mod += r_bonus
+                        extra_notes.append(f"狂暴 +{r_bonus}")
+                        flavor_tags.append("rage")
+                        break
+            # 偷袭额外骰（每回合限一次，暴击翻倍）
+            if action.get("sneak_attack") and not attacker.get("sneak_attack_used_turn"):
+                props = {_text(p).casefold() for p in (attack.get("properties") or [])}
+                sa_dice = sneak_attack_dice(attacker, attacker_card)
+                if sa_dice and (is_ranged or "finesse" in props):
+                    sa_terms, sa_fixed = _parse_damage(sa_dice)
+                    sa_rolled, sa_det = _roll_terms(
+                        sa_terms, sa_fixed, rng, critical=critical, critical_mode=critical_mode
+                    )
+                    rolled += sa_rolled
+                    detail.extend(sa_det)
+                    attacker["sneak_attack_used_turn"] = True
+                    extra_notes.append(f"偷袭 +{sa_rolled}（{sa_dice}）")
+                    flavor_tags.append("sneak_attack")
+            # 可选附加伤害骰（如猎人印记 1d6 / 额外伤害）
+            extra_dice_expr = _text(action.get("extra_damage_dice"))
+            if extra_dice_expr:
+                ed_terms, ed_fixed = _parse_damage(extra_dice_expr)
+                ed_rolled, ed_det = _roll_terms(
+                    ed_terms, ed_fixed, rng, critical=critical, critical_mode=critical_mode
+                )
+                rolled += ed_rolled
+                detail.extend(ed_det)
+                extra_notes.append(f"附加伤害 +{ed_rolled}（{extra_dice_expr}）")
+            amount = max(0, rolled + dmg_mod)
+            detail_parts = [f"{item['count']}d{item['sides']}={item['rolls']}" for item in detail]
+
+            # 汇总本次命中的所有伤害段（同一次命中合并做 DR/HP/死亡豁免与单次专注检定）
+            damage_segments: list[dict[str, Any]] = [
+                {"amount": amount, "damage_type": _text(attack.get("damage_type")), "kind": "weapon"}
+            ]
+
+            # 圣武士至圣斩（需圣武士 Lv2+ 且近战命中消耗 1..9 环法术位）
+            smite_slot = _as_int(action.get("smite_slot"), 0)
+            is_paladin_smite = (
+                class_id_of(attacker, attacker_card) == "paladin"
+                and level_of(attacker, attacker_card) >= 2
+            )
+            if 1 <= smite_slot <= 9 and not is_ranged and is_paladin_smite:
+                slots = attacker.get("spell_slots") if isinstance(attacker.get("spell_slots"), dict) else {}
+                s_row = slots.get(str(smite_slot)) if isinstance(slots.get(str(smite_slot)), dict) else None
+                if s_row and _as_int(s_row.get("max"), 0) - _as_int(s_row.get("used"), 0) > 0:
+                    s_row["used"] = _as_int(s_row.get("used"), 0) + 1
+                    dice_cnt = min(5, smite_slot + 1)
+                    if _text(target.get("creature_type")).casefold() in {"undead", "fiend"}:
+                        dice_cnt += 1
+                    sm_rolled, sm_det = _roll_terms(
+                        [(dice_cnt, 8)], 0, rng, critical=critical, critical_mode=critical_mode
+                    )
+                    damage_segments.append(
+                        {"amount": sm_rolled, "damage_type": "radiant", "kind": "divine_smite", "slot": smite_slot}
+                    )
+                    detail_parts.extend(f"{it['count']}d{it['sides']}={it['rolls']}(光耀)" for it in sm_det)
+                    flavor_tags.append("divine_smite")
+
+            # 吸收元素充能释放（下次近战命中 +Nd6）
+            if not is_ranged:
+                for eff in list(effects_of(attacker, kind="spell_effect")):
+                    det = eff.get("detail") if isinstance(eff.get("detail"), Mapping) else {}
+                    if det.get("absorb_elements_dice"):
+                        ae_dice = _text(det.get("absorb_elements_dice"))
+                        ae_type = _text(det.get("absorb_elements_type") or "fire")
+                        ae_terms, ae_fixed = _parse_damage(ae_dice)
+                        ae_rolled, ae_det = _roll_terms(ae_terms, ae_fixed, rng, critical=critical, critical_mode=critical_mode)
+                        damage_segments.append(
+                            {"amount": ae_rolled, "damage_type": ae_type, "kind": "absorb_elements"}
+                        )
+                        detail_parts.extend(f"{it['count']}d{it['sides']}={it['rolls']}" for it in ae_det)
+                        remove_effect(attacker, effect_id=_text(eff.get("id")))
+                        break
+
+            # 怪物/魔法武器的次级伤害段（如巨蛛毒素、火焰附魔）
+            for sec in attack.get("extra_damage") or []:
+                if not isinstance(sec, Mapping) or not _text(sec.get("dice")):
+                    continue
+                s_terms, s_fixed = _parse_damage(sec.get("dice"))
+                s_rolled, s_det = _roll_terms(s_terms, s_fixed, rng, critical=critical, critical_mode=critical_mode)
+                s_type = _text(sec.get("type") or "untyped")
+                damage_segments.append({"amount": s_rolled, "damage_type": s_type, "kind": "extra_damage"})
+                detail_parts.extend(f"{it['count']}d{it['sides']}={it['rolls']}" for it in s_det)
+
+            damage_result = self._apply_damage_segments(
                 target,
-                amount,
-                _text(attack.get("damage_type")),
+                damage_segments,
                 critical=critical,
                 combat=combat,
                 rng=rng,
+                damage_multiplier=damage_multiplier,
+                temp_resist_type=temp_resist_type,
             )
-            damage_result["damage_detail"] = "，".join(
-                f"{item['count']}d{item['sides']}={item['rolls']}" for item in detail
+            for seg_out in damage_result.pop("_segment_details", []):
+                skind = seg_out.get("kind")
+                if skind == "divine_smite":
+                    extra_notes.append(f"至圣斩({seg_out.get('slot', 1)}环) +{seg_out.get('effective', 0)} 光耀")
+                elif skind == "absorb_elements":
+                    extra_notes.append(f"吸收元素释放 +{seg_out.get('effective', 0)} {seg_out.get('damage_type')}")
+                elif skind == "extra_damage":
+                    extra_notes.append(f"附伤 +{seg_out.get('effective', 0)} {seg_out.get('damage_type')}")
+
+            # 命中附带豁免（如狼啃咬 DC 11 力量豁免否则倒地）
+            rider = attack.get("rider_save")
+            if isinstance(rider, Mapping) and not target.get("dead"):
+                r_dc = _as_int(rider.get("dc"), 0)
+                r_ab = _text(rider.get("ability")) or "str"
+                r_cond = _text(rider.get("condition")).casefold()
+                r_dice = _text(rider.get("damage_dice"))
+                r_dtype = _text(rider.get("damage_type") or "poison")
+                r_half = bool(rider.get("half_on_success"))
+                if r_dc > 0 and (r_cond or r_dice):
+                    from dnd5e_plugin.checks import Dnd5eChecks
+                    from dnd5e_plugin.effects import card_of, save_advantage, save_modifiers
+                    from trpg_server.ruleset.contracts import CheckRequest
+
+                    auto_f, s_dis = save_modifiers(target, r_ab)
+                    s_adv = save_advantage(target, r_ab)
+                    t_card = target_card
+                    if not isinstance(t_card, Mapping):
+                        t_card = card_of(target)
+                        if isinstance(target.get("saving_throws"), Mapping) and isinstance(t_card.get("sheet"), dict):
+                            t_card["sheet"]["saving_throws"] = dict(target["saving_throws"])
+                    s_out = Dnd5eChecks().roll_outcome(
+                        t_card,
+                        CheckRequest(kind="save", name=f"{r_ab}豁免", target=r_dc, extra={"ability": r_ab, "auto_fail": auto_f, "advantage": s_adv, "disadvantage": s_dis}),
+                        rng,
+                    )
+                    if r_dice and (not s_out.success or r_half):
+                        r_terms, r_fixed = _parse_damage(r_dice)
+                        r_amt, _r_det = _roll_terms(r_terms, r_fixed, rng, critical=False)
+                        if s_out.success and r_half:
+                            r_amt //= 2
+                        if r_amt > 0:
+                            r_dmg = self._apply_damage(
+                                target,
+                                r_amt,
+                                r_dtype,
+                                critical=False,
+                                combat=combat,
+                                rng=rng,
+                                damage_multiplier=damage_multiplier,
+                                temp_resist_type=temp_resist_type,
+                            )
+                            damage_result["damage"] = _as_int(damage_result.get("damage"), 0) + r_amt
+                            damage_result["effective"] = _as_int(damage_result.get("effective"), 0) + _as_int(r_dmg.get("effective"), 0)
+                            damage_result["hp_after"] = r_dmg.get("hp_after", damage_result.get("hp_after"))
+                            damage_result["dead"] = bool(r_dmg.get("dead"))
+                            damage_result["dying"] = bool(r_dmg.get("dying"))
+                            damage_result["unconscious"] = bool(r_dmg.get("unconscious"))
+                            extra_notes.append(f"附带豁免伤害 +{r_dmg.get('effective', 0)} {r_dtype}")
+                    if s_out.success:
+                        extra_notes.append(f"{r_ab.upper()} 豁免通过（{s_out.total} vs DC {r_dc}）")
+                    else:
+                        if r_cond:
+                            effects_eng = getattr(self, "effects", None)
+                            if effects_eng is not None and callable(getattr(effects_eng, "apply", None)):
+                                effects_eng.apply(target, {"condition": r_cond, "source": _text(attack.get("name"))}, combat=combat)
+                            extra_notes.append(f"{r_ab.upper()} 豁免失败（{s_out.total} vs DC {r_dc}），陷入「{r_cond}」")
+                            flavor_tags.append(f"condition_{r_cond}")
+                        else:
+                            extra_notes.append(f"{r_ab.upper()} 豁免失败（{s_out.total} vs DC {r_dc}）")
+
+            damage_result["damage_detail"] = "，".join(detail_parts)
+            if extra_notes:
+                damage_result["notes"] = [*(damage_result.get("notes") or []), *extra_notes]
+
+        # 声明式 workflow 钩子：dry_run（护盾术预判阶段）绝不能提前触发副作用！
+        workflow = (
+            None
+            if dry_run
+            else _run_workflow_hooks(
+                self,
+                attacker,
+                target,
+                attack,
+                attacker_card=attacker_card,
+                hit=hit,
+                rng=rng,
+                combat=combat,
             )
-        # 声明式 workflow 钩子（导入包里的 midi-qol 宏转成 DSL）：命中/未命中后
-        # 执行白名单动作（加骰伤害、条件、治疗、临时生命、资源消耗）。
-        workflow = _run_workflow_hooks(
-            self,
+        )
+        summary = self._summary(
             attacker,
             target,
             attack,
-            attacker_card=attacker_card,
+            natural,
+            rolls,
+            attack_bonus,
+            total,
+            target_ac,
+            hit,
+            critical,
+            damage_result,
+            crit_threshold=crit_threshold,
+            auto_crit=auto_crit_triggered,
+            extra_notes=extra_notes if not damage_result else None,
+        )
+        from dnd5e_plugin.combat_actions import build_narrative_cues
+
+        conc_broken = any(
+            "中断" in str(n) or "结束" in str(n)
+            for n in ((damage_result or {}).get("concentration") or [])
+        )
+        cues = build_narrative_cues(
+            kind="attack",
             hit=hit,
-            rng=rng,
-            combat=combat,
+            critical=critical,
+            fumble=(natural == 1 and not hit),
+            damage=_as_int((damage_result or {}).get("effective"), 0),
+            damage_type=_text(attack.get("damage_type")),
+            target_hp_before=(damage_result or {}).get("hp_before"),
+            target_hp_after=(damage_result or {}).get("hp_after"),
+            target_max_hp=_as_int(target.get("max_hp"), 1),
+            target_dead=bool((damage_result or {}).get("dead")),
+            target_dying=bool((damage_result or {}).get("dying")),
+            shield_blocked=(not hit and ac_bonus > 0 and (total >= target_ac - ac_bonus)),
+            resistance=bool((damage_result or {}).get("resistance")),
+            vulnerability=bool((damage_result or {}).get("vulnerability")),
+            immunity=bool((damage_result or {}).get("immunity")),
+            concentration_broken=conc_broken,
+            extra_tags=flavor_tags,
         )
-        summary = self._summary(
-            attacker, target, attack, natural, rolls, attack_bonus, total, target_ac, hit, critical, damage_result
-        )
-        return self._attack_result(
+        out_res = self._attack_result(
             attacker,
             target,
             attack,
@@ -1244,7 +1705,14 @@ class Dnd5eCombatRules:
             disadvantage=disadvantage,
             ac_bonus=ac_bonus,
             workflow=workflow,
+            cues=cues,
         )
+        if frozen_bonus_rolled is not None:
+            out_res["bonus_dice_rolled"] = frozen_bonus_rolled
+            out_res["bonus_dice_note"] = bonus_die_note
+        if frozen_confirm_roll is not None:
+            out_res["confirm_roll"] = frozen_confirm_roll
+        return out_res
 
     def plan_attack_action(
         self,
@@ -1288,29 +1756,90 @@ class Dnd5eCombatRules:
                 return dict(attack)
         return None
 
-    def _apply_damage(
+    def _apply_damage_segments(
         self,
         target: dict[str, Any],
-        amount: int,
-        damage_type: str,
+        segments: list[Mapping[str, Any]],
         *,
         critical: bool = False,
         combat: Mapping[str, Any] | None = None,
         rng: Any = None,
+        damage_multiplier: float = 1.0,
+        temp_resist_type: str = "",
     ) -> dict[str, Any]:
-        amount = max(0, int(amount))
-        dtype = _text(damage_type).casefold()
-        immune = dtype in _normalized_set(target.get("damage_immunities"))
-        vulnerable = dtype in _normalized_set(target.get("damage_vulnerabilities"))
-        resistant = dtype in _normalized_set(target.get("damage_resistances"))
-        if immune:
-            effective = 0
-        elif vulnerable:
-            effective = amount * 2
-        elif resistant:
-            effective = amount // 2
-        else:
-            effective = amount
+        """按分伤属性各自计算免疫/抗性/易伤与倍伤，再合并扣减 HP 与做一次专注检定。"""
+        t_flags = flags_of(target)
+        imm_set = _normalized_set(target.get("damage_immunities"))
+        vul_set = _normalized_set(target.get("damage_vulnerabilities"))
+        res_set = _normalized_set(target.get("damage_resistances"))
+        temp_res = _text(temp_resist_type).casefold()
+
+        total_amount = 0
+        total_effective = 0
+        primary_type = ""
+        any_imm = True
+        any_res = False
+        any_vul = False
+        seg_details: list[dict[str, Any]] = []
+
+        for idx, seg in enumerate(segments):
+            amt = max(0, _as_int(seg.get("amount"), 0))
+            dtype = _text(seg.get("damage_type")).casefold()
+            if idx == 0:
+                primary_type = dtype
+            immune = dtype in imm_set or (
+                dtype == "poison" and bool(t_flags.get("immunity_poison_disease"))
+            )
+            vulnerable = dtype in vul_set
+            resistant = (
+                dtype in res_set
+                or bool(t_flags.get("resistance_all_damage"))
+                or (bool(t_flags.get("resistance_bps")) and dtype in {"bludgeoning", "piercing", "slashing"})
+                or (bool(temp_res) and temp_res == dtype)
+            )
+            if immune:
+                seg_eff = 0
+            elif vulnerable and resistant:
+                seg_eff = (amt // 2) * 2
+            elif vulnerable:
+                seg_eff = amt * 2
+            elif resistant:
+                seg_eff = amt // 2
+            else:
+                seg_eff = amt
+            if damage_multiplier != 1.0 and seg_eff > 0:
+                seg_eff = max(0, int(seg_eff * float(damage_multiplier)))
+            if not immune:
+                any_imm = False
+            if resistant and not immune:
+                any_res = True
+            if vulnerable and not immune:
+                any_vul = True
+            total_amount += amt
+            total_effective += seg_eff
+            seg_details.append(
+                {
+                    "kind": seg.get("kind"),
+                    "slot": seg.get("slot"),
+                    "damage_type": dtype or "untyped",
+                    "amount": amt,
+                    "effective": seg_eff,
+                }
+            )
+
+        effective = total_effective
+        # onDamaged 工作流钩子（支持 damage.reduce 减伤）
+        target_hooks = _combat_hooks(None, {}, target)
+        if target_hooks and effective > 0:
+            dmg_out = _run_named_hooks(
+                "onDamaged",
+                {"self": target, "target": target, "damage": effective, "damage_type": primary_type},
+                target_hooks,
+                rng=rng,
+            )
+            for act in (dmg_out or {}).get("actions") or []:
+                if isinstance(act, Mapping) and _text(act.get("type")).lower() == "damage.reduce":
+                    effective = max(0, effective - max(0, _as_int(act.get("amount"), 0)))
 
         # ``system.traits.dm``：伤害减免。顺序 = 免疫 → 易伤/抗性 → 减伤，
         # 减伤不会把伤害压到负数（SRD：先算抗性倍率再扣固定减免）。
@@ -1318,7 +1847,7 @@ class Dnd5eCombatRules:
         reduction = 0
         if isinstance(reduction_row, Mapping):
             declared = _text(reduction_row.get("type")).casefold()
-            if not declared or declared in {"all", "any", "所有"} or declared == dtype:
+            if not declared or declared in {"all", "any", "所有"} or declared == primary_type:
                 reduction = max(0, min(effective, _as_int(reduction_row.get("amount"), 0)))
                 effective -= reduction
 
@@ -1339,23 +1868,26 @@ class Dnd5eCombatRules:
         after = change.after
         zero_crossed = any(event.event == "zero_hp" for event in change.events)
         target["hp"] = after
+        first_res = any_res if len(segments) <= 1 else (seg_details[0]["effective"] < seg_details[0]["amount"] and not any_imm)
+        first_vul = any_vul if len(segments) <= 1 else (seg_details[0]["effective"] > seg_details[0]["amount"])
         result: dict[str, Any] = {
-            "damage": amount,
+            "damage": total_amount,
             "effective": effective,
             "hp_before": before,
             "hp_after": after,
             "temp_hp_absorbed": absorbed,
-            "resistance": resistant,
-            "vulnerability": vulnerable,
-            "immunity": immune,
+            "resistance": bool(first_res) if len(segments) == 1 else any_res,
+            "vulnerability": bool(first_vul) if len(segments) == 1 else any_vul,
+            "immunity": bool(any_imm and segments),
             "damage_reduction": reduction,
-            "damage_type": dtype,
+            "damage_type": primary_type,
             "dead": False,
             "dying": bool(target.get("dying")),
             "unconscious": bool(target.get("unconscious")),
             "death_saves": target.get("death_saves"),
             "threshold_events": [event.to_dict() for event in change.events],
             "note": "",
+            "_segment_details": seg_details,
         }
         if target.get("dead"):
             target["hp"] = 0
@@ -1419,6 +1951,30 @@ class Dnd5eCombatRules:
             result["concentration"] = self._concentration_check(
                 target, 0, combat=combat, rng=None
             )
+        return result
+
+    def _apply_damage(
+        self,
+        target: dict[str, Any],
+        amount: int,
+        damage_type: str,
+        *,
+        critical: bool = False,
+        combat: Mapping[str, Any] | None = None,
+        rng: Any = None,
+        damage_multiplier: float = 1.0,
+        temp_resist_type: str = "",
+    ) -> dict[str, Any]:
+        result = self._apply_damage_segments(
+            target,
+            [{"amount": amount, "damage_type": damage_type, "kind": "single"}],
+            critical=critical,
+            combat=combat,
+            rng=rng,
+            damage_multiplier=damage_multiplier,
+            temp_resist_type=temp_resist_type,
+        )
+        result.pop("_segment_details", None)
         return result
 
     # -- 专注 -------------------------------------------------------------
@@ -1487,19 +2043,30 @@ class Dnd5eCombatRules:
         hit: bool,
         critical: bool,
         damage: Mapping[str, Any] | None,
+        *,
+        crit_threshold: int = 20,
+        auto_crit: bool = False,
+        extra_notes: list[str] | None = None,
     ) -> str:
         parts = [
             f"{attacker.get('name')} 使用{attack.get('name')}攻击 {target.get('name')}",
             f"d20 [{', '.join(str(item) for item in rolls)}] {'+' if attack_bonus >= 0 else '-'} {abs(attack_bonus)} = {total} vs AC {target_ac}",
         ]
         if critical:
-            parts.append("自然 20，暴击")
+            if natural >= 20:
+                parts.append("自然 20，暴击")
+            elif auto_crit:
+                parts.append("命中失能目标，自动暴击")
+            else:
+                parts.append(f"暴击（骰值 {natural} ≥ 阈值 {crit_threshold}）")
         elif natural == 1:
             parts.append("自然 1，必定失手")
         elif hit:
             parts.append("命中")
         else:
             parts.append("未命中")
+        if extra_notes:
+            parts.extend(str(n) for n in extra_notes if str(n).strip())
         if damage:
             text = (
                 f"伤害 {damage.get('effective', 0)}（原伤害 {damage.get('damage', 0)}，{damage.get('damage_type') or '无类型'}）"
@@ -1522,6 +2089,9 @@ class Dnd5eCombatRules:
                 parts.append("目标昏迷")
             if damage.get("note"):
                 parts.append(str(damage["note"]))
+            for note in damage.get("notes") or []:
+                if str(note).strip():
+                    parts.append(str(note))
             for note in damage.get("concentration") or []:
                 parts.append(str(note))
         return "；".join(parts) + "。"
@@ -1544,6 +2114,7 @@ class Dnd5eCombatRules:
         disadvantage: bool = False,
         ac_bonus: int = 0,
         workflow: Mapping[str, Any] | None = None,
+        cues: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         result = {
             "attack_mode": "d20",
@@ -1566,9 +2137,10 @@ class Dnd5eCombatRules:
             "damage": dict(damage) if isinstance(damage, Mapping) else None,
             "summary": summary,
         }
-        # 钩子执行结果单独挂载：没有钩子时结果字典与旧版逐字节一致。
         if workflow:
             result["workflow"] = dict(workflow)
+        if cues:
+            result["cues"] = dict(cues)
         return result
 
     # -- 直接伤害 / 轮末 / 资源 ------------------------------------------
@@ -1621,9 +2193,25 @@ class Dnd5eCombatRules:
         rng: Any = None,
     ) -> list[str]:
         notes: list[str] = []
+        if isinstance(combat, dict):
+            combat.pop("pending_opportunity_attacks", None)
+        combatant["attacks_remaining_in_action"] = 0
+        combatant["sneak_attack_used_turn"] = False
+        combatant["disengaged"] = False
+        combatant["used_dodge"] = False
+        combatant.pop("ready_state", None)
         budget = combatant.get("budget")
         if isinstance(budget, dict) and "reaction" in budget:
             budget["reaction"] = 1
+        # onTurnStart 工作流钩子
+        turn_hooks = _combat_hooks(None, {}, combatant)
+        if turn_hooks:
+            hook_out = _run_workflow_hooks(
+                self, combatant, combatant, {}, attacker_card=None, hit=False, rng=rng, combat=combat, trigger="onTurnStart"
+            )
+            for h_note in (hook_out or {}).get("notes") or []:
+                if _text(h_note):
+                    notes.append(_text(h_note))
         if isinstance(combat, Mapping) and _as_int(combat.get("round"), 1) == 1:
             surprised = {_text(item).casefold() for item in combat.get("surprised") or []}
             names = {_text(combatant.get("name")).casefold()}
@@ -1686,7 +2274,20 @@ class Dnd5eCombatRules:
         settings: Any = None,
         rng: Any = None,
     ) -> list[str]:
-        return []
+        combatant["attacks_remaining_in_action"] = 0
+        notes: list[str] = []
+        # RAW 5e：被突袭者在首个回合结束时脱离突袭状态，此后可正常使用反应。
+        if isinstance(combat, Mapping) and _as_int(combat.get("round"), 1) == 1:
+            surprised = {_text(item).casefold() for item in combat.get("surprised") or []}
+            names = {_text(combatant.get("name")).casefold()}
+            names.update(_text(item).casefold() for item in combatant.get("aliases") or [])
+            rule = _text(house_rule(settings, "dnd5e_surprise_rule", "standard")).lower()
+            if names & surprised and rule == "standard":
+                budget = combatant.get("budget")
+                if isinstance(budget, dict) and "reaction" in budget and _as_int(budget.get("reaction"), 0) <= 0:
+                    budget["reaction"] = 1
+                    notes.append(f"{combatant.get('name')} 的突袭状态在回合结束时解除，反应已恢复。")
+        return notes
 
     # -- 其它协议方法 -----------------------------------------------------
     def resolve_melee(self, attack_level: str, defense_level: str, defense_kind: str) -> str:
@@ -1710,6 +2311,242 @@ class Dnd5eCombatRules:
         combatant[key] = current - spent
         return {"spent": spent, "overflow": max(0, int(amount)) - spent}
 
+    @staticmethod
+    def _available_slot_level(combatant: Mapping[str, Any], minimum: int = 1) -> int:
+        slots = combatant.get("spell_slots")
+        if not isinstance(slots, Mapping):
+            return 0
+        for level in range(max(1, int(minimum or 1)), 10):
+            row = slots.get(str(level))
+            if isinstance(row, Mapping) and _as_int(row.get("max"), 0) - _as_int(row.get("used"), 0) > 0:
+                return level
+        return 0
+
+    @staticmethod
+    def _consume_slot(combatant: dict[str, Any], level: int) -> None:
+        slots = combatant.setdefault("spell_slots", {})
+        if not isinstance(slots, dict):
+            return
+        row = slots.get(str(level))
+        if not isinstance(row, dict):
+            row = {"max": 1, "used": 0}
+            slots[str(level)] = row
+        row["used"] = _as_int(row.get("used"), 0) + 1
+
+    def apply_attack_reaction(
+        self,
+        target: dict[str, Any],
+        chosen_reaction: str,
+        *,
+        metadata: Mapping[str, Any] | None = None,
+        matched_option: Mapping[str, Any] | None = None,
+        slot_override: int = 0,
+        scheduler: Any = None,
+    ) -> dict[str, Any]:
+        """结算 D&D 5e 攻击反应（护盾术 / 直觉闪避 / 吸收元素 / 招架）。
+
+        核心战斗工具仅通过本钩子委派，不包含任何 5e 反应分支，保证拔出
+        ``dnd5e`` 插件后核心零残留。
+        """
+        meta = metadata if isinstance(metadata, Mapping) else {}
+        opt = matched_option if isinstance(matched_option, Mapping) else {}
+        target_name = _text(target.get("name"))
+        budget = target.get("budget") if isinstance(target.get("budget"), Mapping) else {}
+        has_react = _as_int(budget.get("reaction"), 0) > 0
+        key = _text(chosen_reaction).lower()
+
+        raw_options = meta.get("reaction_options")
+        if isinstance(raw_options, list) and raw_options:
+            found_opt = next(
+                (
+                    item
+                    for item in raw_options
+                    if isinstance(item, Mapping)
+                    and _text(item.get("id") or item.get("reaction") or item.get("key")).lower() == key
+                ),
+                None,
+            )
+            if found_opt is None:
+                return {"applied": False, "log": f"{target_name} 无法使用该反应：{chosen_reaction} 不在可用反应列表中。"}
+            if not opt:
+                opt = found_opt
+        elif meta.get("reaction") not in (None, ""):
+            expected_react = _text(meta.get("reaction")).lower()
+            if key != expected_react:
+                return {"applied": False, "log": f"{target_name} 无法使用该反应：{chosen_reaction} 不在可用反应列表中。"}
+
+        def _spend_reaction() -> None:
+            if scheduler is not None and getattr(scheduler, "budget_of", None):
+                if scheduler.budget_of(target):
+                    scheduler.spend_budget(target, "reaction", 1)
+                    return
+            if isinstance(target.get("budget"), dict):
+                target["budget"]["reaction"] = max(0, _as_int(target["budget"].get("reaction"), 0) - 1)
+
+        if key == "shield":
+            min_lv = int(slot_override or 0) or _as_int(meta.get("reaction_slot_level"), 1) or 1
+            level = self._available_slot_level(target, min_lv)
+            if has_react and level > 0:
+                _spend_reaction()
+                self._consume_slot(target, level)
+                return {
+                    "applied": True,
+                    "reaction_used": "shield",
+                    "shield_used": True,
+                    "ac_bonus": 5,
+                    "slot_level": level,
+                    "damage_multiplier": 1.0,
+                    "temp_resist_type": "",
+                    "post_effect": "shield_spell",
+                    "log": f"{target_name} 使用护盾术，AC +5（消耗 {level} 环法术位与反应，持续至下回合开始）。",
+                }
+            return {"applied": False, "log": f"{target_name} 的护盾术未能生效：反应或法术位已不可用。"}
+
+        if key == "uncanny_dodge":
+            if has_react:
+                _spend_reaction()
+                return {
+                    "applied": True,
+                    "reaction_used": "uncanny_dodge",
+                    "shield_used": False,
+                    "ac_bonus": 0,
+                    "slot_level": 0,
+                    "damage_multiplier": 0.5,
+                    "temp_resist_type": "",
+                    "log": f"{target_name} 使用【直觉闪避】，本次攻击伤害减半（消耗反应）。",
+                }
+            return {"applied": False, "log": f"{target_name} 的直觉闪避未能生效：反应已不可用。"}
+
+        if key == "absorb_elements":
+            min_lv = int(slot_override or 0) or _as_int(opt.get("slot_level"), 1) or 1
+            level = self._available_slot_level(target, min_lv)
+            dtype = _text(opt.get("damage_type") or meta.get("damage_type") or "fire").lower()
+            if has_react and level > 0:
+                _spend_reaction()
+                self._consume_slot(target, level)
+                add_effect(
+                    target,
+                    {
+                        "kind": "spell_effect",
+                        "label": f"吸收元素 (+{level}d6 {dtype})",
+                        "source": "absorb_elements",
+                        "duration": {"unit": "turn", "remaining": 1, "timing": "turn_end"},
+                        "detail": {
+                            "absorb_elements_dice": f"{level}d6",
+                            "absorb_elements_type": dtype,
+                            "effects": {},
+                        },
+                    },
+                )
+                return {
+                    "applied": True,
+                    "reaction_used": "absorb_elements",
+                    "shield_used": False,
+                    "ac_bonus": 0,
+                    "slot_level": level,
+                    "damage_multiplier": 1.0,
+                    "temp_resist_type": dtype,
+                    "log": f"{target_name} 使用【吸收元素】（{level} 环），获得本次 {dtype} 抗性且下次近战 +{level}d6。",
+                }
+            return {"applied": False, "log": f"{target_name} 的吸收元素未能生效：反应或法术位已不可用。"}
+
+        if key == "parry":
+            bonus_val = max(1, _as_int(opt.get("ac_bonus"), 2))
+            if has_react:
+                _spend_reaction()
+                return {
+                    "applied": True,
+                    "reaction_used": "parry",
+                    "shield_used": False,
+                    "ac_bonus": bonus_val,
+                    "slot_level": 0,
+                    "damage_multiplier": 1.0,
+                    "temp_resist_type": "",
+                    "log": f"{target_name} 使用【招架】，对本次近战攻击 AC +{bonus_val}（消耗反应）。",
+                }
+            return {"applied": False, "log": f"{target_name} 的招架未能生效：反应已不可用。"}
+
+        return {"applied": False}
+
+    def after_attack_reaction_resolved(
+        self,
+        target: dict[str, Any],
+        reaction_state: Mapping[str, Any],
+        *,
+        outcome: Mapping[str, Any] | None = None,
+    ) -> None:
+        """本次攻击重算完毕后挂载护盾术持续效果，避免同一次攻击双算 +5 AC。"""
+        if not isinstance(reaction_state, Mapping):
+            return
+        if reaction_state.get("post_effect") == "shield_spell" and reaction_state.get("applied"):
+            remove_effect(target, kind="spell_effect", source="shield_spell")
+            add_effect(
+                target,
+                {
+                    "kind": "spell_effect",
+                    "label": "护盾术 (+5 AC)",
+                    "source": "shield_spell",
+                    "duration": {"unit": "turn", "remaining": 1, "timing": "turn_start"},
+                    "detail": {"ac_bonus": 5, "effects": {"ac_bonus": 5}},
+                },
+            )
+
+    def distance_feet(
+        self,
+        from_cell: tuple[int, int],
+        to_cell: tuple[int, int],
+        *,
+        feet_per_cell: int = 5,
+        settings: Any = None,
+        room_info: Mapping[str, Any] | None = None,
+    ) -> int:
+        """规则无关测距钩子：按房间房规 ``dnd5e_diagonal_rule`` 计算 5-5-5 或 5-10-5 距离。"""
+        from dnd5e_plugin.combat_actions import cell_distance_ft, diagonal_rule_of
+
+        rule = diagonal_rule_of(settings=settings, room_info=room_info)
+        return cell_distance_ft(from_cell, to_cell, feet_per_cell=feet_per_cell, diagonal_rule=rule)
+
+    def on_combatant_moved(
+        self,
+        combat: dict[str, Any],
+        mover_name: str,
+        from_cell: tuple[int, int],
+        to_cell: tuple[int, int],
+        token_positions: Mapping[str, tuple[int, int]],
+        *,
+        feet_per_cell: int = 5,
+        settings: Any = None,
+        room_info: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """棋子移动后检测借机攻击触发并挂入 ``combat['pending_opportunity_attacks']``。"""
+        from dnd5e_plugin.combat_actions import detect_opportunity_attacks, diagonal_rule_of
+
+        rule = diagonal_rule_of(settings=settings, room_info=room_info)
+        triggers = detect_opportunity_attacks(
+            combat,
+            mover_name,
+            from_cell,
+            to_cell,
+            token_positions,
+            feet_per_cell=feet_per_cell,
+            diagonal_rule=rule,
+        )
+        if triggers:
+            combat["pending_opportunity_attacks"] = triggers
+            log = combat.setdefault("log", [])
+            if isinstance(log, list):
+                import time as _t
+
+                names = "、".join(str(item.get("attacker") or "") for item in triggers)
+                log.append(
+                    {
+                        "time": _t.strftime("%Y-%m-%d %H:%M:%S"),
+                        "text": f"⚠ {mover_name} 未撤离便离开威胁范围，触发借机攻击机会：{names}。",
+                    }
+                )
+                del log[:-20]
+        return triggers
+
     def persist_combatant(self, combatant: Mapping[str, Any], card: dict[str, Any]) -> None:
         sheet = card.get("sheet") if isinstance(card.get("sheet"), Mapping) else {}
         sheet = dict(sheet)
@@ -1719,6 +2556,10 @@ class Dnd5eCombatRules:
         hp["max"] = max(1, _as_int(combatant.get("max_hp"), 1))
         hp["temp"] = max(0, _as_int(combatant.get("temp_hp"), 0))
         sheet["hp"] = hp
+        if isinstance(combatant.get("feature_uses"), Mapping) and combatant.get("feature_uses"):
+            sheet["feature_uses"] = {
+                str(k): dict(v) for k, v in combatant["feature_uses"].items() if isinstance(v, Mapping)
+            }
         card["sheet"] = sheet
         card["currentHp"] = hp["current"]
         card["maxHp"] = hp["max"]

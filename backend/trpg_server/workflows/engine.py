@@ -49,6 +49,51 @@ PROJECTION_STEP_IDS = frozenset({"validate", "effect", "concentration", "damage"
 # 因此按进程内 (room_dir, flow_id) 登记；路由/工具提交决定时从这里取回。
 _HANDLERS: dict[tuple[str, str], dict[str, StepHandler]] = {}
 _HANDLERS_LOCK = threading.Lock()
+_WORKFLOW_BROADCASTER: Any = None
+
+
+def register_broadcaster(fn: Any) -> None:
+    """注入工作流实时广播函数：``fn(event, payload)``。"""
+    global _WORKFLOW_BROADCASTER
+    _WORKFLOW_BROADCASTER = fn
+
+
+def _broadcast_flow(flow: Mapping[str, Any] | None) -> None:
+    broadcaster = _WORKFLOW_BROADCASTER
+    if broadcaster is None or not isinstance(flow, Mapping):
+        return
+    room_id = str(flow.get("room_id") or "").strip()
+    if not room_id:
+        return
+    awaiting: list[dict[str, Any]] = []
+    for step in flow.get("steps") or []:
+        if isinstance(step, Mapping) and str(step.get("status")) == STEP_WAITING:
+            awaiting.append(
+                {
+                    "id": step.get("id"),
+                    "label": step.get("label"),
+                    "executor": step.get("executor"),
+                    "policy": step.get("policy"),
+                }
+            )
+    meta = flow.get("metadata") if isinstance(flow.get("metadata"), Mapping) else {}
+    payload = {
+        "room_id": room_id,
+        "flow_id": flow.get("id"),
+        "kind": flow.get("kind"),
+        "status": flow.get("status"),
+        "initiator": flow.get("initiator"),
+        "expires_at": flow.get("expires_at"),
+        "awaiting": awaiting,
+        "reaction": meta.get("reaction"),
+        "reaction_options": meta.get("reaction_options") or [],
+        "spell": meta.get("spell"),
+        "target": meta.get("target"),
+    }
+    try:
+        broadcaster("workflow_updated", payload)
+    except Exception:  # noqa: BLE001 - 广播失败不能影响工作流落盘
+        pass
 
 
 def _handler_key(room_dir: Any, flow_id: Any) -> tuple[str, str]:
@@ -336,6 +381,7 @@ class WorkflowEngine:
                 )
             self._settle(flow, data)
             flow_store.save(self.room_dir, data)
+        _broadcast_flow(flow)
         return flow
 
     def submit(
@@ -358,6 +404,8 @@ class WorkflowEngine:
         flow_id = str(flow_id or "").strip()
         step_id = str(step_id or "").strip()
         key = str(idempotency_key or "").strip() or f"{flow_id}:{step_id}"
+        flow: dict[str, Any] | None = None
+        should_broadcast = False
         with flow_store.room_write_lock(self.room_dir):
             data = flow_store.load(self.room_dir)
             flow = data["flows"].get(flow_id)
@@ -388,106 +436,118 @@ class WorkflowEngine:
             ):
                 self._expire(flow, data)
                 flow_store.save(self.room_dir, data)
-                return {
+                out = {
                     "error": "工作流已超时结束，不能再提交决定",
                     "code": "workflow.expired",
                     "flow": flow,
                 }
-            if str(flow.get("status")) in TERMINAL_STATUSES:
+                should_broadcast = True
+            elif str(flow.get("status")) in TERMINAL_STATUSES:
                 return {"error": "工作流已经结束", "code": "workflow.closed", "flow": flow}
-            allowed, code, message = flow_access.authorize_step(
-                flow,
-                step,
-                user_id=actor_user_id,
-                agent_id=agent_id,
-                manager=is_manager,
-                info=flow_access.load_room_info(self.room_dir),
-            )
-            if not allowed:
-                return {"error": message, "code": code}
-            if str(step.get("status")) not in {STEP_WAITING, STEP_PENDING}:
-                return {"error": f"步骤“{step_id}”当前不可提交", "code": "workflow.step_not_waiting"}
-            policy = str(step.get("policy") or "auto")
-            result: Any = decision
-            if policy == POLICY_ASK and not _decision_rejected(decision):
-                handler = self._handlers_for(flow_id).get(step_id)
-                if not callable(handler) and step_id in self._handler_steps(flow):
-                    return {
-                        "error": "该步骤的处理器已不可用，请重新发起行动",
-                        "code": "workflow.handler_unavailable",
-                        "flow": flow,
-                    }
-                if callable(handler):
-                    step["status"] = STEP_RUNNING
+            else:
+                allowed, code, message = flow_access.authorize_step(
+                    flow,
+                    step,
+                    user_id=actor_user_id,
+                    agent_id=agent_id,
+                    manager=is_manager,
+                    info=flow_access.load_room_info(self.room_dir),
+                )
+                if not allowed:
+                    return {"error": message, "code": code}
+                if str(step.get("status")) not in {STEP_WAITING, STEP_PENDING}:
+                    return {"error": f"步骤“{step_id}”当前不可提交", "code": "workflow.step_not_waiting"}
+                policy = str(step.get("policy") or "auto")
+                result: Any = decision
+                terminal_error: dict[str, Any] | None = None
+                if policy == POLICY_ASK and not _decision_rejected(decision):
+                    handler = self._handlers_for(flow_id).get(step_id)
+                    if not callable(handler) and step_id in self._handler_steps(flow):
+                        return {
+                            "error": "该步骤的处理器已不可用，请重新发起行动",
+                            "code": "workflow.handler_unavailable",
+                            "flow": flow,
+                        }
+                    if callable(handler):
+                        step["status"] = STEP_RUNNING
+                        step["decision"] = decision
+                        self._append_event(
+                            flow,
+                            "step.started",
+                            actor=str(actor or ""),
+                            payload={"step": step_id, "policy": policy},
+                        )
+                        try:
+                            result = handler(flow, step)
+                        except Exception as exc:  # noqa: BLE001 - 决定已收到，失败要显式收尾
+                            step["status"] = STEP_FAILED
+                            step["error"] = str(exc)
+                            step["finished_at"] = stamp()
+                            flow["status"] = FLOW_FAILED
+                            self._append_event(
+                                flow,
+                                "step.failed",
+                                actor=str(actor or ""),
+                                payload={"step": step_id, "error": str(exc)},
+                            )
+                            self._settle(flow, data)
+                            flow_store.save(self.room_dir, data)
+                            terminal_error = {
+                                "error": str(exc),
+                                "code": "workflow.handler_failed",
+                                "flow": flow,
+                            }
+                        if terminal_error is None and isinstance(result, Mapping) and result.get("error"):
+                            step["status"] = STEP_FAILED
+                            step["error"] = str(result.get("error"))
+                            step["result"] = dict(result)
+                            step["finished_at"] = stamp()
+                            flow["status"] = FLOW_FAILED
+                            self._append_event(
+                                flow,
+                                "step.failed",
+                                actor=str(actor or ""),
+                                payload={"step": step_id, "error": step["error"]},
+                            )
+                            self._settle(flow, data)
+                            flow_store.save(self.room_dir, data)
+                            terminal_error = {
+                                "error": step["error"],
+                                "code": "workflow.handler_failed",
+                                "flow": flow,
+                            }
+                        if terminal_error is None:
+                            if isinstance(result, Mapping) and isinstance(decision, Mapping):
+                                result = {**dict(result), **dict(decision)}
+                            flow["side_effects"][step_id] = result
+                            self._append_event(
+                                flow,
+                                "side_effect.applied",
+                                actor=str(actor or ""),
+                                payload={"key": step_id, "result": result},
+                            )
+                if terminal_error is not None:
+                    out = terminal_error
+                    should_broadcast = True
+                else:
+                    step["status"] = STEP_COMPLETED
+                    step["result"] = result
                     step["decision"] = decision
+                    step["finished_at"] = stamp()
+                    flow["submissions"][key] = result
                     self._append_event(
                         flow,
-                        "step.started",
+                        "step.decided",
                         actor=str(actor or ""),
-                        payload={"step": step_id, "policy": policy},
+                        payload={"step": step_id, "idempotency_key": key},
                     )
-                    try:
-                        result = handler(flow, step)
-                    except Exception as exc:  # noqa: BLE001 - 决定已收到，失败要显式收尾
-                        step["status"] = STEP_FAILED
-                        step["error"] = str(exc)
-                        step["finished_at"] = stamp()
-                        flow["status"] = FLOW_FAILED
-                        self._append_event(
-                            flow,
-                            "step.failed",
-                            actor=str(actor or ""),
-                            payload={"step": step_id, "error": str(exc)},
-                        )
-                        self._settle(flow, data)
-                        flow_store.save(self.room_dir, data)
-                        return {
-                            "error": str(exc),
-                            "code": "workflow.handler_failed",
-                            "flow": flow,
-                        }
-                    if isinstance(result, Mapping) and result.get("error"):
-                        step["status"] = STEP_FAILED
-                        step["error"] = str(result.get("error"))
-                        step["result"] = dict(result)
-                        step["finished_at"] = stamp()
-                        flow["status"] = FLOW_FAILED
-                        self._append_event(
-                            flow,
-                            "step.failed",
-                            actor=str(actor or ""),
-                            payload={"step": step_id, "error": step["error"]},
-                        )
-                        self._settle(flow, data)
-                        flow_store.save(self.room_dir, data)
-                        return {
-                            "error": step["error"],
-                            "code": "workflow.handler_failed",
-                            "flow": flow,
-                        }
-                    if isinstance(result, Mapping) and isinstance(decision, Mapping):
-                        result = {**dict(result), **dict(decision)}
-                    flow["side_effects"][step_id] = result
-                    self._append_event(
-                        flow,
-                        "side_effect.applied",
-                        actor=str(actor or ""),
-                        payload={"key": step_id, "result": result},
-                    )
-            step["status"] = STEP_COMPLETED
-            step["result"] = result
-            step["decision"] = decision
-            step["finished_at"] = stamp()
-            flow["submissions"][key] = result
-            self._append_event(
-                flow,
-                "step.decided",
-                actor=str(actor or ""),
-                payload={"step": step_id, "idempotency_key": key},
-            )
-            self._settle(flow, data)
-            flow_store.save(self.room_dir, data)
-            return {"flow": flow, "duplicate": False, "result": result}
+                    self._settle(flow, data)
+                    flow_store.save(self.room_dir, data)
+                    out = {"flow": flow, "duplicate": False, "result": result}
+                    should_broadcast = True
+        if should_broadcast:
+            _broadcast_flow(flow)
+        return out
 
     def cancel(
         self,
@@ -530,6 +590,7 @@ class WorkflowEngine:
             self._release_lock(flow, data)
             self._clear_handlers(flow)
             flow_store.save(self.room_dir, data)
+        _broadcast_flow(flow)
         return {"flow": flow, "cancelled": True}
 
     # -- 超时 -------------------------------------------------------------
@@ -575,6 +636,7 @@ class WorkflowEngine:
                 return {"error": message, "code": code}
             self._expire(flow, data)
             flow_store.save(self.room_dir, data)
+        _broadcast_flow(flow)
         return {"flow": flow, "expired": True}
 
     def _expire_stale(
@@ -736,6 +798,7 @@ class WorkflowEngine:
                     return
                 self._expire(flow, data)
                 flow_store.save(self.room_dir, data)
+            _broadcast_flow(flow)
         except Exception:  # noqa: BLE001 - 定时器异常不能影响请求线程
             return
 
@@ -961,4 +1024,4 @@ class WorkflowEngine:
             del events[:-200]
 
 
-__all__ = ["StepHandler", "WorkflowEngine"]
+__all__ = ["StepHandler", "WorkflowEngine", "register_broadcaster"]

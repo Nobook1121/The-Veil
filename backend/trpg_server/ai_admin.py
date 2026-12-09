@@ -19,6 +19,7 @@ from trpg_server.agents.config import load_ai_runtime_config
 from trpg_server.agents.http_retry import post_with_retry
 from trpg_server.ai_capabilities import chat_completions_endpoint, probe_responses_api
 from trpg_server.ai_platform_config import (
+    LOCAL_PLACEHOLDER_API_KEY,
     load_platform_config,
     load_public_platform_config,
     ordered_platform_paths,
@@ -84,7 +85,7 @@ def test_platform(platform: str, platform_dir: Any = None, secret_dir: Any = Non
         raise LookupError(f"platform not found: {platform}")
     config = load_platform_config(config_path, resolved_secret / f"{platform}.json")
     section = config.get("config") if isinstance(config.get("config"), dict) else {}
-    api_key = section.get("api_key") or ("lm-studio" if platform == "lmstudio" else None)
+    api_key = section.get("api_key") or (LOCAL_PLACEHOLDER_API_KEY if platform == "lmstudio" else None)
     endpoint = chat_completions_endpoint(section.get("base_url"))
     if not endpoint:
         raise ValueError("base_url is not set")
@@ -136,7 +137,7 @@ def detect_responses(platform: str, platform_dir: Any = None, secret_dir: Any = 
     secret_path = resolved_secret / f"{platform}.json"
     config = load_platform_config(config_path, secret_path)
     section = config.get("config") if isinstance(config.get("config"), dict) else {}
-    api_key = section.get("api_key") or ("lm-studio" if platform == "lmstudio" else None)
+    api_key = section.get("api_key") or (LOCAL_PLACEHOLDER_API_KEY if platform == "lmstudio" else None)
     base_url = section.get("base_url")
     if not base_url:
         raise ValueError("base_url is not set")

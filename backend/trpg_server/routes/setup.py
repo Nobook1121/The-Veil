@@ -16,7 +16,7 @@ import requests
 from flask import Blueprint, current_app, request, session
 
 from trpg_server.ai_capabilities import chat_completions_endpoint
-from trpg_server.ai_platform_config import load_platform_config, save_platform_config
+from trpg_server.ai_platform_config import LOCAL_PLACEHOLDER_API_KEY, load_platform_config, save_platform_config
 from trpg_server.agents.ai_request import PROBE_MAX_TOKENS
 from trpg_server.agents.config import load_ai_runtime_config
 from trpg_server.agents.http_retry import post_with_retry
@@ -278,7 +278,7 @@ def test_ai_platform():
         if not base_url or not model_id:
             return error_response("Base URL and model are required", 400, "Incomplete AI config")
         if not api_key and platform == "lmstudio":
-            api_key = "lm-studio"
+            api_key = LOCAL_PLACEHOLDER_API_KEY
 
         payload = {
             "model": model_id,

@@ -1,454 +1,3 @@
-                <!-- 创建房间模态框 -->
-                <div class="modal fade" id="createSaveModal" tabindex="-1" aria-labelledby="createSaveModalLabel" aria-hidden="true">
-                    <div class="modal-dialog">
-                        <div class="modal-content">
-                            <div class="modal-header">
-                                <h5 class="modal-title" id="createSaveModalLabel">创建房间</h5>
-                                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                            </div>
-                            <div class="modal-body">
-                                <div class="form-group">
-                                    <label for="saveName">房间名称 *</label>
-                                    <input type="text" class="form-control" id="saveName" placeholder="请输入房间名称" required autocomplete="off" autocapitalize="off" spellcheck="false">
-                                </div>
-                                <div class="form-group mt-3">
-                                    <label for="roomModeSelect" data-i18n="room.mode.label">房间模式</label>
-                                    <select class="form-select" id="roomModeSelect">
-                                        <option value="scripted" selected data-i18n="room.mode.option_scripted">剧本 + AI KP（标准）</option>
-                                        <option value="freeform" data-i18n="room.mode.option_freeform">无剧本 + AI KP（自由叙事）</option>
-                                        <option value="manual" data-i18n="room.mode.option_manual">无 AI KP（玩家自跑 / 真人 KP 带模组）</option>
-                                    </select>
-                                    <p class="form-text mb-0" id="roomModeHint">需要选择剧本，由 AI KP 主持叙事。</p>
-                                </div>
-                                <div class="form-group mt-3" id="roomScenarioField">
-                                    <label><span data-i18n="room.field.scenario">房间剧本</span> <span id="roomScenarioRequiredMark">*</span></label>
-                                    <div class="room-scenario-picker">
-                                        <div class="room-scenario-combobox">
-                                            <input type="search" class="form-control form-control-sm" id="roomScenarioSearch" placeholder="点击搜索剧本名、作者或简介" autocomplete="off" aria-expanded="false" aria-controls="roomScenarioDropdown">
-                                            <div class="room-scenario-dropdown" id="roomScenarioDropdown" hidden>
-                                                <div class="room-scenario-list" id="roomScenarioList" role="listbox" aria-label="剧本列表"></div>
-                                                <p class="room-scenario-empty" id="roomScenarioEmpty" hidden>没有匹配的剧本</p>
-                                            </div>
-                                        </div>
-                                        <p class="room-scenario-selected" id="roomScenarioSelected" hidden></p>
-                                    </div>
-                                </div>
-                                <div class="form-group mt-3">
-                                    <label for="roomVisibilitySelect">房间可见性</label>
-                                    <select class="form-select" id="roomVisibilitySelect">
-                                        <option value="private" selected>私人房间（默认，仅可通过房间码加入）</option>
-                                        <option value="public">公开房间（展示给所有玩家）</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="modal-footer">
-                                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
-                                <button type="button" class="btn btn-primary" id="confirmCreateSave">创建</button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 移交房主模态框 -->
-                <div class="modal fade" id="roomTransferOwnerModal" tabindex="-1" aria-labelledby="roomTransferOwnerModalLabel" aria-hidden="true">
-                    <div class="modal-dialog">
-                        <div class="modal-content">
-                            <div class="modal-header">
-                                <h5 class="modal-title" id="roomTransferOwnerModalLabel" data-i18n="room.transfer.title">移交房主</h5>
-                                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                            </div>
-                            <div class="modal-body">
-                                <p class="small text-muted" data-i18n="room.transfer.hint">选择一位仍在房间内的活跃成员接任房主。移交后你会降为普通成员，但仍可留在房间。</p>
-                                <div class="form-group">
-                                    <label for="roomTransferOwnerSelect" data-i18n="room.transfer.target">目标成员</label>
-                                    <select class="form-select" id="roomTransferOwnerSelect"></select>
-                                </div>
-                            </div>
-                            <div class="modal-footer">
-                                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" data-i18n="common.cancel">取消</button>
-                                <button type="button" class="btn btn-warning" id="confirmTransferRoomOwner" data-i18n="room.transfer.submit">移交</button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="modal fade" id="roomHouseRulesModal" tabindex="-1" aria-labelledby="roomHouseRulesModalLabel" aria-hidden="true">
-                    <div class="modal-dialog">
-                        <div class="modal-content">
-                            <div class="modal-header">
-                                <h5 class="modal-title" id="roomHouseRulesModalLabel" data-i18n="room.house_rules.title">房间规则</h5>
-                                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                            </div>
-                            <div class="modal-body">
-                                <div class="alert alert-info py-2 small fvtt-profile-banner" id="dnd5eProfileBanner" hidden></div>
-                                <!-- 回复反馈汇总：只统计最近 20 条评价，没有任何反馈时整块隐藏 -->
-                                <div class="room-feedback-summary" id="roomFeedbackSummary" hidden>
-                                    <div class="room-feedback-summary-head">
-                                        <h6 class="room-feedback-summary-title" data-i18n="room.feedback.title">回复反馈（最近 20 条）</h6>
-                                        <span class="room-feedback-summary-total" id="roomFeedbackSummaryTotal"></span>
-                                    </div>
-                                    <div class="room-feedback-bars" id="roomFeedbackSummaryBars"></div>
-                                    <p class="room-feedback-summary-suggestion" id="roomFeedbackSummarySuggestion" hidden></p>
-                                    <p class="form-text small mb-0" data-i18n="room.feedback.hint">玩家对 KP 回复的评价汇总，只统计最近 20 条；还没有任何评价时这块不显示。</p>
-                                </div>
-                                <div class="form-group mb-3">
-                                    <label for="houseRuleVisibility" data-i18n="room.house_rules.visibility">房间可见性</label>
-                                    <select class="form-select" id="houseRuleVisibility">
-                                        <option value="private" data-i18n="room.visibility.private">私人房间（仅可通过房间码加入）</option>
-                                        <option value="public" data-i18n="room.visibility.public">公开房间（展示给所有玩家）</option>
-                                    </select>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleActionSuggestions">
-                                    <label class="form-check-label" for="houseRuleActionSuggestions" data-i18n="room.house_rules.action_suggestions">AI 可选行动提示（以按钮形式提供给触发 AI 的玩家）</label>
-                                </div>
-                                <p class="form-text mt-2" id="houseRuleGlobalHint" data-i18n="room.house_rules.global_disabled">全局 AI 提示开关已关闭，暂不可开启该房规。</p>
-                                <hr class="my-3">
-                                <h6 data-i18n="room.house_rules.dice_thresholds">骰娘大成功 / 大失败阈值（全房间统一）</h6>
-                                <div class="form-group mt-2">
-                                    <label for="houseRuleDiceCritical" data-i18n="room.house_rules.dice_critical">大成功（点数 ≤）</label>
-                                    <input type="number" class="form-control" id="houseRuleDiceCritical" min="0" max="100" placeholder="留空使用默认值">
-                                </div>
-                                <div class="form-group mt-2">
-                                    <label for="houseRuleDiceFumble" data-i18n="room.house_rules.dice_fumble">大失败（点数 ≥）</label>
-                                    <input type="number" class="form-control" id="houseRuleDiceFumble" min="0" max="100" placeholder="留空使用默认值">
-                                </div>
-                                <p class="form-text mt-2" id="houseRuleDiceDefaultHint" data-i18n="room.house_rules.dice_default_hint">留空表示使用管理员设置的默认阈值。</p>
-                                <hr class="my-3">
-                                <h6 data-i18n="room.house_rules.dice_animation">骰子动画与玩家投掷</h6>
-                                <div class="form-group mt-2">
-                                    <label for="houseRuleDiceAnimationLevel" data-i18n="room.house_rules.dice_animation_level">骰子动画档位</label>
-                                    <select class="form-select" id="houseRuleDiceAnimationLevel">
-                                        <option value="" data-i18n="room.house_rules.follow_admin">跟随管理员默认</option>
-                                        <option value="text" data-i18n="settings.dice.level_text">纯文本</option>
-                                        <option value="simple" data-i18n="settings.dice.level_simple">简易动画</option>
-                                        <option value="3d" data-i18n="settings.dice.level_3d">3D 骰子</option>
-                                    </select>
-                                </div>
-                                <div class="form-group mt-2">
-                                    <label for="houseRulePlayerDiceRoll" data-i18n="room.house_rules.player_dice_roll">玩家投掷骰子</label>
-                                    <select class="form-select" id="houseRulePlayerDiceRoll">
-                                        <option value="" data-i18n="room.house_rules.follow_admin">跟随管理员默认</option>
-                                        <option value="on" data-i18n="common.enabled">开启</option>
-                                        <option value="off" data-i18n="common.disabled">关闭</option>
-                                    </select>
-                                </div>
-                                <div class="form-group mt-2">
-                                    <label for="houseRuleDiceRerollMode" data-i18n="room.house_rules.dice_reroll_mode">骰子重投模式</label>
-                                    <select class="form-select" id="houseRuleDiceRerollMode">
-                                        <option value="" data-i18n="room.house_rules.follow_admin">跟随管理员默认</option>
-                                        <option value="off" data-i18n="settings.dice.reroll_mode_off">关闭重投</option>
-                                        <option value="limited" data-i18n="settings.dice.reroll_mode_limited">指定次数</option>
-                                        <option value="unlimited" data-i18n="settings.dice.reroll_mode_unlimited">无限重投</option>
-                                    </select>
-                                </div>
-                                <div class="form-group mt-2">
-                                    <label for="houseRuleDiceRerollLimit" data-i18n="room.house_rules.dice_reroll_limit">重投次数（1-20）</label>
-                                    <input type="number" class="form-control" id="houseRuleDiceRerollLimit" min="1" max="20" placeholder="留空继承默认值">
-                                </div>
-                                <p class="form-text mt-2" id="houseRuleDiceAnimationHint"></p>
-                                <hr class="my-3">
-                                <div id="roomImmersiveHouseRules">
-                                <h6>实时沉浸（配乐 / 配图）</h6>
-                                <div class="form-group mt-2">
-                                    <label for="houseRuleImmersiveMusic">实时配乐</label>
-                                    <select class="form-select" id="houseRuleImmersiveMusic">
-                                        <option value="">跟随管理员设置</option>
-                                        <option value="on">开启</option>
-                                        <option value="off">关闭</option>
-                                    </select>
-                                </div>
-                                <div class="form-group mt-2">
-                                    <label for="houseRuleImmersiveMusicAuto">随剧情自动切歌</label>
-                                    <select class="form-select" id="houseRuleImmersiveMusicAuto">
-                                        <option value="">跟随管理员设置</option>
-                                        <option value="on">开启</option>
-                                        <option value="off">关闭</option>
-                                    </select>
-                                </div>
-                                <div class="form-group mt-2">
-                                    <label>房间配乐与环境音</label>
-                                    <div id="roomAudioBlocksPicker"></div>
-                                    <p class="form-text mt-1 mb-0" id="roomAudioBlocksHint"></p>
-                                    <small class="form-text text-muted">输入关键词即可添加音频块；候选项只来自管理员允许清单，未允许的块会禁用并注明原因。环境音可叠加，配乐四选一。</small>
-                                </div>
-                                <div class="form-group mt-2">
-                                    <label for="houseRuleImmersiveIllustration">实时配图</label>
-                                    <select class="form-select" id="houseRuleImmersiveIllustration">
-                                        <option value="">跟随管理员设置</option>
-                                        <option value="on">开启</option>
-                                        <option value="off">关闭</option>
-                                    </select>
-                                </div>
-                                <div class="form-group mt-2">
-                                    <label for="houseRuleImmersiveIllustrationAuto">随剧情自动配图</label>
-                                    <select class="form-select" id="houseRuleImmersiveIllustrationAuto">
-                                        <option value="">跟随管理员设置</option>
-                                        <option value="on">开启</option>
-                                        <option value="off">关闭</option>
-                                    </select>
-                                </div>
-                                <div class="form-group mt-2">
-                                    <label for="houseRuleImmersiveScenarioRecord">配图记录到剧本</label>
-                                    <select class="form-select" id="houseRuleImmersiveScenarioRecord">
-                                        <option value="">跟随管理员设置</option>
-                                        <option value="on">开启</option>
-                                        <option value="off">关闭</option>
-                                    </select>
-                                    <small class="form-text text-muted">房间只能收紧：管理员关闭时，选择「开启」也不会生效。</small>
-                                </div>
-                                <div class="form-group mt-2">
-                                    <label for="houseRuleImmersiveScenarioPrefer">优先复用剧本配图</label>
-                                    <select class="form-select" id="houseRuleImmersiveScenarioPrefer">
-                                        <option value="">跟随管理员设置</option>
-                                        <option value="on">开启</option>
-                                        <option value="off">关闭</option>
-                                    </select>
-                                </div>
-                                <p class="form-text mt-2">房间级开关只能收紧：站点总开关关闭时，这里选择「开启」也不会生效。手动配乐/配图仅房主与房间管理员可用。</p>
-                                </div>
-                                <div id="roomWorldOverrideHouseRules">
-                                <hr class="my-3">
-                                <h6 data-i18n="room.house_rules.world_override">世界意志直执行</h6>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleWorldOverrideEnabled">
-                                    <label class="form-check-label" for="houseRuleWorldOverrideEnabled" data-i18n="room.house_rules.world_override_enabled">启用「世界意志」直执行（可跳过剧本保护与战斗判定）</label>
-                                </div>
-                                <p class="form-text mt-2" data-i18n="room.house_rules.world_override_hint">站点管理员始终可用，不受此开关限制；房主与房间管理员默认可用。</p>
-                                <div class="form-group mt-2">
-                                    <label data-i18n="room.house_rules.world_override_users">额外允许使用的成员（可多选）</label>
-                                    <div id="houseRuleWorldOverrideUsers"></div>
-                                    <p class="form-text" data-i18n="room.house_rules.world_override_users_hint">白名单只对普通成员生效；房主、房管与站点管理员始终可用。</p>
-                                </div>
-                                </div>
-                                <hr class="my-3">
-                                <!-- AI 主持（核心房规 group=ai_kp）：跨规则集存在，由 rooms.ts 渲染 -->
-                                <div id="roomAiKeeperHouseRules" hidden></div>
-                                <hr class="my-3">
-                                <!-- AI 用量与缓存（只读）：数据取 /ai-usage 与 /usage，由 rooms.ts 填充 -->
-                                <div id="roomAiUsagePanel" hidden>
-                                    <h6>AI 用量与缓存</h6>
-                                    <p class="form-text small text-muted mb-2" id="roomAiUsageRange">调用次数与缓存命中率统计最近 1 天（今天）；花费是房间累计值，取不到单价时显示「未配置单价」。</p>
-                                    <div class="row g-2">
-                                        <div class="col-6 col-md-3">
-                                            <div class="card h-100"><div class="card-body p-2">
-                                                <div class="small text-muted">今日调用</div>
-                                                <div class="fs-6" id="roomAiUsageRequests">—</div>
-                                            </div></div>
-                                        </div>
-                                        <div class="col-6 col-md-3">
-                                            <div class="card h-100"><div class="card-body p-2">
-                                                <div class="small text-muted">输入 token</div>
-                                                <div class="fs-6" id="roomAiUsagePrompt">—</div>
-                                            </div></div>
-                                        </div>
-                                        <div class="col-6 col-md-3">
-                                            <div class="card h-100"><div class="card-body p-2">
-                                                <div class="small text-muted">缓存命中率</div>
-                                                <div class="fs-6" id="roomAiUsageRate">—</div>
-                                                <div class="progress mt-1" style="height: 6px;">
-                                                    <div class="progress-bar" id="roomAiUsageRateBar" role="progressbar" style="width: 0%;" aria-valuemin="0" aria-valuemax="100"></div>
-                                                </div>
-                                            </div></div>
-                                        </div>
-                                        <div class="col-6 col-md-3">
-                                            <div class="card h-100"><div class="card-body p-2">
-                                                <div class="small text-muted">估算花费（累计）</div>
-                                                <div class="fs-6" id="roomAiUsageCost">—</div>
-                                            </div></div>
-                                        </div>
-                                    </div>
-                                    <p class="form-text small text-muted mt-2 mb-0" id="roomAiUsageDetail"></p>
-                                    <p class="form-text small text-warning mt-1 mb-0" id="roomAiUsageHint" hidden>换个模型或换一段对话会重新付全额输入，同一段对话里连续追问更便宜。</p>
-                                </div>
-                                <hr class="my-3">
-                                <div id="roomCoc7HouseRules">
-                                <h6>CoC7 扩展房规</h6>
-                                <p class="form-text mt-2">关闭时对应命令与 AI 工具不存在，行为与旧版本一致；开启后由「rule」子命令与 AI KP 共同使用。</p>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7SocialDifficulty">
-                                    <label class="form-check-label" for="houseRuleCoc7SocialDifficulty">社交难度（按 NPC 社交技能 / 态度 / 筹码调整难度）</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7CombinedChecks">
-                                    <label class="form-check-label" for="houseRuleCoc7CombinedChecks">组合检定（一次掷骰对比多个技能）</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7GroupLuck">
-                                    <label class="form-check-label" for="houseRuleCoc7GroupLuck">团体幸运（最低幸运者代掷）</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7Contacts">
-                                    <label class="form-check-label" for="houseRuleCoc7Contacts">建立熟人（按地点与职业调整难度）</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7Economy">
-                                    <label class="form-check-label" for="houseRuleCoc7Economy">信用评级与开支（只读计算）</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7AgeAdjustments">
-                                    <label class="form-check-label" for="houseRuleCoc7AgeAdjustments">建卡年龄调整（仅新建角色卡，需玩家手动应用）</label>
-                                </div>
-                                </div>
-                                <hr class="my-3">
-                                <div id="roomCombatHouseRules">
-                                <h6>战斗规则</h6>
-                                <p class="form-text mt-2">默认值与核心规则一致；「细节」开关默认关闭，关闭时射击与近战流程不变。</p>
-                                <div class="form-group">
-                                    <label for="houseRuleCombatSurpriseModel">突袭模型</label>
-                                    <select class="form-select" id="houseRuleCombatSurpriseModel">
-                                        <option value="bonus_die">奖励骰（核心，未准备目标近战 1 奖励骰）</option>
-                                        <option value="auto_success">自动成功（除大失败）</option>
-                                    </select>
-                                </div>
-                                <div class="form-group mt-2">
-                                    <label for="houseRuleCombatReadyWeaponCost">准备武器耗时</label>
-                                    <select class="form-select" id="houseRuleCombatReadyWeaponCost">
-                                        <option value="free">免费（核心）</option>
-                                        <option value="action">消耗一次行动</option>
-                                        <option value="round">消耗一整轮</option>
-                                    </select>
-                                </div>
-                                <div class="form-group mt-2">
-                                    <label for="houseRuleCombatCastInterrupt">施法打断</label>
-                                    <select class="form-select" id="houseRuleCombatCastInterrupt">
-                                        <option value="keeper">KP 裁定（核心）</option>
-                                        <option value="any_damage">当轮受伤即打断</option>
-                                        <option value="never">不打断</option>
-                                    </select>
-                                </div>
-                                <div class="form-group mt-2">
-                                    <label for="houseRuleCombatMajorWoundPenalty">重伤限制</label>
-                                    <select class="form-select" id="houseRuleCombatMajorWoundPenalty">
-                                        <option value="none">不额外惩罚（核心）</option>
-                                        <option value="cannot_act">重伤无法行动</option>
-                                    </select>
-                                </div>
-                                <div class="form-group mt-2">
-                                    <label for="houseRuleCombatShieldAction">盾牌</label>
-                                    <select class="form-select" id="houseRuleCombatShieldAction">
-                                        <option value="disabled">禁用独立格挡（核心）</option>
-                                        <option value="counter_alias">视为反击描述</option>
-                                    </select>
-                                </div>
-                                <div class="form-group mt-2">
-                                    <label for="houseRuleCombatDexExtraAction">DEX 额外行动阈值</label>
-                                    <input class="form-control" type="number" id="houseRuleCombatDexExtraAction" min="1" max="100" placeholder="留空关闭（核心）">
-                                </div>
-                                <div class="form-check mt-2">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCombatCastDefenseAllowed">
-                                    <label class="form-check-label" for="houseRuleCombatCastDefenseAllowed">施法当轮仍可闪避 / 反击</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCombatDyingCheck">
-                                    <label class="form-check-label" for="houseRuleCombatDyingCheck">濒死每轮体质检定</label>
-                                </div>
-                                <h6 class="mt-3">战斗细节</h6>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7CombatAimTracking">
-                                    <label class="form-check-label" for="houseRuleCoc7CombatAimTracking">瞄准跟踪（须上轮声明，受伤或移动后失效）</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7CombatCoverDodge">
-                                    <label class="form-check-label" for="houseRuleCoc7CombatCoverDodge">掩体闪避（闪避成功者令攻击者失去下次攻击）</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7CombatFriendlyFire">
-                                    <label class="form-check-label" for="houseRuleCoc7CombatFriendlyFire">射击入近战（额外惩罚骰，大失败误伤同伴）</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7CombatKnockout">
-                                    <label class="form-check-label" for="houseRuleCoc7CombatKnockout">击晕（钝器战技只造成 1 点伤害并击晕）</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7CombatHitLocations">
-                                    <label class="form-check-label" for="houseRuleCoc7CombatHitLocations">部位命中（1D20 定位与部位重伤描述）</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7CombatPoison">
-                                    <label class="form-check-label" for="houseRuleCoc7CombatPoison">毒剂（CON 抵抗，成功伤害减半；延迟发作在对应轮 / 时间推进时自动结算）</label>
-                                </div>
-                                <h6 class="mt-3">恢复</h6>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7HealingNatural">
-                                    <label class="form-check-label" for="houseRuleCoc7HealingNatural">开放自然恢复命令（rule heal natural，显式给出天数）</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7HealingRequireRest">
-                                    <label class="form-check-label" for="houseRuleCoc7HealingRequireRest">自然恢复必须声明休养（rest）</label>
-                                </div>
-                                <hr class="my-3">
-                                <h6>时间</h6>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7GameClock">
-                                    <label class="form-check-label" for="houseRuleCoc7GameClock">房间游戏时钟（按服务器时间；未给天数 / 周数时用时间差结算恢复、典籍与毒剂到期）</label>
-                                </div>
-                                </div>
-                                <hr class="my-3">
-                                <h6>追逐</h6>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7ChaseEnabled">
-                                    <label class="form-check-label" for="houseRuleCoc7ChaseEnabled">开放追逐会话（地点 / 行动点 / 险境 / 障碍 / 冲突）</label>
-                                </div>
-                                <hr class="my-3">
-                                <h6>法术与典籍</h6>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7MagicEnabled">
-                                    <label class="form-check-label" for="houseRuleCoc7MagicEnabled">开放施法消耗、首次施法检定与典籍阅读结算（不含内置法术表）</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7MagicCatalogEnabled">
-                                    <label class="form-check-label" for="houseRuleCoc7MagicCatalogEnabled">开放内置法术 / 典籍内容表（KP 按需查询，不进入系统提示）</label>
-                                </div>
-                                <hr class="my-3">
-                                <h6>理智与疯狂</h6>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7SanityState">
-                                    <label class="form-check-label" for="houseRuleCoc7SanityState">结构化精神状态（总开关：恐惧症 / 躁狂症 / 发作 / 习惯恐惧 / 现实免疫写入卡面扩展）</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7SanityMythos">
-                                    <label class="form-check-label" for="houseRuleCoc7SanityMythos">目击神话：首次因神话陷入疯狂克苏鲁神话 +5，之后每次 +1</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7SanityHabituation">
-                                    <label class="form-check-label" for="houseRuleCoc7SanityHabituation">习惯恐惧：按来源累计理智损失，上限为该存在单次遭遇最大损失，幕间 −1</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7SanityReality">
-                                    <label class="form-check-label" for="houseRuleCoc7SanityReality">现实认知：理智检定，成功看穿幻象并获得对幻觉的抗性，直到下次失去理智值</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7SanityBout">
-                                    <label class="form-check-label" for="houseRuleCoc7SanityBout">发作计时：即时症状 1D10 战斗轮 / 总结症状 1D10 小时，写入可查询的发作记录</label>
-                                </div>
-                                <div class="row g-2 align-items-center mt-1">
-                                    <div class="col-auto">
-                                        <label class="form-label small mb-0" for="houseRuleCoc7SanityBoutSafety">即时症状收尾安全阀（分钟）</label>
-                                    </div>
-                                    <div class="col-auto">
-                                        <input class="form-control form-control-sm" type="number" min="0" max="1440" step="1" id="houseRuleCoc7SanityBoutSafety" placeholder="60">
-                                    </div>
-                                </div>
-                                <p class="form-text small">工程兜底，不是规则书数值：防止 KP 忘记收尾导致永久免疫。0 = 关闭，此时需由 KP 或 <code>rule san bout end</code> 显式收尾；留空 = 默认 60 分钟。</p>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="houseRuleCoc7SanityTraits">
-                                    <label class="form-check-label" for="houseRuleCoc7SanityTraits">恐惧症 / 躁狂症 100 条表（按需查询）与暴露惩罚骰</label>
-                                </div>
-                                <div id="roomRulesetHouseRules" hidden></div>
-                                <hr class="my-3">
-                                <h6 data-i18n="room.house_rules.skill_bases">技能基础值</h6>
-                                <p class="form-text" data-i18n="room.house_rules.skill_bases_hint">房间规则优先级最高，进入房间后覆盖用户个性化与管理员默认值。</p>
-                                <button type="button" class="btn btn-outline-secondary btn-sm" id="openRoomSkillBaseSettings" data-i18n="room.house_rules.skill_bases_button">设置技能基础值</button>
-                            </div>
-                            <div class="modal-footer">
-                                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" data-i18n="common.cancel">取消</button>
-                                <button type="button" class="btn btn-primary" id="saveHouseRules" data-i18n="common.save">保存</button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
                 <!-- 网站 Agent：内容由 React 渲染，与悬浮球共享同一份会话状态 -->
                 <div id="agent" class="tab-content">
                     <div class="p-4">
@@ -460,178 +9,6 @@
                             </div>
                         </header>
                         <div id="react-agent-page-root"></div>
-                    </div>
-                </div>
-
-                <!-- 登录/注册中央弹窗 -->
-                <div id="auth-modal" class="auth-modal">
-                    <div class="auth-modal-content">
-                        <div class="auth-modal-header">
-                            <h2 data-i18n="auth.login.title">登录</h2>
-                            <button type="button" id="close-auth-modal" class="close-btn" aria-label="关闭认证弹窗" data-i18n-aria-label="auth.dialog.close">&times;</button>
-                        </div>
-                        <div class="auth-modal-body">
-                            <section id="login-view" class="auth-view active" aria-label="登录" data-i18n-aria-label="auth.login.title">
-                                <div class="auth-floating-field">
-                                    <input type="text" class="auth-floating-input" id="loginUsername" name="username" autocomplete="username">
-                                    <label class="auth-floating-label" for="loginUsername" data-i18n="auth.label.username_or_email">用户名或邮箱</label>
-                                </div>
-                                <div class="auth-floating-field">
-                                    <input type="password" class="auth-floating-input" id="loginPassword" name="password" autocomplete="current-password">
-                                    <label class="auth-floating-label" for="loginPassword" data-i18n="auth.label.password">密码</label>
-                                </div>
-                                <div class="auth-options">
-                                    <div class="form-check">
-                                        <input type="checkbox" class="auth-check-input" id="rememberMe">
-                                        <label class="form-check-label" for="rememberMe" data-i18n="auth.option.remember_username">记住用户名</label>
-                                    </div>
-                                    <div class="form-check">
-                                        <input type="checkbox" class="auth-check-input" id="autoLogin">
-                                        <label class="form-check-label" for="autoLogin" data-i18n="auth.option.stay_logged_in">保持登录</label>
-                                    </div>
-                                </div>
-                                <input type="checkbox" id="stayLoggedIn" class="visually-hidden" checked>
-                                <button class="btn btn-primary mt-3 w-100" id="loginButton" data-i18n="auth.action.login">登录</button>
-                                <div class="login-message mt-2" id="loginMessage" aria-live="polite"></div>
-                                <div class="auth-switch-line"><span data-i18n="auth.prompt.no_account">还没有账号？</span><button type="button" id="show-register-view" data-i18n="auth.action.create_account">创建新账号</button></div>
-                            </section>
-
-                            <section id="register-view" class="auth-view" aria-label="注册" data-i18n-aria-label="auth.register.title">
-                                <div class="register-form-fields">
-                                    <div class="auth-floating-field">
-                                        <input type="text" class="auth-floating-input" id="registerUsername" name="username" autocomplete="username">
-                                        <label class="auth-floating-label" for="registerUsername" data-i18n="auth.label.username">用户名</label>
-                                    </div>
-                                    <div class="auth-floating-field">
-                                        <input type="email" class="auth-floating-input" id="registerEmail" name="email" autocomplete="email">
-                                        <label class="auth-floating-label" for="registerEmail" data-i18n="auth.label.email">电子邮件</label>
-                                    </div>
-                                    <div class="auth-floating-field">
-                                        <input type="password" class="auth-floating-input" id="registerPassword" name="new-password" autocomplete="new-password">
-                                        <label class="auth-floating-label" for="registerPassword" data-i18n="auth.label.password">密码</label>
-                                    </div>
-                                    <div class="auth-floating-field">
-                                        <input type="password" class="auth-floating-input" id="registerConfirmPassword" name="confirm-password" autocomplete="new-password">
-                                        <label class="auth-floating-label" for="registerConfirmPassword" data-i18n="auth.label.confirm_password">确认密码</label>
-                                    </div>
-                                </div>
-                                <div class="terms-row">
-                                    <input type="checkbox" id="acceptTerms">
-                                    <label for="acceptTerms" data-i18n="auth.terms.accept">我同意服务条款和隐私协议</label>
-                                </div>
-                                <button class="btn btn-primary mt-3 w-100" id="registerButton" data-i18n="auth.action.register">注册</button>
-                                <div class="register-message mt-2" id="registerMessage" aria-live="polite"></div>
-                                <div class="auth-switch-line"><span data-i18n="auth.prompt.has_account">已有账号？</span><button type="button" id="show-login-view" data-i18n="auth.action.back_to_login">返回登录</button></div>
-                            </section>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 强制修改密码弹窗：由控制台命令 user reset-password 触发，不提供关闭入口 -->
-                <div id="force-password-modal" class="auth-modal">
-                    <div class="auth-modal-content">
-                        <div class="auth-modal-header">
-                            <h2 data-i18n="password.force.title">需要修改密码</h2>
-                        </div>
-                        <div class="auth-modal-body">
-                            <p class="profile-section-hint" data-i18n="password.force.hint">管理员已重置您的密码，请使用临时密码登录后设置新密码，修改成功前无法继续使用其他功能。</p>
-                            <div class="auth-floating-field">
-                                <input type="password" class="auth-floating-input" id="forceCurrentPassword" autocomplete="current-password">
-                                <label class="auth-floating-label" for="forceCurrentPassword" data-i18n="password.field.current">当前密码</label>
-                            </div>
-                            <div class="auth-floating-field">
-                                <input type="password" class="auth-floating-input" id="forceNewPassword" autocomplete="new-password">
-                                <label class="auth-floating-label" for="forceNewPassword" data-i18n="password.field.new">新密码</label>
-                            </div>
-                            <div class="auth-floating-field">
-                                <input type="password" class="auth-floating-input" id="forceConfirmPassword" autocomplete="new-password">
-                                <label class="auth-floating-label" for="forceConfirmPassword" data-i18n="password.field.confirm">确认新密码</label>
-                            </div>
-                            <button class="btn btn-primary mt-3 w-100" id="forcePasswordSubmit" data-i18n="password.force.submit">设置新密码</button>
-                            <div class="login-message mt-2" id="forcePasswordMessage" aria-live="polite"></div>
-                        </div>
-                    </div>
-                </div>
-
-                <div id="user-card-popover" class="user-card-popover" aria-hidden="true">
-                    <div class="user-card-summary">
-                        <img id="userCardAvatar" alt="用户头像" data-i18n-alt="nav.user_avatar" width="48" height="48">
-                        <div>
-                            <div id="userCardName" class="user-card-name" data-i18n="auth.status.guest">未登录</div>
-                            <div id="userCardRole" class="user-card-role">USER</div>
-                        </div>
-                    </div>
-                    <div id="userCardImpersonation" class="user-card-impersonation" hidden>
-                        <div class="user-card-impersonation-text" id="userCardImpersonationText" data-i18n="auth.status.impersonating">模拟登录中</div>
-                        <button type="button" class="user-card-menu-item danger" id="exitImpersonationButton">
-                            <span class="menu-icon"><i class="fa fa-sign-out" aria-hidden="true"></i></span>
-                            <span data-i18n="auth.user_card.exit_impersonation">退出模拟</span>
-                        </button>
-                    </div>
-                    <div class="user-card-menu-section">
-                        <button type="button" class="user-card-menu-item" id="open-personal-home">
-                            <span class="menu-icon"><i class="fa fa-home" aria-hidden="true"></i></span>
-                            <span data-i18n="profile.page.title">个人主页</span>
-                        </button>
-                        <button type="button" class="user-card-menu-item" id="open-user-settings">
-                            <span class="menu-icon"><i class="fa fa-cog" aria-hidden="true"></i></span>
-                            <span data-i18n="profile.dialog.title">用户设置</span>
-                        </button>
-                    </div>
-                    <div class="user-card-menu-section">
-                        <div class="presence-menu-item">
-                            <button type="button" class="user-card-menu-item" id="presence-menu-button" aria-haspopup="menu" aria-expanded="false">
-                                <span class="menu-icon"><i class="fa fa-circle" aria-hidden="true"></i></span>
-                                <span class="presence-current-label" data-i18n="presence.status">在线状态</span>
-                                <i class="fa fa-chevron-right menu-chevron" aria-hidden="true"></i>
-                            </button>
-                            <div class="presence-submenu" role="menu" aria-label="切换在线状态" data-i18n-aria-label="auth.user_card.presence_menu">
-                                <button type="button" class="presence-option" data-presence="online" role="menuitem">
-                                    <i class="fa fa-circle presence-dot online" aria-hidden="true"></i><span data-i18n="presence.online">在线</span>
-                                </button>
-                                <button type="button" class="presence-option" data-presence="dnd" role="menuitem">
-                                    <i class="fa fa-minus-circle presence-dot dnd" aria-hidden="true"></i><span data-i18n="presence.dnd">请勿打扰</span>
-                                </button>
-                                <button type="button" class="presence-option" data-presence="invisible" role="menuitem">
-                                    <i class="fa fa-circle-o presence-dot invisible" aria-hidden="true"></i><span data-i18n="presence.invisible">隐身</span>
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="user-card-menu-section">
-                        <button type="button" class="user-card-menu-item" id="switchAccountButton">
-                            <span class="menu-icon"><i class="fa fa-exchange" aria-hidden="true"></i></span>
-                            <span data-i18n="auth.user_card.switch_account">切换账户</span>
-                        </button>
-                        <button type="button" class="user-card-menu-item danger" id="logoutButton">
-                            <span class="menu-icon"><i class="fa fa-sign-out" aria-hidden="true"></i></span>
-                            <span data-i18n="auth.user_card.logout">登出</span>
-                        </button>
-                    </div>
-                </div>
-
-                <!-- 成员资料卡：点击聊天头像或右侧成员栏时，在该头像旁弹出（参考 Discord） -->
-                <div id="memberProfileCard" class="member-profile-card" role="dialog" aria-hidden="true">
-                    <div class="member-profile-banner" aria-hidden="true"></div>
-                    <div class="member-profile-body">
-                        <span class="member-profile-avatar">
-                            <img id="memberProfileAvatar" alt="">
-                            <span class="member-profile-presence" id="memberProfilePresence" aria-hidden="true"></span>
-                        </span>
-                        <div class="home-room-member-name member-profile-name-row" id="memberProfileNameRow">
-                            <span class="home-room-member-name-text" id="memberProfileName">-</span>
-                            <span class="home-room-member-role is-member" id="memberProfileRole">-</span>
-                        </div>
-                        <dl class="member-profile-fields">
-                            <div class="member-profile-field">
-                                <dt data-i18n="home.members.card.status">在线状态</dt>
-                                <dd id="memberProfileStatus">-</dd>
-                            </div>
-                            <div class="member-profile-field">
-                                <dt data-i18n="home.members.card.character">绑定角色卡</dt>
-                                <dd id="memberProfileCharacter">-</dd>
-                            </div>
-                        </dl>
                     </div>
                 </div>
 
@@ -2395,14 +1772,14 @@
                                     <div class="col-md-4">
                                         <label for="voiceEngine">默认引擎</label>
                                         <select class="form-select" id="voiceEngine">
-                                            <option value="system">system（系统音色，本阶段可用）</option>
-                                            <option value="local">local（占位，未实现）</option>
-                                            <option value="cloud">cloud（占位，未实现）</option>
+                                            <option value="system">system（浏览器系统音色，内置 9 种音色配置）</option>
+                                            <option value="local">local（本地 Kokoro 多音色引擎）</option>
+                                            <option value="cloud">cloud（云端占位，未实现）</option>
                                         </select>
                                     </div>
                                     <div class="col-md-4">
                                         <label for="voiceEngineAllowed">允许的引擎白名单</label>
-                                        <input type="text" class="form-control" id="voiceEngineAllowed" maxlength="80" placeholder="system">
+                                        <input type="text" class="form-control" id="voiceEngineAllowed" maxlength="80" placeholder="system,local">
                                     </div>
                                     <div class="col-md-4">
                                         <label for="voiceInterruptPolicy">新回合与当前语音冲突</label>
@@ -2744,6 +2121,630 @@
                 </div>
             </div>
 
+        </div>
+    </div>
+
+    <!-- 房间与账户浮层统一挂在 body 直属层级，避免被 #mainContent / .col-10 层叠上下文困在遮罩之下 -->
+    <!-- 创建房间模态框 -->
+    <div class="modal fade" id="createSaveModal" tabindex="-1" aria-labelledby="createSaveModalLabel" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="createSaveModalLabel">创建房间</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="form-group">
+                        <label for="saveName">房间名称 *</label>
+                        <input type="text" class="form-control" id="saveName" placeholder="请输入房间名称" required autocomplete="off" autocapitalize="off" spellcheck="false">
+                    </div>
+                    <div class="form-group mt-3">
+                        <label for="roomModeSelect" data-i18n="room.mode.label">房间模式</label>
+                        <select class="form-select" id="roomModeSelect">
+                            <option value="scripted" selected data-i18n="room.mode.option_scripted">剧本 + AI KP（标准）</option>
+                            <option value="freeform" data-i18n="room.mode.option_freeform">无剧本 + AI KP（自由叙事）</option>
+                            <option value="manual" data-i18n="room.mode.option_manual">无 AI KP（玩家自跑 / 真人 KP 带模组）</option>
+                        </select>
+                        <p class="form-text mb-0" id="roomModeHint">需要选择剧本，由 AI KP 主持叙事。</p>
+                    </div>
+                    <div class="form-group mt-3" id="roomScenarioField">
+                        <label><span data-i18n="room.field.scenario">房间剧本</span> <span id="roomScenarioRequiredMark">*</span></label>
+                        <div class="room-scenario-picker">
+                            <div class="room-scenario-combobox">
+                                <input type="search" class="form-control form-control-sm" id="roomScenarioSearch" placeholder="点击搜索剧本名、作者或简介" autocomplete="off" aria-expanded="false" aria-controls="roomScenarioDropdown">
+                                <div class="room-scenario-dropdown" id="roomScenarioDropdown" hidden>
+                                    <div class="room-scenario-list" id="roomScenarioList" role="listbox" aria-label="剧本列表"></div>
+                                    <p class="room-scenario-empty" id="roomScenarioEmpty" hidden>没有匹配的剧本</p>
+                                </div>
+                            </div>
+                            <p class="room-scenario-selected" id="roomScenarioSelected" hidden></p>
+                        </div>
+                    </div>
+                    <div class="form-group mt-3">
+                        <label for="roomVisibilitySelect">房间可见性</label>
+                        <select class="form-select" id="roomVisibilitySelect">
+                            <option value="private" selected>私人房间（默认，仅可通过房间码加入）</option>
+                            <option value="public">公开房间（展示给所有玩家）</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+                    <button type="button" class="btn btn-primary" id="confirmCreateSave">创建</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 移交房主模态框 -->
+    <div class="modal fade" id="roomTransferOwnerModal" tabindex="-1" aria-labelledby="roomTransferOwnerModalLabel" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="roomTransferOwnerModalLabel" data-i18n="room.transfer.title">移交房主</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="small text-muted" data-i18n="room.transfer.hint">选择一位仍在房间内的活跃成员接任房主。移交后你会降为普通成员，但仍可留在房间。</p>
+                    <div class="form-group">
+                        <label for="roomTransferOwnerSelect" data-i18n="room.transfer.target">目标成员</label>
+                        <select class="form-select" id="roomTransferOwnerSelect"></select>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" data-i18n="common.cancel">取消</button>
+                    <button type="button" class="btn btn-warning" id="confirmTransferRoomOwner" data-i18n="room.transfer.submit">移交</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="roomHouseRulesModal" tabindex="-1" aria-labelledby="roomHouseRulesModalLabel" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="roomHouseRulesModalLabel" data-i18n="room.house_rules.title">房间规则</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="alert alert-info py-2 small fvtt-profile-banner" id="dnd5eProfileBanner" hidden></div>
+                    <!-- 回复反馈汇总：只统计最近 20 条评价，没有任何反馈时整块隐藏 -->
+                    <div class="room-feedback-summary" id="roomFeedbackSummary" hidden>
+                        <div class="room-feedback-summary-head">
+                            <h6 class="room-feedback-summary-title" data-i18n="room.feedback.title">回复反馈（最近 20 条）</h6>
+                            <span class="room-feedback-summary-total" id="roomFeedbackSummaryTotal"></span>
+                        </div>
+                        <div class="room-feedback-bars" id="roomFeedbackSummaryBars"></div>
+                        <p class="room-feedback-summary-suggestion" id="roomFeedbackSummarySuggestion" hidden></p>
+                        <p class="form-text small mb-0" data-i18n="room.feedback.hint">玩家对 KP 回复的评价汇总，只统计最近 20 条；还没有任何评价时这块不显示。</p>
+                    </div>
+                    <div class="form-group mb-3">
+                        <label for="houseRuleVisibility" data-i18n="room.house_rules.visibility">房间可见性</label>
+                        <select class="form-select" id="houseRuleVisibility">
+                            <option value="private" data-i18n="room.visibility.private">私人房间（仅可通过房间码加入）</option>
+                            <option value="public" data-i18n="room.visibility.public">公开房间（展示给所有玩家）</option>
+                        </select>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleActionSuggestions">
+                        <label class="form-check-label" for="houseRuleActionSuggestions" data-i18n="room.house_rules.action_suggestions">AI 可选行动提示（以按钮形式提供给触发 AI 的玩家）</label>
+                    </div>
+                    <p class="form-text mt-2" id="houseRuleGlobalHint" data-i18n="room.house_rules.global_disabled">全局 AI 提示开关已关闭，暂不可开启该房规。</p>
+                    <hr class="my-3">
+                    <h6 data-i18n="room.house_rules.dice_thresholds">骰娘大成功 / 大失败阈值（全房间统一）</h6>
+                    <div class="form-group mt-2">
+                        <label for="houseRuleDiceCritical" data-i18n="room.house_rules.dice_critical">大成功（点数 ≤）</label>
+                        <input type="number" class="form-control" id="houseRuleDiceCritical" min="0" max="100" placeholder="留空使用默认值">
+                    </div>
+                    <div class="form-group mt-2">
+                        <label for="houseRuleDiceFumble" data-i18n="room.house_rules.dice_fumble">大失败（点数 ≥）</label>
+                        <input type="number" class="form-control" id="houseRuleDiceFumble" min="0" max="100" placeholder="留空使用默认值">
+                    </div>
+                    <p class="form-text mt-2" id="houseRuleDiceDefaultHint" data-i18n="room.house_rules.dice_default_hint">留空表示使用管理员设置的默认阈值。</p>
+                    <hr class="my-3">
+                    <h6 data-i18n="room.house_rules.dice_animation">骰子动画与玩家投掷</h6>
+                    <div class="form-group mt-2">
+                        <label for="houseRuleDiceAnimationLevel" data-i18n="room.house_rules.dice_animation_level">骰子动画档位</label>
+                        <select class="form-select" id="houseRuleDiceAnimationLevel">
+                            <option value="" data-i18n="room.house_rules.follow_admin">跟随管理员默认</option>
+                            <option value="text" data-i18n="settings.dice.level_text">纯文本</option>
+                            <option value="simple" data-i18n="settings.dice.level_simple">简易动画</option>
+                            <option value="3d" data-i18n="settings.dice.level_3d">3D 骰子</option>
+                        </select>
+                    </div>
+                    <div class="form-group mt-2">
+                        <label for="houseRulePlayerDiceRoll" data-i18n="room.house_rules.player_dice_roll">玩家投掷骰子</label>
+                        <select class="form-select" id="houseRulePlayerDiceRoll">
+                            <option value="" data-i18n="room.house_rules.follow_admin">跟随管理员默认</option>
+                            <option value="on" data-i18n="common.enabled">开启</option>
+                            <option value="off" data-i18n="common.disabled">关闭</option>
+                        </select>
+                    </div>
+                    <div class="form-group mt-2">
+                        <label for="houseRuleDiceRerollMode" data-i18n="room.house_rules.dice_reroll_mode">骰子重投模式</label>
+                        <select class="form-select" id="houseRuleDiceRerollMode">
+                            <option value="" data-i18n="room.house_rules.follow_admin">跟随管理员默认</option>
+                            <option value="off" data-i18n="settings.dice.reroll_mode_off">关闭重投</option>
+                            <option value="limited" data-i18n="settings.dice.reroll_mode_limited">指定次数</option>
+                            <option value="unlimited" data-i18n="settings.dice.reroll_mode_unlimited">无限重投</option>
+                        </select>
+                    </div>
+                    <div class="form-group mt-2">
+                        <label for="houseRuleDiceRerollLimit" data-i18n="room.house_rules.dice_reroll_limit">重投次数（1-20）</label>
+                        <input type="number" class="form-control" id="houseRuleDiceRerollLimit" min="1" max="20" placeholder="留空继承默认值">
+                    </div>
+                    <p class="form-text mt-2" id="houseRuleDiceAnimationHint"></p>
+                    <hr class="my-3">
+                    <div id="roomImmersiveHouseRules">
+                    <h6>实时沉浸（配乐 / 配图）</h6>
+                    <div class="form-group mt-2">
+                        <label for="houseRuleImmersiveMusic">实时配乐</label>
+                        <select class="form-select" id="houseRuleImmersiveMusic">
+                            <option value="">跟随管理员设置</option>
+                            <option value="on">开启</option>
+                            <option value="off">关闭</option>
+                        </select>
+                    </div>
+                    <div class="form-group mt-2">
+                        <label for="houseRuleImmersiveMusicAuto">随剧情自动切歌</label>
+                        <select class="form-select" id="houseRuleImmersiveMusicAuto">
+                            <option value="">跟随管理员设置</option>
+                            <option value="on">开启</option>
+                            <option value="off">关闭</option>
+                        </select>
+                    </div>
+                    <div class="form-group mt-2">
+                        <label>房间配乐与环境音</label>
+                        <div id="roomAudioBlocksPicker"></div>
+                        <p class="form-text mt-1 mb-0" id="roomAudioBlocksHint"></p>
+                        <small class="form-text text-muted">输入关键词即可添加音频块；候选项只来自管理员允许清单，未允许的块会禁用并注明原因。环境音可叠加，配乐四选一。</small>
+                    </div>
+                    <div class="form-group mt-2">
+                        <label for="houseRuleImmersiveIllustration">实时配图</label>
+                        <select class="form-select" id="houseRuleImmersiveIllustration">
+                            <option value="">跟随管理员设置</option>
+                            <option value="on">开启</option>
+                            <option value="off">关闭</option>
+                        </select>
+                    </div>
+                    <div class="form-group mt-2">
+                        <label for="houseRuleImmersiveIllustrationAuto">随剧情自动配图</label>
+                        <select class="form-select" id="houseRuleImmersiveIllustrationAuto">
+                            <option value="">跟随管理员设置</option>
+                            <option value="on">开启</option>
+                            <option value="off">关闭</option>
+                        </select>
+                    </div>
+                    <div class="form-group mt-2">
+                        <label for="houseRuleImmersiveScenarioRecord">配图记录到剧本</label>
+                        <select class="form-select" id="houseRuleImmersiveScenarioRecord">
+                            <option value="">跟随管理员设置</option>
+                            <option value="on">开启</option>
+                            <option value="off">关闭</option>
+                        </select>
+                        <small class="form-text text-muted">房间只能收紧：管理员关闭时，选择「开启」也不会生效。</small>
+                    </div>
+                    <div class="form-group mt-2">
+                        <label for="houseRuleImmersiveScenarioPrefer">优先复用剧本配图</label>
+                        <select class="form-select" id="houseRuleImmersiveScenarioPrefer">
+                            <option value="">跟随管理员设置</option>
+                            <option value="on">开启</option>
+                            <option value="off">关闭</option>
+                        </select>
+                    </div>
+                    <p class="form-text mt-2">房间级开关只能收紧：站点总开关关闭时，这里选择「开启」也不会生效。手动配乐/配图仅房主与房间管理员可用。</p>
+                    </div>
+                    <div id="roomWorldOverrideHouseRules">
+                    <hr class="my-3">
+                    <h6 data-i18n="room.house_rules.world_override">世界意志直执行</h6>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleWorldOverrideEnabled">
+                        <label class="form-check-label" for="houseRuleWorldOverrideEnabled" data-i18n="room.house_rules.world_override_enabled">启用「世界意志」直执行（可跳过剧本保护与战斗判定）</label>
+                    </div>
+                    <p class="form-text mt-2" data-i18n="room.house_rules.world_override_hint">站点管理员始终可用，不受此开关限制；房主与房间管理员默认可用。</p>
+                    <div class="form-group mt-2">
+                        <label data-i18n="room.house_rules.world_override_users">额外允许使用的成员（可多选）</label>
+                        <div id="houseRuleWorldOverrideUsers"></div>
+                        <p class="form-text" data-i18n="room.house_rules.world_override_users_hint">白名单只对普通成员生效；房主、房管与站点管理员始终可用。</p>
+                    </div>
+                    </div>
+                    <hr class="my-3">
+                    <!-- AI 主持（核心房规 group=ai_kp）：跨规则集存在，由 rooms.ts 渲染 -->
+                    <div id="roomAiKeeperHouseRules" hidden></div>
+                    <hr class="my-3">
+                    <!-- AI 用量与缓存（只读）：数据取 /ai-usage 与 /usage，由 rooms.ts 填充 -->
+                    <div id="roomAiUsagePanel" hidden>
+                        <h6>AI 用量与缓存</h6>
+                        <p class="form-text small text-muted mb-2" id="roomAiUsageRange">调用次数与缓存命中率统计最近 1 天（今天）；花费是房间累计值，取不到单价时显示「未配置单价」。</p>
+                        <div class="row g-2">
+                            <div class="col-6 col-md-3">
+                                <div class="card h-100"><div class="card-body p-2">
+                                    <div class="small text-muted">今日调用</div>
+                                    <div class="fs-6" id="roomAiUsageRequests">—</div>
+                                </div></div>
+                            </div>
+                            <div class="col-6 col-md-3">
+                                <div class="card h-100"><div class="card-body p-2">
+                                    <div class="small text-muted">输入 token</div>
+                                    <div class="fs-6" id="roomAiUsagePrompt">—</div>
+                                </div></div>
+                            </div>
+                            <div class="col-6 col-md-3">
+                                <div class="card h-100"><div class="card-body p-2">
+                                    <div class="small text-muted">缓存命中率</div>
+                                    <div class="fs-6" id="roomAiUsageRate">—</div>
+                                    <div class="progress mt-1" style="height: 6px;">
+                                        <div class="progress-bar" id="roomAiUsageRateBar" role="progressbar" style="width: 0%;" aria-valuemin="0" aria-valuemax="100"></div>
+                                    </div>
+                                </div></div>
+                            </div>
+                            <div class="col-6 col-md-3">
+                                <div class="card h-100"><div class="card-body p-2">
+                                    <div class="small text-muted">估算花费（累计）</div>
+                                    <div class="fs-6" id="roomAiUsageCost">—</div>
+                                </div></div>
+                            </div>
+                        </div>
+                        <p class="form-text small text-muted mt-2 mb-0" id="roomAiUsageDetail"></p>
+                        <p class="form-text small text-warning mt-1 mb-0" id="roomAiUsageHint" hidden>换个模型或换一段对话会重新付全额输入，同一段对话里连续追问更便宜。</p>
+                    </div>
+                    <hr class="my-3">
+                    <div id="roomCoc7HouseRules">
+                    <h6>CoC7 扩展房规</h6>
+                    <p class="form-text mt-2">关闭时对应命令与 AI 工具不存在，行为与旧版本一致；开启后由「rule」子命令与 AI KP 共同使用。</p>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7SocialDifficulty">
+                        <label class="form-check-label" for="houseRuleCoc7SocialDifficulty">社交难度（按 NPC 社交技能 / 态度 / 筹码调整难度）</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7CombinedChecks">
+                        <label class="form-check-label" for="houseRuleCoc7CombinedChecks">组合检定（一次掷骰对比多个技能）</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7GroupLuck">
+                        <label class="form-check-label" for="houseRuleCoc7GroupLuck">团体幸运（最低幸运者代掷）</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7Contacts">
+                        <label class="form-check-label" for="houseRuleCoc7Contacts">建立熟人（按地点与职业调整难度）</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7Economy">
+                        <label class="form-check-label" for="houseRuleCoc7Economy">信用评级与开支（只读计算）</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7AgeAdjustments">
+                        <label class="form-check-label" for="houseRuleCoc7AgeAdjustments">建卡年龄调整（仅新建角色卡，需玩家手动应用）</label>
+                    </div>
+                    </div>
+                    <hr class="my-3">
+                    <div id="roomCombatHouseRules">
+                    <h6>战斗规则</h6>
+                    <p class="form-text mt-2">默认值与核心规则一致；「细节」开关默认关闭，关闭时射击与近战流程不变。</p>
+                    <div class="form-group">
+                        <label for="houseRuleCombatSurpriseModel">突袭模型</label>
+                        <select class="form-select" id="houseRuleCombatSurpriseModel">
+                            <option value="bonus_die">奖励骰（核心，未准备目标近战 1 奖励骰）</option>
+                            <option value="auto_success">自动成功（除大失败）</option>
+                        </select>
+                    </div>
+                    <div class="form-group mt-2">
+                        <label for="houseRuleCombatReadyWeaponCost">准备武器耗时</label>
+                        <select class="form-select" id="houseRuleCombatReadyWeaponCost">
+                            <option value="free">免费（核心）</option>
+                            <option value="action">消耗一次行动</option>
+                            <option value="round">消耗一整轮</option>
+                        </select>
+                    </div>
+                    <div class="form-group mt-2">
+                        <label for="houseRuleCombatCastInterrupt">施法打断</label>
+                        <select class="form-select" id="houseRuleCombatCastInterrupt">
+                            <option value="keeper">KP 裁定（核心）</option>
+                            <option value="any_damage">当轮受伤即打断</option>
+                            <option value="never">不打断</option>
+                        </select>
+                    </div>
+                    <div class="form-group mt-2">
+                        <label for="houseRuleCombatMajorWoundPenalty">重伤限制</label>
+                        <select class="form-select" id="houseRuleCombatMajorWoundPenalty">
+                            <option value="none">不额外惩罚（核心）</option>
+                            <option value="cannot_act">重伤无法行动</option>
+                        </select>
+                    </div>
+                    <div class="form-group mt-2">
+                        <label for="houseRuleCombatShieldAction">盾牌</label>
+                        <select class="form-select" id="houseRuleCombatShieldAction">
+                            <option value="disabled">禁用独立格挡（核心）</option>
+                            <option value="counter_alias">视为反击描述</option>
+                        </select>
+                    </div>
+                    <div class="form-group mt-2">
+                        <label for="houseRuleCombatDexExtraAction">DEX 额外行动阈值</label>
+                        <input class="form-control" type="number" id="houseRuleCombatDexExtraAction" min="1" max="100" placeholder="留空关闭（核心）">
+                    </div>
+                    <div class="form-check mt-2">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCombatCastDefenseAllowed">
+                        <label class="form-check-label" for="houseRuleCombatCastDefenseAllowed">施法当轮仍可闪避 / 反击</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCombatDyingCheck">
+                        <label class="form-check-label" for="houseRuleCombatDyingCheck">濒死每轮体质检定</label>
+                    </div>
+                    <h6 class="mt-3">战斗细节</h6>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7CombatAimTracking">
+                        <label class="form-check-label" for="houseRuleCoc7CombatAimTracking">瞄准跟踪（须上轮声明，受伤或移动后失效）</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7CombatCoverDodge">
+                        <label class="form-check-label" for="houseRuleCoc7CombatCoverDodge">掩体闪避（闪避成功者令攻击者失去下次攻击）</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7CombatFriendlyFire">
+                        <label class="form-check-label" for="houseRuleCoc7CombatFriendlyFire">射击入近战（额外惩罚骰，大失败误伤同伴）</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7CombatKnockout">
+                        <label class="form-check-label" for="houseRuleCoc7CombatKnockout">击晕（钝器战技只造成 1 点伤害并击晕）</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7CombatHitLocations">
+                        <label class="form-check-label" for="houseRuleCoc7CombatHitLocations">部位命中（1D20 定位与部位重伤描述）</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7CombatPoison">
+                        <label class="form-check-label" for="houseRuleCoc7CombatPoison">毒剂（CON 抵抗，成功伤害减半；延迟发作在对应轮 / 时间推进时自动结算）</label>
+                    </div>
+                    <h6 class="mt-3">恢复</h6>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7HealingNatural">
+                        <label class="form-check-label" for="houseRuleCoc7HealingNatural">开放自然恢复命令（rule heal natural，显式给出天数）</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7HealingRequireRest">
+                        <label class="form-check-label" for="houseRuleCoc7HealingRequireRest">自然恢复必须声明休养（rest）</label>
+                    </div>
+                    <hr class="my-3">
+                    <h6>时间</h6>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7GameClock">
+                        <label class="form-check-label" for="houseRuleCoc7GameClock">房间游戏时钟（按服务器时间；未给天数 / 周数时用时间差结算恢复、典籍与毒剂到期）</label>
+                    </div>
+                    </div>
+                    <hr class="my-3">
+                    <h6>追逐</h6>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7ChaseEnabled">
+                        <label class="form-check-label" for="houseRuleCoc7ChaseEnabled">开放追逐会话（地点 / 行动点 / 险境 / 障碍 / 冲突）</label>
+                    </div>
+                    <hr class="my-3">
+                    <h6>法术与典籍</h6>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7MagicEnabled">
+                        <label class="form-check-label" for="houseRuleCoc7MagicEnabled">开放施法消耗、首次施法检定与典籍阅读结算（不含内置法术表）</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7MagicCatalogEnabled">
+                        <label class="form-check-label" for="houseRuleCoc7MagicCatalogEnabled">开放内置法术 / 典籍内容表（KP 按需查询，不进入系统提示）</label>
+                    </div>
+                    <hr class="my-3">
+                    <h6>理智与疯狂</h6>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7SanityState">
+                        <label class="form-check-label" for="houseRuleCoc7SanityState">结构化精神状态（总开关：恐惧症 / 躁狂症 / 发作 / 习惯恐惧 / 现实免疫写入卡面扩展）</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7SanityMythos">
+                        <label class="form-check-label" for="houseRuleCoc7SanityMythos">目击神话：首次因神话陷入疯狂克苏鲁神话 +5，之后每次 +1</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7SanityHabituation">
+                        <label class="form-check-label" for="houseRuleCoc7SanityHabituation">习惯恐惧：按来源累计理智损失，上限为该存在单次遭遇最大损失，幕间 −1</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7SanityReality">
+                        <label class="form-check-label" for="houseRuleCoc7SanityReality">现实认知：理智检定，成功看穿幻象并获得对幻觉的抗性，直到下次失去理智值</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7SanityBout">
+                        <label class="form-check-label" for="houseRuleCoc7SanityBout">发作计时：即时症状 1D10 战斗轮 / 总结症状 1D10 小时，写入可查询的发作记录</label>
+                    </div>
+                    <div class="row g-2 align-items-center mt-1">
+                        <div class="col-auto">
+                            <label class="form-label small mb-0" for="houseRuleCoc7SanityBoutSafety">即时症状收尾安全阀（分钟）</label>
+                        </div>
+                        <div class="col-auto">
+                            <input class="form-control form-control-sm" type="number" min="0" max="1440" step="1" id="houseRuleCoc7SanityBoutSafety" placeholder="60">
+                        </div>
+                    </div>
+                    <p class="form-text small">工程兜底，不是规则书数值：防止 KP 忘记收尾导致永久免疫。0 = 关闭，此时需由 KP 或 <code>rule san bout end</code> 显式收尾；留空 = 默认 60 分钟。</p>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="houseRuleCoc7SanityTraits">
+                        <label class="form-check-label" for="houseRuleCoc7SanityTraits">恐惧症 / 躁狂症 100 条表（按需查询）与暴露惩罚骰</label>
+                    </div>
+                    <div id="roomRulesetHouseRules" hidden></div>
+                    <hr class="my-3">
+                    <h6 data-i18n="room.house_rules.skill_bases">技能基础值</h6>
+                    <p class="form-text" data-i18n="room.house_rules.skill_bases_hint">房间规则优先级最高，进入房间后覆盖用户个性化与管理员默认值。</p>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" id="openRoomSkillBaseSettings" data-i18n="room.house_rules.skill_bases_button">设置技能基础值</button>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" data-i18n="common.cancel">取消</button>
+                    <button type="button" class="btn btn-primary" id="saveHouseRules" data-i18n="common.save">保存</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 登录/注册中央弹窗 -->
+    <div id="auth-modal" class="auth-modal">
+        <div class="auth-modal-content">
+            <div class="auth-modal-header">
+                <h2 data-i18n="auth.login.title">登录</h2>
+                <button type="button" id="close-auth-modal" class="close-btn" aria-label="关闭认证弹窗" data-i18n-aria-label="auth.dialog.close">&times;</button>
+            </div>
+            <div class="auth-modal-body">
+                <section id="login-view" class="auth-view active" aria-label="登录" data-i18n-aria-label="auth.login.title">
+                    <div class="auth-floating-field">
+                        <input type="text" class="auth-floating-input" id="loginUsername" name="username" autocomplete="username">
+                        <label class="auth-floating-label" for="loginUsername" data-i18n="auth.label.username_or_email">用户名或邮箱</label>
+                    </div>
+                    <div class="auth-floating-field">
+                        <input type="password" class="auth-floating-input" id="loginPassword" name="password" autocomplete="current-password">
+                        <label class="auth-floating-label" for="loginPassword" data-i18n="auth.label.password">密码</label>
+                    </div>
+                    <div class="auth-options">
+                        <div class="form-check">
+                            <input type="checkbox" class="auth-check-input" id="rememberMe">
+                            <label class="form-check-label" for="rememberMe" data-i18n="auth.option.remember_username">记住用户名</label>
+                        </div>
+                        <div class="form-check">
+                            <input type="checkbox" class="auth-check-input" id="autoLogin">
+                            <label class="form-check-label" for="autoLogin" data-i18n="auth.option.stay_logged_in">保持登录</label>
+                        </div>
+                    </div>
+                    <input type="checkbox" id="stayLoggedIn" class="visually-hidden" checked>
+                    <button class="btn btn-primary mt-3 w-100" id="loginButton" data-i18n="auth.action.login">登录</button>
+                    <div class="login-message mt-2" id="loginMessage" aria-live="polite"></div>
+                    <div class="auth-switch-line"><span data-i18n="auth.prompt.no_account">还没有账号？</span><button type="button" id="show-register-view" data-i18n="auth.action.create_account">创建新账号</button></div>
+                </section>
+
+                <section id="register-view" class="auth-view" aria-label="注册" data-i18n-aria-label="auth.register.title">
+                    <div class="register-form-fields">
+                        <div class="auth-floating-field">
+                            <input type="text" class="auth-floating-input" id="registerUsername" name="username" autocomplete="username">
+                            <label class="auth-floating-label" for="registerUsername" data-i18n="auth.label.username">用户名</label>
+                        </div>
+                        <div class="auth-floating-field">
+                            <input type="email" class="auth-floating-input" id="registerEmail" name="email" autocomplete="email">
+                            <label class="auth-floating-label" for="registerEmail" data-i18n="auth.label.email">电子邮件</label>
+                        </div>
+                        <div class="auth-floating-field">
+                            <input type="password" class="auth-floating-input" id="registerPassword" name="new-password" autocomplete="new-password">
+                            <label class="auth-floating-label" for="registerPassword" data-i18n="auth.label.password">密码</label>
+                        </div>
+                        <div class="auth-floating-field">
+                            <input type="password" class="auth-floating-input" id="registerConfirmPassword" name="confirm-password" autocomplete="new-password">
+                            <label class="auth-floating-label" for="registerConfirmPassword" data-i18n="auth.label.confirm_password">确认密码</label>
+                        </div>
+                    </div>
+                    <div class="terms-row">
+                        <input type="checkbox" id="acceptTerms">
+                        <label for="acceptTerms" data-i18n="auth.terms.accept">我同意服务条款和隐私协议</label>
+                    </div>
+                    <button class="btn btn-primary mt-3 w-100" id="registerButton" data-i18n="auth.action.register">注册</button>
+                    <div class="register-message mt-2" id="registerMessage" aria-live="polite"></div>
+                    <div class="auth-switch-line"><span data-i18n="auth.prompt.has_account">已有账号？</span><button type="button" id="show-login-view" data-i18n="auth.action.back_to_login">返回登录</button></div>
+                </section>
+            </div>
+        </div>
+    </div>
+
+    <!-- 强制修改密码弹窗：由控制台命令 user reset-password 触发，不提供关闭入口 -->
+    <div id="force-password-modal" class="auth-modal">
+        <div class="auth-modal-content">
+            <div class="auth-modal-header">
+                <h2 data-i18n="password.force.title">需要修改密码</h2>
+            </div>
+            <div class="auth-modal-body">
+                <p class="profile-section-hint" data-i18n="password.force.hint">管理员已重置您的密码，请使用临时密码登录后设置新密码，修改成功前无法继续使用其他功能。</p>
+                <div class="auth-floating-field">
+                    <input type="password" class="auth-floating-input" id="forceCurrentPassword" autocomplete="current-password">
+                    <label class="auth-floating-label" for="forceCurrentPassword" data-i18n="password.field.current">当前密码</label>
+                </div>
+                <div class="auth-floating-field">
+                    <input type="password" class="auth-floating-input" id="forceNewPassword" autocomplete="new-password">
+                    <label class="auth-floating-label" for="forceNewPassword" data-i18n="password.field.new">新密码</label>
+                </div>
+                <div class="auth-floating-field">
+                    <input type="password" class="auth-floating-input" id="forceConfirmPassword" autocomplete="new-password">
+                    <label class="auth-floating-label" for="forceConfirmPassword" data-i18n="password.field.confirm">确认新密码</label>
+                </div>
+                <button class="btn btn-primary mt-3 w-100" id="forcePasswordSubmit" data-i18n="password.force.submit">设置新密码</button>
+                <div class="login-message mt-2" id="forcePasswordMessage" aria-live="polite"></div>
+            </div>
+        </div>
+    </div>
+
+    <div id="user-card-popover" class="user-card-popover" aria-hidden="true">
+        <div class="user-card-summary">
+            <img id="userCardAvatar" alt="用户头像" data-i18n-alt="nav.user_avatar" width="48" height="48">
+            <div>
+                <div id="userCardName" class="user-card-name" data-i18n="auth.status.guest">未登录</div>
+                <div id="userCardRole" class="user-card-role">USER</div>
+            </div>
+        </div>
+        <div id="userCardImpersonation" class="user-card-impersonation" hidden>
+            <div class="user-card-impersonation-text" id="userCardImpersonationText" data-i18n="auth.status.impersonating">模拟登录中</div>
+            <button type="button" class="user-card-menu-item danger" id="exitImpersonationButton">
+                <span class="menu-icon"><i class="fa fa-sign-out" aria-hidden="true"></i></span>
+                <span data-i18n="auth.user_card.exit_impersonation">退出模拟</span>
+            </button>
+        </div>
+        <div class="user-card-menu-section">
+            <button type="button" class="user-card-menu-item" id="open-personal-home">
+                <span class="menu-icon"><i class="fa fa-home" aria-hidden="true"></i></span>
+                <span data-i18n="profile.page.title">个人主页</span>
+            </button>
+            <button type="button" class="user-card-menu-item" id="open-user-settings">
+                <span class="menu-icon"><i class="fa fa-cog" aria-hidden="true"></i></span>
+                <span data-i18n="profile.dialog.title">用户设置</span>
+            </button>
+        </div>
+        <div class="user-card-menu-section">
+            <div class="presence-menu-item">
+                <button type="button" class="user-card-menu-item" id="presence-menu-button" aria-haspopup="menu" aria-expanded="false">
+                    <span class="menu-icon"><i class="fa fa-circle" aria-hidden="true"></i></span>
+                    <span class="presence-current-label" data-i18n="presence.status">在线状态</span>
+                    <i class="fa fa-chevron-right menu-chevron" aria-hidden="true"></i>
+                </button>
+                <div class="presence-submenu" role="menu" aria-label="切换在线状态" data-i18n-aria-label="auth.user_card.presence_menu">
+                    <button type="button" class="presence-option" data-presence="online" role="menuitem">
+                        <i class="fa fa-circle presence-dot online" aria-hidden="true"></i><span data-i18n="presence.online">在线</span>
+                    </button>
+                    <button type="button" class="presence-option" data-presence="dnd" role="menuitem">
+                        <i class="fa fa-minus-circle presence-dot dnd" aria-hidden="true"></i><span data-i18n="presence.dnd">请勿打扰</span>
+                    </button>
+                    <button type="button" class="presence-option" data-presence="invisible" role="menuitem">
+                        <i class="fa fa-circle-o presence-dot invisible" aria-hidden="true"></i><span data-i18n="presence.invisible">隐身</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+        <div class="user-card-menu-section">
+            <button type="button" class="user-card-menu-item" id="switchAccountButton">
+                <span class="menu-icon"><i class="fa fa-exchange" aria-hidden="true"></i></span>
+                <span data-i18n="auth.user_card.switch_account">切换账户</span>
+            </button>
+            <button type="button" class="user-card-menu-item danger" id="logoutButton">
+                <span class="menu-icon"><i class="fa fa-sign-out" aria-hidden="true"></i></span>
+                <span data-i18n="auth.user_card.logout">登出</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- 成员资料卡：点击聊天头像或右侧成员栏时，在该头像旁弹出（参考 Discord） -->
+    <div id="memberProfileCard" class="member-profile-card" role="dialog" aria-hidden="true">
+        <div class="member-profile-banner" aria-hidden="true"></div>
+        <div class="member-profile-body">
+            <span class="member-profile-avatar">
+                <img id="memberProfileAvatar" alt="">
+                <span class="member-profile-presence" id="memberProfilePresence" aria-hidden="true"></span>
+            </span>
+            <div class="home-room-member-name member-profile-name-row" id="memberProfileNameRow">
+                <span class="home-room-member-name-text" id="memberProfileName">-</span>
+                <span class="home-room-member-role is-member" id="memberProfileRole">-</span>
+            </div>
+            <dl class="member-profile-fields">
+                <div class="member-profile-field">
+                    <dt data-i18n="home.members.card.status">在线状态</dt>
+                    <dd id="memberProfileStatus">-</dd>
+                </div>
+                <div class="member-profile-field">
+                    <dt data-i18n="home.members.card.character">绑定角色卡</dt>
+                    <dd id="memberProfileCharacter">-</dd>
+                </div>
+            </dl>
         </div>
     </div>
 

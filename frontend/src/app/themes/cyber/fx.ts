@@ -164,32 +164,63 @@ namespace CyberTheme {
         const frame = document.createElement("div");
         frame.className = "theme-cyber-frame";
         frame.setAttribute("aria-hidden", "true");
-        frame.innerHTML = [
-            '<span class="cyber-frame-corner tl"></span>',
-            '<span class="cyber-frame-corner tr"></span>',
-            '<span class="cyber-frame-corner bl"></span>',
-            '<span class="cyber-frame-corner br"></span>',
-        ].join("");
+        frame.innerHTML = host.simplified
+            ? [
+                '<span class="cyber-frame-corner tl"></span>',
+                '<span class="cyber-frame-corner tr"></span>',
+                '<span class="cyber-frame-corner bl"></span>',
+                '<span class="cyber-frame-corner br"></span>',
+            ].join("")
+            : [
+                '<span class="cyber-frame-corner tl"></span>',
+                '<span class="cyber-frame-corner tr"></span>',
+                '<span class="cyber-frame-corner bl"></span>',
+                '<span class="cyber-frame-corner br"></span>',
+                '<span class="cyber-frame-telemetry top"><i class="cyber-rec-dot"></i>REC // ARCHIVE_07 · OPTICAL BUS</span>',
+                '<span class="cyber-frame-telemetry bottom">SEC-LVL 04 // STREAM ENCRYPTED</span>',
+            ].join("");
         document.body.appendChild(frame);
         frameElement = host.trackElement(frame);
 
         const reticle = document.createElement("div");
         reticle.className = "theme-cyber-reticle";
         reticle.setAttribute("aria-hidden", "true");
-        reticle.innerHTML = [
-            '<span class="cyber-reticle-corner tl"></span>',
-            '<span class="cyber-reticle-corner tr"></span>',
-            '<span class="cyber-reticle-corner bl"></span>',
-            '<span class="cyber-reticle-corner br"></span>',
-            '<span class="cyber-reticle-dot"></span>',
-            '<span class="cyber-reticle-label">OPTIC // 0000.0000</span>',
-        ].join("");
+        reticle.innerHTML = host.simplified
+            ? [
+                '<span class="cyber-reticle-corner tl"></span>',
+                '<span class="cyber-reticle-corner tr"></span>',
+                '<span class="cyber-reticle-corner bl"></span>',
+                '<span class="cyber-reticle-corner br"></span>',
+                '<span class="cyber-reticle-dot"></span>',
+                '<span class="cyber-reticle-label">OPTIC // 0000.0000</span>',
+            ].join("")
+            : [
+                '<span class="cyber-reticle-ring"></span>',
+                '<span class="cyber-reticle-axis h"></span>',
+                '<span class="cyber-reticle-axis v"></span>',
+                '<span class="cyber-reticle-corner tl"></span>',
+                '<span class="cyber-reticle-corner tr"></span>',
+                '<span class="cyber-reticle-corner bl"></span>',
+                '<span class="cyber-reticle-corner br"></span>',
+                '<span class="cyber-reticle-dot"></span>',
+                '<span class="cyber-reticle-label">OPTIC // 0000.0000</span>',
+            ].join("");
         document.body.appendChild(reticle);
         reticleElement = host.trackElement(reticle);
         reticleLabel = reticle.querySelector<HTMLElement>(".cyber-reticle-label");
     }
 
+    const pulseTimers = new Map<string, number>();
+
+    function clearPulseTimers(): void {
+        for (const timerId of pulseTimers.values()) {
+            window.clearTimeout(timerId);
+        }
+        pulseTimers.clear();
+    }
+
     function unmountDom(): void {
+        clearPulseTimers();
         hideReticle();
         reticleElement?.remove();
         frameElement?.remove();
@@ -358,24 +389,56 @@ namespace CyberTheme {
             }
             const eased = easeOutCubic(ripple.progress);
             const fade = 1 - ripple.progress;
-            const radius = 28 + eased * 72;
+            const radius = 26 + eased * (scene.simplified ? 72 : 84);
             ctx.globalAlpha = 1;
-            ctx.strokeStyle = rgba(PHOSPHOR, fade * 0.48);
-            ctx.lineWidth = 1.2 * fade + 0.3;
+            ctx.strokeStyle = rgba(PHOSPHOR, fade * 0.52);
+            ctx.lineWidth = 1.2 * fade + 0.35;
             ctx.beginPath();
             ctx.arc(ripple.x, ripple.y, radius, 0, ThemeFxEngine.TAU);
             ctx.stroke();
+
+            if (!scene.simplified) {
+                // 高级版：内层旋转六边形光学锁定环 + 中心瞬闪
+                const hexR = 14 + eased * 54;
+                ctx.beginPath();
+                for (let k = 0; k <= 6; k += 1) {
+                    const a = eased * 0.7 + (k / 6) * ThemeFxEngine.TAU;
+                    const hx = ripple.x + Math.cos(a) * hexR;
+                    const hy = ripple.y + Math.sin(a) * hexR;
+                    if (k === 0) ctx.moveTo(hx, hy); else ctx.lineTo(hx, hy);
+                }
+                ctx.closePath();
+                ctx.strokeStyle = rgba(AMBER, fade * 0.44);
+                ctx.lineWidth = 0.9;
+                ctx.stroke();
+
+                if (ripple.progress < 0.35) {
+                    drawGlow(ctx, PHOSPHOR, ripple.x, ripple.y, 26, (1 - ripple.progress / 0.35) * 0.28);
+                }
+            }
 
             for (const item of ripple.glyphs) {
                 const dist = 16 + item.distance * eased;
                 const gx = ripple.x + Math.cos(item.angle) * dist;
                 const gy = ripple.y + Math.sin(item.angle) * dist;
-                ctx.globalAlpha = fade * 0.56;
+                ctx.globalAlpha = fade * 0.58;
                 const atlas = item.glyph.charCodeAt(0) % 3 === 0 ? amberHexAtlas : phosphorHexAtlas;
-                atlas.draw(ctx, item.glyph, gx, gy, 0.92);
+                atlas.draw(ctx, item.glyph, gx, gy, 0.94);
             }
         }
         ctx.restore();
+    }
+
+    function schedulePulseClear(cls: string, ms: number): void {
+        const prev = pulseTimers.get(cls);
+        if (prev !== undefined) {
+            window.clearTimeout(prev);
+        }
+        const timerId = window.setTimeout(() => {
+            pulseTimers.delete(cls);
+            frameElement?.classList.remove(cls);
+        }, ms);
+        pulseTimers.set(cls, timerId);
     }
 
     function pulseFrame(type: ThemeFxEngine.FxEventType): void {
@@ -384,17 +447,17 @@ namespace CyberTheme {
             frameElement.classList.remove("is-scene-pulse");
             void frameElement.offsetWidth;
             frameElement.classList.add("is-scene-pulse");
-            window.setTimeout(() => frameElement?.classList.remove("is-scene-pulse"), 480);
+            schedulePulseClear("is-scene-pulse", 480);
         } else if (type === "critical_success") {
             frameElement.classList.remove("is-crit-pulse");
             void frameElement.offsetWidth;
             frameElement.classList.add("is-crit-pulse");
-            window.setTimeout(() => frameElement?.classList.remove("is-crit-pulse"), 360);
+            schedulePulseClear("is-crit-pulse", 360);
         } else if (type === "fumble" || type === "san_loss" || type === "madness") {
             frameElement.classList.remove("is-alert-pulse");
             void frameElement.offsetWidth;
             frameElement.classList.add("is-alert-pulse");
-            window.setTimeout(() => frameElement?.classList.remove("is-alert-pulse"), 420);
+            schedulePulseClear("is-alert-pulse", 420);
         }
     }
 

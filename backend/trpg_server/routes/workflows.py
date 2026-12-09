@@ -40,16 +40,26 @@ def _manage_flag(info: dict) -> bool:
     return bool(_can_manage(info))
 
 
+def _json_dict_or_error():
+    raw = request.get_json(silent=True)
+    if raw is not None and not isinstance(raw, dict):
+        return None, error_response("Invalid JSON payload", 400, "workflow.invalid_payload")
+    return raw or {}, None
+
+
 def _summary(flow: dict, *, manager: bool = True, info: dict | None = None) -> dict:
     """按观察者裁剪步骤结果：普通成员只看自己角色的步骤。"""
     viewer_id = session.get("user_id")
     steps = []
+    owns_reaction = False
     for step in flow.get("steps") or []:
         if not isinstance(step, dict):
             continue
         visible = manager or flow_access.step_belongs_to(
             flow, step, user_id=viewer_id, info=info
         )
+        if visible and str(step.get("id") or "").startswith(flow_access.REACTION_PREFIX):
+            owns_reaction = True
         steps.append(
             {
                 "id": step.get("id"),
@@ -59,6 +69,11 @@ def _summary(flow: dict, *, manager: bool = True, info: dict | None = None) -> d
                 "result": step.get("result") if visible else None,
             }
         )
+    meta = dict(flow.get("metadata") or {})
+    if not manager and not owns_reaction:
+        meta.pop("reaction", None)
+        meta.pop("reaction_options", None)
+        meta.pop("target_ac", None)
     return {
         "id": flow.get("id"),
         "kind": flow.get("kind"),
@@ -67,7 +82,7 @@ def _summary(flow: dict, *, manager: bool = True, info: dict | None = None) -> d
         "initiator_type": flow.get("initiator_type"),
         "created_at": flow.get("created_at"),
         "expires_at": flow.get("expires_at"),
-        "metadata": flow.get("metadata") or {},
+        "metadata": meta,
         "steps": steps,
     }
 
@@ -135,7 +150,9 @@ def cancel_workflow(room_id, flow_id):
     _room_dir, info, engine, denied = _engine_or_error(room_id)
     if denied:
         return denied
-    payload = request.get_json(silent=True) or {}
+    payload, payload_err = _json_dict_or_error()
+    if payload_err:
+        return payload_err
     result = engine.cancel(
         flow_id,
         actor=str(session.get("username") or ""),
@@ -157,10 +174,35 @@ def decide_workflow(room_id, flow_id):
     _room_dir, info, engine, denied = _engine_or_error(room_id)
     if denied:
         return denied
-    payload = request.get_json(silent=True) or {}
+    payload, payload_err = _json_dict_or_error()
+    if payload_err:
+        return payload_err
     step_id = str(payload.get("step_id") or "").strip()
     if not step_id:
         return error_response("step_id is required", 400, "workflow.missing_step")
+    is_mgr = _manage_flag(info)
+    if not is_mgr and step_id.startswith(flow_access.SAVE_PREFIX):
+        flow = engine.get(flow_id, expire=False)
+        if isinstance(flow, dict):
+            step = next(
+                (s for s in (flow.get("steps") or []) if isinstance(s, dict) and str(s.get("id")) == step_id),
+                None,
+            )
+            if step is not None:
+                allowed, code, message = flow_access.authorize_step(
+                    flow,
+                    step,
+                    user_id=session.get("user_id"),
+                    manager=False,
+                    info=info,
+                )
+                if not allowed:
+                    return error_response(message, 403, code)
+                return error_response(
+                    "豁免检定必须由服务端投掷，请通过战斗面板提交掷骰请求",
+                    403,
+                    "workflow.server_roll_required",
+                )
     result = engine.submit(
         flow_id,
         step_id,
@@ -169,7 +211,7 @@ def decide_workflow(room_id, flow_id):
         # actor 由服务端会话派生，不信任请求体里的身份字段。
         actor=str(session.get("username") or ""),
         actor_user_id=session.get("user_id"),
-        is_manager=_manage_flag(info),
+        is_manager=is_mgr,
     )
     if result.get("error"):
         status = 403 if result.get("code") == flow_access.FORBIDDEN else 409
@@ -185,7 +227,9 @@ def expire_workflows(room_id):
     _room_dir, info, engine, denied = _engine_or_error(room_id)
     if denied:
         return denied
-    payload = request.get_json(silent=True) or {}
+    payload, payload_err = _json_dict_or_error()
+    if payload_err:
+        return payload_err
     flow_id = str(payload.get("flow_id") or "").strip()
     if flow_id:
         result = engine.expire(

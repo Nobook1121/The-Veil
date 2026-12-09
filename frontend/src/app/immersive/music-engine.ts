@@ -50,14 +50,14 @@ namespace TrpgImmersiveMusicModule {
 
     /** 不同声部的基准增益；最终响度由动态自动化与站点音量共同决定。 */
     const VOICE_GAIN: Record<string, number> = {
-        pad: 0.072,
-        strings: 0.086,
-        organ: 0.052,
-        choir: 0.066,
-        brass: 0.058,
-        bass: 0.15,
-        pluck: 0.052,
-        bell: 0.05,
+        pad: 0.18,
+        strings: 0.19,
+        organ: 0.14,
+        choir: 0.22,
+        brass: 0.17,
+        bass: 0.24,
+        pluck: 0.14,
+        bell: 0.11,
     };
 
     let context: AudioContext | null = null;
@@ -141,19 +141,42 @@ namespace TrpgImmersiveMusicModule {
     }
 
     /**
-     * 等功率交叉淡化曲线：A/B 总线切换时，旧总线按 cos 淡出、新总线按 sin 淡入，
-     * 两条不相关信号的功率之和保持恒定，避免线性淡化在中点掉 3dB 的「凹槽」。
+     * 等功率交叉淡化曲线：A/B 总线切换时，新总线按 sin 从 from 升到 to，
+     * 旧总线按 cos 从 from 降到 to，两条不相关信号的功率之和保持恒定。
      */
     function equalPowerCurve(from: number, to: number, rising: boolean, samples = 48): Float32Array<ArrayBuffer> {
         const curve = new Float32Array(new ArrayBuffer(samples * 4));
         for (let index = 0; index < samples; index += 1) {
             const progress = samples <= 1 ? 1 : index / (samples - 1);
-            const shape = rising
-                ? Math.sin((progress * Math.PI) / 2)
-                : Math.cos((progress * Math.PI) / 2);
-            curve[index] = Math.max(0.0001, from + (to - from) * shape);
+            const value = rising
+                ? from + (to - from) * Math.sin((progress * Math.PI) / 2)
+                : to + (from - to) * Math.cos((progress * Math.PI) / 2);
+            curve[index] = Math.max(0.0001, value);
         }
         return curve;
+    }
+
+    /** 把旋律/推进音高吸附到当前调式音阶内，避免移调/倒影/装饰音跨和弦时产生刺耳离调撞音。 */
+    function snapToMode(note: number, tonic: number, mode: TrpgImmersiveMusicTheory.ModeSpec): number {
+        if (!Number.isFinite(note) || !mode.degrees.length || mode.degrees.length >= 12) {
+            return Math.round(note);
+        }
+        const rounded = Math.round(note);
+        const rel = (((rounded - tonic) % 12) + 12) % 12;
+        if (mode.degrees.indexOf(rel) >= 0) return rounded;
+        let bestDelta = 0;
+        let bestDist = 12;
+        for (const deg of mode.degrees) {
+            let diff = deg - rel;
+            if (diff > 6) diff -= 12;
+            if (diff < -6) diff += 12;
+            const dist = Math.abs(diff);
+            if (dist < bestDist || (dist === bestDist && diff < bestDelta)) {
+                bestDist = dist;
+                bestDelta = diff;
+            }
+        }
+        return rounded + bestDelta;
     }
 
     /** 轻饱和曲线：只给峰值加一点偶次谐波，避免纯数学波形「塑料感」。 */
@@ -300,23 +323,48 @@ namespace TrpgImmersiveMusicModule {
         return buffer;
     }
 
-    /** 带早期反射的立体声脉冲响应：让弦乐/钟声有「厅堂感」，而不是直接在干声上叠静音。 */
+    /**
+     * 温暖的厅堂脉冲响应：
+     * - 早期反射用极短的单点交替极性衰减冲击（而非宽矩形直流脉冲），消除盒子味与低频轰鸣；
+     * - 弥散尾音做随时间渐暗的一阶低通阻尼与轻高通隔直，模拟真实音乐厅高频吸收。
+     */
     function createReverbBuffer(ctx: AudioContext, seconds: number): AudioBuffer {
         const length = Math.max(1, Math.floor(ctx.sampleRate * seconds));
         const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
-        const early = [0.018, 0.031, 0.047, 0.066, 0.089];
+        const earlyTaps = [
+            { sec: 0.017, gain: 0.34, sign: 1 },
+            { sec: 0.029, gain: 0.27, sign: -1 },
+            { sec: 0.043, gain: 0.21, sign: 1 },
+            { sec: 0.061, gain: 0.16, sign: -1 },
+            { sec: 0.083, gain: 0.11, sign: 1 },
+        ];
         for (let channel = 0; channel < 2; channel += 1) {
             const data = buffer.getChannelData(channel);
+            let lp = 0;
+            let hp = 0;
+            let prev = 0;
+            const stereoJitter = channel === 0 ? 0 : 0.0037;
             for (let index = 0; index < length; index += 1) {
-                const time = index / ctx.sampleRate;
-                const decay = Math.pow(1 - index / length, 2.1);
-                let value = (Math.random() * 2 - 1) * decay * 0.9;
-                early.forEach((offset, earlyIndex) => {
-                    if (Math.abs(time - offset - channel * 0.003) < 0.004) {
-                        value += (1 - earlyIndex / early.length) * 0.4;
-                    }
-                });
-                data[index] = value;
+                const progress = index / length;
+                const decay = Math.pow(1 - progress, 2.35);
+                const white = (Math.random() * 2 - 1) * decay;
+                // 随尾音衰减逐步降低低通系数，让厅堂残响越往后越温暖柔和。
+                const alpha = 0.24 * (1 - progress * 0.72);
+                lp += alpha * (white - lp);
+                // 隔直高通（~120Hz）避免混响堆积浑浊低频。
+                hp = 0.985 * (hp + lp - prev);
+                prev = lp;
+                data[index] = hp * 0.72;
+            }
+            for (const tap of earlyTaps) {
+                const center = Math.floor((tap.sec + stereoJitter) * ctx.sampleRate);
+                const sign = channel === 0 ? tap.sign : -tap.sign;
+                if (center >= 0 && center < length) {
+                    data[center] = (data[center] ?? 0) + sign * tap.gain * 0.45;
+                }
+                if (center + 1 >= 0 && center + 1 < length) {
+                    data[center + 1] = (data[center + 1] ?? 0) + sign * tap.gain * 0.22;
+                }
             }
         }
         return buffer;
@@ -538,11 +586,12 @@ namespace TrpgImmersiveMusicModule {
             this.filter.connect(this.dynamicGain);
             this.dynamicGain.connect(this.gain);
             this.gain.connect(masterNode);
-            this.dynamicGain.connect(this.sendNear);
+            // 混响与延迟从总线 gain 之后发送：交叉淡入淡出时湿声随总线平滑同步消长，不再悬空到销毁才硬切。
+            this.gain.connect(this.sendNear);
             this.sendNear.connect(convolverNear);
-            this.dynamicGain.connect(this.sendFar);
+            this.gain.connect(this.sendFar);
             this.sendFar.connect(farInput);
-            this.dynamicGain.connect(this.delaySend);
+            this.gain.connect(this.delaySend);
             this.delaySend.connect(delay);
             this.droneGain.connect(this.filter);
 
@@ -757,12 +806,12 @@ namespace TrpgImmersiveMusicModule {
                 break;
             }
             if (!bridgeNotes) bridgeNotes = fallbackIntervals.map((interval) => this.spec.tonic + interval);
-            this.rack.pad(bridgeNotes, at, duration + tail, bridgeGain * 0.7, bar.cutoff, 0, tail, { continuous: true });
+            this.rack.pad(bridgeNotes, at, duration + tail, (VOICE_GAIN.pad || 0.18) * bridgeGain, bar.cutoff, 0, tail, { continuous: true });
             this.lastChordNotes = bridgeNotes;
             this.sustainUntil = at + duration + tail;
             this.sustainReady = true;
             if (bar.bass !== null) {
-                this.rack.bass(bar.bass, at, duration + tail * 0.7, bar.dynamic * 0.8, tail * 0.7, { continuous: true });
+                this.rack.bass(bar.bass, at, duration + tail * 0.7, (VOICE_GAIN.bass || 0.24) * Math.max(0.4, bar.dynamic), tail * 0.7, { continuous: true });
                 this.bassUntil = at + duration + tail * 0.7;
                 this.bassReady = true;
             }
@@ -924,26 +973,27 @@ namespace TrpgImmersiveMusicModule {
             for (let index = 0; index < voices; index += 1) {
                 const osc = this.ctx.createOscillator();
                 osc.type = "sine";
-                osc.frequency.value = TrpgImmersiveMusicVoices.midiToFreq(root - 12 - index * 12);
+                const droneMidi = Math.max(28, root - 12 - index * 12);
+                osc.frequency.value = TrpgImmersiveMusicVoices.midiToFreq(droneMidi);
                 const tone = this.ctx.createGain();
-                tone.gain.value = index === 0 ? 0.5 : 0.3;
+                tone.gain.value = index === 0 ? 0.5 : 0.26;
                 osc.connect(tone);
                 tone.connect(this.droneGain);
                 osc.start(at);
                 this.droneNodes.push(osc);
             }
             if (this.spec.drone && qualityTier <= 1) {
-                // 纯正弦的 drone 听起来像测试音；叠一层低通锯齿与微失谐，
-                // 才有电影低频那种「有厚度的嗡鸣」。
+                // 纯正弦的 drone 听起来像测试音；叠一层低通锯齿与微失谐，并让 LFO 调制滤波而非增益（避免负增益爆音）。
                 const filter = this.ctx.createBiquadFilter();
                 filter.type = "lowpass";
                 filter.frequency.value = 180;
-                filter.Q.value = 0.5;
+                filter.Q.value = 0.55;
                 filter.connect(this.droneGain);
-                [-7, 7].forEach((detune) => {
+                const sawMidi = Math.max(36, root - 12);
+                [-6, 6].forEach((detune) => {
                     const saw = this.ctx.createOscillator();
                     saw.type = "sawtooth";
-                    saw.frequency.value = TrpgImmersiveMusicVoices.midiToFreq(root - 24);
+                    saw.frequency.value = TrpgImmersiveMusicVoices.midiToFreq(sawMidi);
                     saw.detune.value = detune;
                     const tone = this.ctx.createGain();
                     tone.gain.value = 0.14;
@@ -954,11 +1004,11 @@ namespace TrpgImmersiveMusicModule {
                 });
                 this.droneLfo = this.ctx.createOscillator();
                 this.droneLfo.type = "sine";
-                this.droneLfo.frequency.value = 0.18;
+                this.droneLfo.frequency.value = 0.14;
                 const depth = this.ctx.createGain();
-                depth.gain.value = 0.012;
+                depth.gain.value = 42;
                 this.droneLfo.connect(depth);
-                depth.connect(this.droneGain.gain);
+                depth.connect(filter.frequency);
                 this.droneLfo.start(at);
             }
             this.droneGain.gain.setTargetAtTime(this.droneTarget("bed"), at, 0.8);
@@ -967,12 +1017,12 @@ namespace TrpgImmersiveMusicModule {
         private droneTarget(kind: TrpgImmersiveMusicTheory.SectionKind): number {
             const scale = this.spec.drone ? 1 : 0.45;
             switch (kind) {
-                case "bed": return 0.06 * scale;
-                case "rise": return 0.11 * scale;
-                case "climax": return 0.15 * scale;
-                case "void": return 0.02 * scale;
-                case "tail": return 0.05 * scale;
-                default: return 0.06 * scale;
+                case "bed": return 0.1 * scale;
+                case "rise": return 0.15 * scale;
+                case "climax": return 0.19 * scale;
+                case "void": return 0.045 * scale;
+                case "tail": return 0.085 * scale;
+                default: return 0.1 * scale;
             }
         }
 
@@ -984,18 +1034,14 @@ namespace TrpgImmersiveMusicModule {
             const nextBar = this.timeline.bars[this.barIndex + 1];
             const closing = Boolean(nextBar && nextBar.silence);
 
+            // dynamicGain 仅表达归一化乐句动态（0.04~1.0），站点音量与强度已由 this.gain 统一施加，避免平方衰减。
             const target = bar.silence
-                // 休止不等于「把总线拉到 0」：留一点点底噪与混响尾音，
-                // 否则前一小节的厅堂混响会被硬切，听感就是「突然关机」。
-                ? Math.max(0.0015, this.baseLevel * 0.04)
-                // 有和弦：常规动态曲线。
-                // 无和弦（留白/抽空）：不是静音，而是把总线压到约 -17dB，
-                // 让心跳、颗粒、钟声与混响继续托住「房间还在」。
+                ? 0.04
                 : bar.chord
-                    ? this.baseLevel * (0.22 + bar.dynamic * 0.85)
-                    : this.baseLevel * (0.1 + bar.dynamic * 0.5);
+                    ? clamp(0.3 + bar.dynamic * 0.7, 0.2, 1)
+                    : clamp(0.16 + bar.dynamic * 0.42, 0.12, 0.65);
             this.dynamicGain.gain.setTargetAtTime(Math.max(0.0015, target), start, bar.silence ? 0.32 : 0.16);
-            this.lastTarget = target;
+            this.lastTarget = target * this.baseLevel;
             this.scheduledBars += 1;
             this.filter.frequency.setTargetAtTime(clamp(bar.cutoff, 180, 5200), start, 0.22);
             this.sendNear.gain.setTargetAtTime(clamp(bar.reverb * 0.55, 0, 1), start, 0.28);
@@ -1140,29 +1186,29 @@ namespace TrpgImmersiveMusicModule {
                 const pulse = bar.pulse;
                 pulse.hits.forEach((hit) => {
                     if (pulse.kind === "heartbeat") {
-                        this.rack.heartbeat(start + hit * beat, pulse.gain);
+                        this.rack.heartbeat(start + hit * beat, pulse.gain * 1.45);
                     } else {
-                        this.rack.clock(start + hit * beat, pulse.gain, hit % 2 === 0 ? -0.25 : 0.25);
+                        this.rack.clock(start + hit * beat, pulse.gain * 1.15, hit % 2 === 0 ? -0.25 : 0.25);
                     }
                 });
             }
             if (bar.texture) {
                 // 留白里的颗粒层更轻，只做「房间还在呼吸」的底，不抢钟声。
-                const textureGain = bar.section === "void" ? 0.014 : 0.02;
+                const textureGain = bar.section === "void" ? 0.024 : 0.032;
                 this.rack.texture(start, barDuration, textureGain, bar.cutoff);
             }
             if (bar.impact) {
-                this.rack.impact(start, 0.09);
+                this.rack.impact(start, 0.14);
             }
             if (bar.riser) {
-                this.rack.riser(start, Math.min(barDuration * 0.9, 4.5), 0.055);
+                this.rack.riser(start, Math.min(barDuration * 0.9, 4.5), 0.075);
             }
             if (bar.timpani) {
                 const note = (bar.pedal !== null ? bar.pedal : bar.chord ? bar.chord.root : this.spec.tonic) - 12;
                 const duckBase = this.droneTarget(bar.section);
                 bar.timpani.hits.forEach((hit) => {
                     const hitAt = start + hit * beat;
-                    this.rack.timpani(note, hitAt, 0.11 * bar.timpani!.gain);
+                    this.rack.timpani(note, hitAt, 0.18 * bar.timpani!.gain);
                     // 低频侧链：定音鼓击点短暂压住持续低音，让心跳有「落点」。
                     this.droneGain.gain.setTargetAtTime(Math.max(0.002, duckBase * 0.35), hitAt, 0.02);
                     this.droneGain.gain.setTargetAtTime(duckBase, hitAt + 0.22, 0.16);
@@ -1170,13 +1216,17 @@ namespace TrpgImmersiveMusicModule {
             }
             const bellNote = bar.bell;
             if (bellNote !== null) {
-                this.rack.bell(bellNote, start + random() * beat * 0.5, VOICE_GAIN.bell || 0.05);
+                this.rack.bell(
+                    snapToMode(bellNote, this.spec.tonic, this.spec.mode),
+                    start + random() * beat * 0.5,
+                    VOICE_GAIN.bell || 0.11,
+                );
             }
             if (bar.noiseHit) {
-                this.rack.noiseHit(start + beat * 2.4, 0.26, 0.045, 620 + random() * 500, "bandpass");
+                this.rack.noiseHit(start + beat * 2.4, 0.26, 0.05, 620 + random() * 420, "bandpass");
             }
             if (bar.swell) {
-                this.rack.swell(start, barDuration * 0.9, 0.05);
+                this.rack.swell(start, barDuration * 0.9, 0.06);
             }
         }
 
@@ -1192,12 +1242,13 @@ namespace TrpgImmersiveMusicModule {
                     if (stepDuration < 0.055) continue;
                     const index = (step + layer * plan.canonOffset) % plan.offsets.length;
                     const offset = plan.offsets[index] || 0;
-                    const note = bar.chord.root + offset + plan.register + register;
+                    const rawNote = bar.chord.root + offset + plan.register + register;
+                    const note = snapToMode(rawNote, this.spec.tonic, this.spec.mode);
                     const accent = step % 4 === 0 ? 1 : 0.72;
                     this.rack.pluck(
                         note,
                         start + step * stepDuration,
-                        plan.gain * accent * (layer === 0 ? 1 : 0.72),
+                        plan.gain * 0.38 * accent * (layer === 0 ? 1 : 0.72),
                     );
                 }
             }
@@ -1215,7 +1266,7 @@ namespace TrpgImmersiveMusicModule {
             const root = bar.chord.root;
             motion.degrees.forEach((degree, index) => {
                 const duration = Math.max(0.12, (motion.rhythm[index] ?? 1) * beat);
-                const note = root + degree + motion.octave;
+                const note = snapToMode(root + degree + motion.octave, this.spec.tonic, this.spec.mode);
                 this.renderMotifNote(
                     motion.instrument,
                     note,
@@ -1245,8 +1296,8 @@ namespace TrpgImmersiveMusicModule {
             const baseNote = root + motif.octave;
             cell.degrees.forEach((degree, index) => {
                 const duration = (cell.rhythm[index] || 1) * beat;
-                const note = baseNote + degree;
-                this.renderMotifNote(motif.instrument, note, cursor, duration, motif.gain, bar.cutoff, cell.harmony);
+                const note = snapToMode(baseNote + degree, this.spec.tonic, this.spec.mode);
+                this.renderMotifNote(motif.instrument, note, cursor, duration, motif.gain * 0.58, bar.cutoff, cell.harmony);
                 cursor += duration;
             });
         }
@@ -1260,31 +1311,32 @@ namespace TrpgImmersiveMusicModule {
             cutoff: number,
             harmony: TrpgImmersiveMusicTheory.MotifHarmony,
         ): void {
-            const chord = harmony === "chord" ? [note, note + 7, note + 12] : harmony === "fifth" ? [note, note + 7] : [note];
+            const fifth = snapToMode(note + 7, this.spec.tonic, this.spec.mode);
+            const chord = harmony === "chord" ? [note, fifth, note + 12] : harmony === "fifth" ? [note, fifth] : [note];
             switch (instrument) {
                 case "bells":
                 case "bell":
-                    this.rack.bell(note, start, gain * 0.55);
-                    // FM 层只做金属泛音的点缀；最小档位里 fmBell 自己会跳过。
-                    this.rack.fmBell(note, start, gain * 0.32);
-                    if (harmony !== "single") this.rack.bell(note + 7, start, gain * 0.3);
+                    this.rack.bell(note, start, gain * 0.62);
+                    // FM 层只做玻璃泛音的点缀；最小档位里 fmBell 自己会跳过。
+                    this.rack.fmBell(note, start, gain * 0.28);
+                    if (harmony !== "single") this.rack.bell(fifth, start, gain * 0.34);
                     break;
                 case "strings":
-                    this.rack.strings(chord, start, duration * 1.3, gain * (harmony === "chord" ? 0.42 : 0.72), cutoff * 1.4);
+                    this.rack.strings(chord, start, duration * 1.3, gain * (harmony === "chord" ? 0.62 : 0.82), cutoff * 1.4);
                     break;
                 case "brass":
-                    this.rack.brass(chord, start, duration * 1.1, gain * 0.7, cutoff);
+                    this.rack.brass(chord, start, duration * 1.1, gain * 0.78, cutoff);
                     break;
                 case "choir":
-                    this.rack.choir(chord, start, duration * 1.1, gain * 0.7);
+                    this.rack.choir(chord, start, duration * 1.1, gain * 0.85);
                     break;
                 case "organ":
-                    this.rack.organ(chord, start, duration, gain * 0.6);
+                    this.rack.organ(chord, start, duration, gain * 0.68);
                     break;
                 case "pluck":
                 default:
-                    this.rack.pluck(note, start, gain * 0.8);
-                    if (harmony !== "single") this.rack.pluck(note + 7, start, gain * 0.45);
+                    this.rack.pluck(note, start, gain * 0.88);
+                    if (harmony !== "single") this.rack.pluck(fifth, start, gain * 0.48);
                     break;
             }
         }
@@ -1762,7 +1814,7 @@ namespace TrpgImmersiveMusicModule {
             window.setTimeout(() => {
                 if (engineMode !== "off" && engineMode !== "external") return;
                 activeSignature = "";
-                for (const bus of liveBuses.slice()) bus.fadeOut(context?.currentTime ?? now, 0.25);
+                for (const bus of liveBuses.slice()) bus.fadeOut(context?.currentTime ?? now, 250);
                 liveBuses = [];
                 stopScheduler();
                 applyDuck();
@@ -1795,15 +1847,7 @@ namespace TrpgImmersiveMusicModule {
         const from = Math.max(0.0001, gain.value);
         const to = clamp(Number(target), 0.0001, 1);
         const duration = Math.max(0.08, Number(seconds) || 0.08);
-        const samples = 64;
-        const curve = new Float32Array(samples);
-        for (let index = 0; index < samples; index += 1) {
-            const progress = samples <= 1 ? 1 : index / (samples - 1);
-            const shape = rising
-                ? Math.sin((progress * Math.PI) / 2)
-                : Math.cos((progress * Math.PI) / 2);
-            curve[index] = Math.max(0.0001, from + (to - from) * shape);
-        }
+        const curve = equalPowerCurve(from, to, rising, 64);
         gain.cancelScheduledValues(now);
         gain.setValueAtTime(from, now);
         try {

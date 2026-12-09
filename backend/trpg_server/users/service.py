@@ -732,15 +732,25 @@ def _is_valid_email(email: str) -> bool:
     return bool(EMAIL_PATTERN.fullmatch(email))
 
 
+_IDENTITY_EXISTS_SQL = {
+    "username_normalized": "SELECT 1 FROM users WHERE username_normalized = ?",
+    "email_normalized": "SELECT 1 FROM users WHERE email_normalized = ?",
+}
+_IDENTITY_EXISTS_OTHER_SQL = {
+    "username_normalized": "SELECT 1 FROM users WHERE username_normalized = ? AND id <> ?",
+    "email_normalized": "SELECT 1 FROM users WHERE email_normalized = ? AND id <> ?",
+}
+
+
 def _identity_exists(
     connection: sqlite3.Connection,
     column_name: str,
     normalized_value: str,
 ) -> bool:
-    row = connection.execute(
-        f"SELECT 1 FROM users WHERE {column_name} = ?",
-        (normalized_value,),
-    ).fetchone()
+    sql = _IDENTITY_EXISTS_SQL.get(column_name)
+    if sql is None:
+        raise ValueError(f"Unsupported identity column: {column_name}")
+    row = connection.execute(sql, (normalized_value,)).fetchone()
     return row is not None
 
 
@@ -750,10 +760,10 @@ def _identity_exists_for_other_user(
     normalized_value: str,
     user_id: int,
 ) -> bool:
-    row = connection.execute(
-        f"SELECT 1 FROM users WHERE {column_name} = ? AND id <> ?",
-        (normalized_value, user_id),
-    ).fetchone()
+    sql = _IDENTITY_EXISTS_OTHER_SQL.get(column_name)
+    if sql is None:
+        raise ValueError(f"Unsupported identity column: {column_name}")
+    row = connection.execute(sql, (normalized_value, user_id)).fetchone()
     return row is not None
 
 

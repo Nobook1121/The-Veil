@@ -81,12 +81,12 @@ def _exhaustion_flags(level: int) -> dict[str, Any]:
 
 
 def flags_of(holder: Mapping[str, Any] | None) -> dict[str, Any]:
-    """合并所有条件与力竭等级带来的标志位；核心不解释这些名字。"""
+    """合并所有条件、姿态、特性、法术效果与力竭等级带来的标志位；核心不解释这些名字。"""
     flags: dict[str, Any] = {}
     for effect in effects_of(holder):
         kind = _text(effect.get("kind")).casefold()
         detail = effect.get("detail") if isinstance(effect.get("detail"), Mapping) else {}
-        if kind == "condition":
+        if kind in {"condition", "stance", "feature", "spell_effect"}:
             effects = detail.get("effects")
             if isinstance(effects, Mapping):
                 flags.update(effects)
@@ -94,6 +94,43 @@ def flags_of(holder: Mapping[str, Any] | None) -> dict[str, Any]:
             flags.update(_exhaustion_flags(_as_int(effect.get("stacks"), 1)))
             flags["exhaustion_level"] = _as_int(effect.get("stacks"), 1)
     return flags
+
+
+def effect_ac_bonus(holder: Mapping[str, Any] | None) -> int:
+    """累计当前生效的临时 AC 加值（如护盾术 +5、虔诚护盾 +2）。"""
+    bonus = 0
+    for effect in effects_of(holder):
+        kind = _text(effect.get("kind")).casefold()
+        if kind not in {"stance", "feature", "spell_effect"}:
+            continue
+        detail = effect.get("detail") if isinstance(effect.get("detail"), Mapping) else {}
+        eff_map = detail.get("effects") if isinstance(detail.get("effects"), Mapping) else {}
+        val = eff_map.get("ac_bonus", detail.get("ac_bonus"))
+        if val not in (None, ""):
+            bonus += _as_int(val, 0)
+    return bonus
+
+
+def consume_attack_stances(attacker: dict[str, Any] | None, target: dict[str, Any] | None) -> list[str]:
+    """攻击掷骰完成后消耗一次性姿态（隐匿、协助、被牵制）；返回被消耗标签。"""
+    consumed: list[str] = []
+    if isinstance(attacker, dict):
+        for eff in list(effects_of(attacker)):
+            det = eff.get("detail") if isinstance(eff.get("detail"), Mapping) else {}
+            if det.get("consume_on_attack"):
+                eid = _text(eff.get("id"))
+                if eid:
+                    remove_effect(attacker, effect_id=eid)
+                consumed.append(_text(eff.get("label")) or _text(det.get("stance")))
+    if isinstance(target, dict):
+        for eff in list(effects_of(target)):
+            det = eff.get("detail") if isinstance(eff.get("detail"), Mapping) else {}
+            if det.get("consume_on_attacked"):
+                eid = _text(eff.get("id"))
+                if eid:
+                    remove_effect(target, effect_id=eid)
+                consumed.append(_text(eff.get("label")) or _text(det.get("stance")))
+    return [c for c in consumed if c]
 
 
 def auto_fail_saves(holder: Mapping[str, Any] | None) -> set[str]:
@@ -113,6 +150,17 @@ def save_modifiers(holder: Mapping[str, Any] | None, ability: str) -> tuple[bool
     if key == "dex" and flags.get("dex_saves_disadvantage"):
         disadvantage = True
     return auto, disadvantage
+
+
+def save_advantage(holder: Mapping[str, Any] | None, ability: str) -> bool:
+    """豁免优势判定（回避→敏捷豁免优势、狂暴→力量豁免优势等）。"""
+    key = _text(ability).casefold()
+    flags = flags_of(holder)
+    if flags.get("saving_throws_advantage"):
+        return True
+    if key and flags.get(f"{key}_saves_advantage"):
+        return True
+    return False
 
 
 def effective_speed(holder: Mapping[str, Any] | None, base: int) -> int:

@@ -25,8 +25,33 @@ class Dice3DAdapter {
             const script = document.createElement("script");
             script.src = "/js/dice/dice3d.js";
             script.async = true;
-            script.onload = () => resolve(Boolean((window as unknown as { TrpgDice3D?: unknown }).TrpgDice3D));
-            script.onerror = () => resolve(false);
+            let settled = false;
+            const timer = window.setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                script.remove();
+                Dice3DAdapter.bundlePromise = null;
+                resolve(false);
+            }, 15000);
+            script.onload = () => {
+                if (settled) return;
+                settled = true;
+                window.clearTimeout(timer);
+                const loaded = Boolean((window as unknown as { TrpgDice3D?: unknown }).TrpgDice3D);
+                if (!loaded) {
+                    script.remove();
+                    Dice3DAdapter.bundlePromise = null;
+                }
+                resolve(loaded);
+            };
+            script.onerror = () => {
+                if (settled) return;
+                settled = true;
+                window.clearTimeout(timer);
+                script.remove();
+                Dice3DAdapter.bundlePromise = null;
+                resolve(false);
+            };
             document.head.appendChild(script);
         });
         return Dice3DAdapter.bundlePromise;

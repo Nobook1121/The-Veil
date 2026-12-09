@@ -370,3 +370,113 @@ def test_voice_config_member_can_read_room_config(tmp_path):
     assert response.status_code == 200
     settings = response.get_json()["data"]["settings"]
     assert "room" in settings and "npc_profiles" in settings
+
+
+def test_default_voice_settings_are_enabled_with_autoplay(tmp_path):
+    settings = load_voice_settings(tmp_path / "fresh-config")
+    assert settings["enabled"] is True
+    assert settings["autoplay"] is True
+    assert "system" in settings["engine_allowed"]
+    assert "local" in settings["engine_allowed"]
+    assert settings["volume"] >= 70
+
+
+def test_auto_profile_infers_gender_and_age_from_name_and_numeric_age():
+    # 不依赖剧本 NPC 资料时，直接从名字/括注里的称谓和年龄词自动分音色。
+    assert auto_profile_for("神秘少年").id == "npc_male_teen"
+    assert auto_profile_for("报童（少年）").id == "npc_male_teen"
+    assert auto_profile_for("花店小女孩").id == "npc_female_teen"
+    assert auto_profile_for("青年女警").id == "npc_female_youth"
+    assert auto_profile_for("旅店老板（中年男）").id == "npc_male_middle"
+    assert auto_profile_for("成年男子").id == "npc_male_middle"
+    assert auto_profile_for("酒馆老板娘").id == "npc_female_middle"
+    assert auto_profile_for("白发老妇").id == "npc_female_elder"
+    assert auto_profile_for("守墓老人（男）").id == "npc_male_elder"
+    # 数字年龄同样按 少年 / 青年 / 成年(中年) / 老年 映射。
+    assert auto_profile_for("小李", {"gender": "male", "age": 14}).id == "npc_male_teen"
+    assert auto_profile_for("小王", {"gender": "male", "age": 24}).id == "npc_male_youth"
+    assert auto_profile_for("老周", {"gender": "male", "age": 42}).id == "npc_male_middle"
+    assert auto_profile_for("陈婆", {"gender": "female", "age": 68}).id == "npc_female_elder"
+
+
+def test_inline_heuristic_and_markdown_speech_cleaning():
+    parsed = parse_narration(
+        "艾德温压低声音说：“别碰那扇门。”随后他迅速退回阴影。",
+        roster=ROSTER,
+    )
+    assert [seg["kind"] for seg in parsed.segments] == ["narrator", "npc", "narrator"]
+    assert parsed.segments[1]["display_name"] == "艾德温"
+    assert parsed.segments[1]["text"] == "别碰那扇门。"
+    # Markdown 装饰符号在朗读文本中去除，但不破坏展示用 clean_text。
+    md = parse_narration("【旁白】**走廊尽头**传来[低语](https://example.com)声。", roster=ROSTER)
+    assert "**走廊尽头**" in md.clean_text
+    assert "**" not in md.segments[0]["text"]
+    assert "https://" not in md.segments[0]["text"]
+    assert "低语" in md.segments[0]["text"]
+
+
+def test_long_chinese_sentence_splits_at_clause_punctuation_without_mid_word_cuts():
+    text = (
+        "顺着船头看过去，前面那道浅沙坝从黑水里鼓出来一线灰白，上面歪着几片扭曲的铁皮，"
+        "锈迹像干涸的血一样糊在边缘，几簇藤壶稀稀拉拉地攀在上面，浪每冲一次，铁片就轻轻磕一声。"
+    )
+    # 即使在 40 字较严上限下，也必须在逗号处自然断句，绝不把「锈迹」「磕一声」拦腰截断。
+    parsed_40 = parse_narration(text, max_segment_chars=40)
+    chunks_40 = [seg["text"] for seg in parsed_40.segments]
+    assert len(chunks_40) == 3
+    assert all(len(c) <= 40 for c in chunks_40)
+    assert all(c[-1] in "，。" for c in chunks_40)
+    assert all(len(c) >= 10 for c in chunks_40)
+    assert "".join(chunks_40) == text
+
+    # 默认 60 字上限下拆成两段均衡子句。
+    parsed_60 = parse_narration(text)
+    chunks_60 = [seg["text"] for seg in parsed_60.segments]
+    assert len(chunks_60) == 2
+    assert all(len(c) <= 60 for c in chunks_60)
+    assert all(c[-1] in "，。" for c in chunks_60)
+    assert "".join(chunks_60) == text
+
+
+def test_sentence_split_keeps_closing_quotes_ellipses_and_numbers_intact():
+    text = "“等等……”她喊道？！体温是 37.5 度，时间 23:30，预算 1,000 元。“走吧。”"
+    parsed = parse_narration(text, max_segment_chars=24)
+    chunks = [seg["text"] for seg in parsed.segments]
+    assert all(not c.startswith(("”", "’", "」", "…", "！", "？")) for c in chunks)
+    joined = "".join(chunks)
+    assert "“等等……”" in joined
+    assert "37.5" in joined
+    assert "23:30" in joined
+    assert "1,000" in joined
+    assert any("“等等……”" in c for c in chunks)
+    assert any("37.5" in c for c in chunks)
+    assert any("23:30" in c for c in chunks)
+    assert any("1,000" in c for c in chunks)
+
+
+def test_punctuation_only_lines_and_turn_truncation_respect_boundaries():
+    text = "第一段结束了。\n---\n\n第二段开始，外面风雨交加，窗框咯吱作响，远处的钟楼敲响了午夜。"
+    parsed = parse_narration(text, max_segment_chars=60, max_turn_chars=28)
+    chunks = [seg["text"] for seg in parsed.segments]
+    assert "---" not in chunks
+    assert parsed.truncated is True
+    assert chunks[0] == "第一段结束了。"
+    # 第二段受单回合上限截断时应退回到逗号边界，而非半个词。
+    assert chunks[1].endswith("，")
+    assert sum(len(c) for c in chunks) <= 28
+
+
+def test_inline_heuristic_ignores_non_dialogue_quotes():
+    non_dialogue = parse_narration("艾德温看着墙上的“禁止入内”牌子走了过去。", roster=ROSTER)
+    assert all(seg["kind"] == "narrator" for seg in non_dialogue.segments)
+    cross_sentence = parse_narration("艾德温离开了。门上写着：“小心台阶。”", roster=ROSTER)
+    assert all(seg["kind"] == "narrator" for seg in cross_sentence.segments)
+
+
+def test_kokoro_punctuation_normalization():
+    from trpg_server.voice.local_worker import _normalize_for_kokoro
+
+    assert _normalize_for_kokoro("「快看！」他低声说——别动……") == "快看！他低声说，别动…"
+    assert _normalize_for_kokoro("《死灵之书》（残页）") == "死灵之书，残页"
+    # 原句本就以逗号收尾的分句保留逗号气口。
+    assert _normalize_for_kokoro("上面歪着几片扭曲的铁皮，") == "上面歪着几片扭曲的铁皮，"

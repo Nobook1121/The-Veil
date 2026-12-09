@@ -306,6 +306,7 @@ interface TrpgPluginsApi {
                     "success",
                 );
             }
+            global.dispatchEvent(new CustomEvent("trpg:plugins-changed", { detail: { id, enabled } }));
         } catch (error) {
             setMessage(`${t("settings.plugins.toggle_failed", "操作失败")}：${errorText(error)}`, "error");
         } finally {
@@ -326,6 +327,7 @@ interface TrpgPluginsApi {
             lastSummary = response.data;
             renderAll();
             setMessage(t("settings.plugins.rescan_done", "已重新扫描插件目录。"), "success");
+            global.dispatchEvent(new CustomEvent("trpg:plugins-changed", { detail: { rescanned: true } }));
         } catch (error) {
             setMessage(`${t("settings.plugins.rescan_failed", "重新扫描失败")}：${errorText(error)}`, "error");
         } finally {
