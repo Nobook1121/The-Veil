@@ -110,10 +110,13 @@ def test_package_script_excludes_local_demo_scenario_and_cards():
 
 
 def test_package_script_bundles_official_plugins_enabled():
-    """官方 5e / SRD / 地图插件随包并默认启用，且只复制白名单。"""
+    """官方 7 个随包插件并默认启用，且只复制白名单。"""
     script = PACKAGE_SCRIPT.read_text(encoding="utf-8")
 
-    assert "$officialPlugins = @('dnd5e-srd', 'dnd5e', 'dnd5e-vtt', 'veil-map', 'fvtt-world-import')" in script
+    assert (
+        "$officialPlugins = @('dnd5e-srd', 'dnd5e', 'dnd5e-vtt', 'veil-map', 'fvtt-world-import', 'dice-maiden', 'motion-dice')"
+        in script
+    )
     assert 'Copy-Relative "data/plugins/$plugin"' in script
     assert "data/plugins/enabled.json" in script
     assert "Assert-OfficialPlugins" in script
@@ -122,3 +125,40 @@ def test_package_script_bundles_official_plugins_enabled():
     assert "Copy-Relative 'data/plugins'" not in script
     # 演示剧本仍然排除。
     assert "data/scenarios/scenario-demo-dnd5e-001" in script
+
+
+def test_requirements_txt_excludes_dev_test_tools():
+    """运行依赖清单不包含 pytest 测试框架，测试依赖收敛到 requirements-dev.txt。"""
+    req_lines = [
+        line.strip()
+        for line in (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert not any(line.lower().startswith("pytest") for line in req_lines)
+
+    dev_req = (REPO_ROOT / "requirements-dev.txt").read_text(encoding="utf-8")
+    assert "-r requirements.txt" in dev_req
+    assert "pytest" in dev_req
+
+
+def test_package_script_excludes_dev_materials_and_bundles_rulesets():
+    """打包脚本排除前端源码、开发配置、测试与 kiwee 本地库，并补齐 CoC7 目录与玩家打包 Skill。"""
+    script = PACKAGE_SCRIPT.read_text(encoding="utf-8")
+
+    for forbidden in (
+        "'frontend'",
+        "'package.json'",
+        "'tsconfig.json'",
+        "'requirements-dev.txt'",
+        "'requirements-all.txt'",
+        "'scripts/build-frontend.mjs'",
+        "'skills/film-scoring'",
+        "'skills/scenario-create'",
+        "'data/plugins/dnd5e/kiwee-data'",
+    ):
+        assert forbidden in script, f"打包脚本缺少禁止项: {forbidden}"
+
+    assert "'data/rulesets'" in script
+    assert "Copy-Relative 'skills/scenario-import'" in script
+    assert "Assert-NoDevArtifacts" in script
+    assert "Assert-ZipNoDevArtifacts" in script

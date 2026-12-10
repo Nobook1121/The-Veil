@@ -1,7 +1,7 @@
 ---
 app: The Veil (帷幕)
-version: 1.0.7
-package: the-veil-v1.0.7.zip
+version: 1.5.0
+package: the-veil-v1.5.0.zip
 install_mode: bundled_frontend
 python_requires: ">=3.11"
 run_command_windows: ".venv\\Scripts\\python.exe server.py"
@@ -25,7 +25,7 @@ data_path: "data/"
 
 ## 0. 执行前必须知道的事
 
-- 运行方式：发布包已经内置构建好的前端产物 `dist/public`，**不需要 Node.js** 即可运行；Node 仅用于可选的源码重建。
+- 运行方式：发布包为纯运行精简包，已经内置构建好的前端产物 `dist/public` 且不含前端源码，**不需要 Node.js** 即可运行；`npm run build:frontend` 仅用于 Git 源码仓库的二次开发重建。
 - 数据与配置都写在 `<APP_DIR>/data/` 下，升级时保留该目录即可。
 - 首次启动会自动生成 `data/config/general.toml`、数据库与日志目录。
 - 引导接口（`/api/setup/*`）在系统还没有 OWNER 时开放，且免 CSRF；创建 OWNER 后自动锁定（返回 403）。
@@ -102,7 +102,7 @@ Get-PSDrive -Name (Get-Location).Drive.Name | Select-Object Free
 
 失败处理：清理磁盘或换到剩余空间更大的目录。
 
-### 1.5 可选：Node.js（仅源码重建需要）
+### 1.5 可选：Node.js（仅 Git 源码仓库二次开发前端需要，发布包可跳过）
 
 ```powershell
 node --version; npm --version

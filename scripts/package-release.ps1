@@ -11,12 +11,14 @@
 
   规则（与项目发布约束一致）：
     - 文件名前缀使用 the-veil，而不是 aibasedtrpg。
-    - 排除密钥、虚拟环境、构建缓存、开发文档、changelog、开发脚本、本机用户数据。
-    - 随包附带官方插件白名单：dnd5e-srd、dnd5e、veil-map，并写入启用的 enabled.json，
-      新用户解压启动后即可选择 5e 房间；本机安装的其他第三方插件不随包分发。
+    - 纯运行精简包：排除 pytest/pytest-timeout、frontend/src、package*.json、tsconfig*.json、
+      前端构建脚本、requirements-all.txt、开发文档、changelog、开发脚本、kiwee-data 与本机用户数据。
+    - 随包附带官方插件白名单：dnd5e-srd、dnd5e、dnd5e-vtt、veil-map、fvtt-world-import、
+      dice-maiden、motion-dice，并写入启用的 enabled.json。
     - 演示剧本 data/scenarios/scenario-demo-dnd5e-001 与预置角色卡
       （data/runtime/characters）仅本地使用，不随包分发；打包脚本用禁止清单守住这条规则。
-    - 保留预构建前端 dist/public、部署指南、许可证汇总、配置模板、示例剧本与最小运行资源。
+    - 保留预构建前端 dist/public、规则集目录 data/rulesets、部署指南、许可证汇总、配置模板、
+      示例剧本、离线剧本打包 Skill（skills/scenario-import）与最小运行资源。
 #>
 param(
     [string]$Version = ''
@@ -177,7 +179,7 @@ function Assert-ZipFirstRunReady([string]$ZipPath) {
 
 # 官方插件策略：官方插件必须随包、必须在启用列表里，且不得混入本机安装的其他插件。
 function Assert-OfficialPlugins {
-    $official = @('dnd5e-srd', 'dnd5e', 'dnd5e-vtt', 'veil-map', 'fvtt-world-import')
+    $official = @('dnd5e-srd', 'dnd5e', 'dnd5e-vtt', 'veil-map', 'fvtt-world-import', 'dice-maiden', 'motion-dice')
     $problems = New-Object System.Collections.Generic.List[string]
 
     foreach ($id in $official) {
@@ -217,15 +219,15 @@ function Assert-OfficialPlugins {
         throw @"
 发布包官方插件校验失败，已中止打包：
 $detail
-要求：data/plugins 下必须包含 dnd5e-srd、dnd5e、veil-map 三个官方插件，
+要求：data/plugins 下必须包含 $($official -join '、') 官方插件，
 enabled.json 必须启用它们，且不得混入本机安装的其他插件。
 "@
     }
-    Write-Step '官方插件校验通过: dnd5e-srd、dnd5e、veil-map 已随包并默认启用'
+    Write-Step "官方插件校验通过: $($official -join '、') 已随包并默认启用"
 }
 
 function Assert-ZipOfficialPlugins([string]$ZipPath) {
-    $official = @('dnd5e-srd', 'dnd5e', 'dnd5e-vtt', 'veil-map', 'fvtt-world-import')
+    $official = @('dnd5e-srd', 'dnd5e', 'dnd5e-vtt', 'veil-map', 'fvtt-world-import', 'dice-maiden', 'motion-dice')
     $problems = New-Object System.Collections.Generic.List[string]
     $archive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
     try {
@@ -280,6 +282,117 @@ function Assert-ZipOfficialPlugins([string]$ZipPath) {
     Write-Step '压缩包官方插件校验通过'
 }
 
+function Assert-NoDevArtifacts {
+    $problems = New-Object System.Collections.Generic.List[string]
+
+    $reqPath = Join-Path $App 'requirements.txt'
+    if (-not (Test-Path $reqPath)) {
+        $problems.Add('缺少 requirements.txt')
+    } else {
+        $reqLines = [System.IO.File]::ReadAllLines($reqPath, [System.Text.Encoding]::UTF8)
+        foreach ($line in $reqLines) {
+            $trimmed = $line.Trim()
+            if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
+            if ($trimmed -match '(?i)^(pytest|pytest-timeout)\b') {
+                $problems.Add("requirements.txt 包含开发测试依赖: $trimmed")
+            }
+        }
+    }
+
+    if ($problems.Count -gt 0) {
+        $detail = ($problems | ForEach-Object { "  - $_" }) -join [Environment]::NewLine
+        throw "发布包开发依赖/资料清理校验失败，已中止打包：$([Environment]::NewLine)$detail"
+    }
+    Write-Step '开发依赖与资料清理校验通过'
+}
+
+function Assert-ZipNoDevArtifacts([string]$ZipPath) {
+    $problems = New-Object System.Collections.Generic.List[string]
+    $forbiddenPrefixes = @(
+        'frontend/',
+        'tests/',
+        'docs/',
+        'research/',
+        '.aoci/',
+        'skills/film-scoring/',
+        'skills/scenario-create/',
+        'data/plugins/dnd5e/kiwee-data/'
+    )
+    $forbiddenExact = @(
+        'requirements-dev.txt',
+        'requirements-all.txt',
+        'package.json',
+        'package-lock.json',
+        'tsconfig.json',
+        'tsconfig.frontend.json',
+        'tsconfig.react.json',
+        'pyrightconfig.json',
+        'pytest.ini',
+        'scripts/build-frontend.mjs',
+        'scripts/relocate-tools.mjs',
+        'scripts/package-release.ps1',
+        'scripts/verify.ps1',
+        'data/plugins/fvtt-world-import/fvtt_world_import/dump.py',
+        'AGENTS.md',
+        'aoci.txt',
+        'aoci.code.txt',
+        'aoci.meta.txt'
+    )
+    $forbiddenExtensions = @('.pyc', '.pyo', '.sqlite3', '.db')
+
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        $entries = @($archive.Entries)
+        foreach ($entry in $entries) {
+            $relative = (($entry.FullName -replace '\\', '/') -replace '^[^/]+/', '')
+            if (-not $relative) { continue }
+            foreach ($prefix in $forbiddenPrefixes) {
+                if ($relative.StartsWith($prefix)) {
+                    $problems.Add("压缩包内混入禁止目录内容: $relative")
+                }
+            }
+            if ($forbiddenExact -contains $relative) {
+                $problems.Add("压缩包内混入开发文件: $relative")
+            }
+            foreach ($ext in $forbiddenExtensions) {
+                if ($relative.EndsWith($ext, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $problems.Add("压缩包内混入二进制/数据库/字节码缓存: $relative")
+                }
+            }
+        }
+
+        $reqEntry = $entries | Where-Object {
+            (($_.FullName -replace '\\', '/') -replace '^[^/]+/', '') -eq 'requirements.txt'
+        } | Select-Object -First 1
+        if (-not $reqEntry) {
+            $problems.Add('压缩包缺少 requirements.txt')
+        } else {
+            $reader = New-Object System.IO.StreamReader($reqEntry.Open(), [System.Text.Encoding]::UTF8)
+            try {
+                $reqText = $reader.ReadToEnd()
+            } finally {
+                $reader.Dispose()
+            }
+            foreach ($line in ($reqText -split "`r?`n")) {
+                $trimmed = $line.Trim()
+                if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
+                if ($trimmed -match '(?i)^(pytest|pytest-timeout)\b') {
+                    $problems.Add("压缩包内 requirements.txt 包含测试依赖: $trimmed")
+                }
+            }
+        }
+    } finally {
+        $archive.Dispose()
+    }
+
+    if ($problems.Count -gt 0) {
+        Remove-Item -Path $ZipPath -Force -ErrorAction SilentlyContinue
+        $detail = ($problems | ForEach-Object { "  - $_" }) -join [Environment]::NewLine
+        throw "压缩包开发资料审计失败（已删除坏包 $Name.zip）：$([Environment]::NewLine)$detail"
+    }
+    Write-Step '压缩包无开发资料审计通过'
+}
+
 if (Test-Path $Staging) {
     Remove-Item -Path $Staging -Recurse -Force
 }
@@ -296,12 +409,6 @@ $rootFiles = @(
     'requirements-vector.txt',
     'requirements-vector-qdrant.txt',
     'requirements-ocr.txt',
-    'requirements-all.txt',
-    'package.json',
-    'package-lock.json',
-    'tsconfig.json',
-    'tsconfig.frontend.json',
-    'tsconfig.react.json',
     'LICENSE',
     'THIRD-PARTY-LICENSES.md',
     'README.md',
@@ -319,39 +426,20 @@ $runtimeDirs = @(
     'backend',
     'config',
     'dist',
-    'skills',
-    'frontend/src',
     'data/assets/theme',
     'data/assets/vendor',
-    'data/occupations'
+    'data/occupations',
+    'data/rulesets'
 )
 foreach ($dir in $runtimeDirs) {
     Copy-Relative $dir
 }
 
-# ---------------------------------------------------------------- 排除仅本地使用的 skill
-# skills/ 下被 .gitignore 忽略的目录属于开发者本机的 agent 参考 skill，
-# 只在本机保留，不随发布包分发。这里按 git 忽略状态统一处理，避免逐个点名。
-if (Get-Command git -ErrorAction SilentlyContinue) {
-    $skillsRoot = Join-Path $Root 'skills'
-    if (Test-Path $skillsRoot) {
-        Get-ChildItem -Path $skillsRoot -Directory | ForEach-Object {
-            git -C $Root check-ignore -q "skills/$($_.Name)"
-            if ($LASTEXITCODE -eq 0) {
-                $skillTarget = Join-Path $App "skills/$($_.Name)"
-                if (Test-Path $skillTarget) {
-                    Remove-Item -Path $skillTarget -Recurse -Force
-                    Write-Step "跳过仅本地使用的 skill: $($_.Name)"
-                }
-            }
-        }
-    }
-}
+# ---------------------------------------------------------------- 仅随包分发玩家侧离线剧本打包 Skill
+Copy-Relative 'skills/scenario-import'
 
 # ---------------------------------------------------------------- 单文件运行资源
 Copy-Relative 'data/character_skills.json'
-Copy-Relative 'scripts/build-frontend.mjs'
-Copy-Relative 'scripts/relocate-tools.mjs'
 # 玩家侧更新脚本（随包分发，不依赖 git / Python）
 Copy-Relative 'scripts/update-release.ps1'
 # 应用内一键更新的收尾助手（进程退出后替换文件并重启）
@@ -359,10 +447,24 @@ Copy-Relative 'scripts/apply_update.py'
 
 # ---------------------------------------------------------------- 官方插件（白名单）
 # 只复制官方插件，避免把本机安装的第三方插件打进发布包；
-# 启用列表重写为确定值，保证新用户解压启动后 5e 房间可用。
-$officialPlugins = @('dnd5e-srd', 'dnd5e', 'dnd5e-vtt', 'veil-map', 'fvtt-world-import')
+# 启用列表重写为确定值，保证新用户解压启动后即开即用。
+$officialPlugins = @('dnd5e-srd', 'dnd5e', 'dnd5e-vtt', 'veil-map', 'fvtt-world-import', 'dice-maiden', 'motion-dice')
 foreach ($plugin in $officialPlugins) {
     Copy-Relative "data/plugins/$plugin"
+}
+# 清理插件目录内仅本地生成或开发 CLI 用的文件（如 kiwee 本地快照库、dump.py 等）
+$kiweeLocalData = Join-Path $App 'data/plugins/dnd5e/kiwee-data'
+if (Test-Path $kiweeLocalData) {
+    Remove-Item -Path $kiweeLocalData -Recurse -Force
+    Write-Step '已排除本地生成的 kiwee-data 目录'
+}
+$fvttDumpCli = Join-Path $App 'data/plugins/fvtt-world-import/fvtt_world_import/dump.py'
+if (Test-Path $fvttDumpCli) {
+    Remove-Item -Path $fvttDumpCli -Force
+    Write-Step '已排除开发 CLI 脚本 dump.py'
+}
+Get-ChildItem -Path (Join-Path $App 'data/plugins') -Recurse -Force -File -Include '*.sqlite3', '*.db' -ErrorAction SilentlyContinue | ForEach-Object {
+    Remove-Item -Path $_.FullName -Force
 }
 $EnabledPath = Join-Path $App 'data/plugins/enabled.json'
 $EnabledDoc = [ordered]@{
@@ -399,12 +501,6 @@ Get-ChildItem -Path $App -Recurse -Force -File -Include '*.pyc', '*.pyo' | ForEa
 }
 Get-ChildItem -Path $App -Recurse -Force -File -Include '.env', '.gitignore' | ForEach-Object {
     Remove-Item -Path $_.FullName -Force
-}
-
-# 品牌设计草案不进入发布包（源码构建只需要正式图标）
-$brandConcepts = Join-Path $App 'frontend/src/assets/brand/concepts'
-if (Test-Path $brandConcepts) {
-    Remove-Item -Path $brandConcepts -Recurse -Force
 }
 
 # ---------------------------------------------------------------- 构建清单与致谢校验
@@ -454,6 +550,9 @@ $required = @(
     'dist/public/js/react/main.css',
     'backend/trpg_server/__init__.py',
     'data/character_skills.json',
+    'data/rulesets/coc7/catalogs/phobias.json',
+    'data/rulesets/coc7/catalogs/manias.json',
+    'data/rulesets/coc7/catalogs/weapons/builtin/common.json',
     'data/assets/vendor/font-awesome',
     'data/assets/vendor/bootstrap/bootstrap.min.css',
     'data/assets/vendor/bootstrap/bootstrap.bundle.min.js',
@@ -464,8 +563,11 @@ $required = @(
     '更新.cmd',
     'scripts/update-release.ps1',
     'scripts/apply_update.py',
+    'skills/scenario-import/SKILL.md',
     'data/plugins/dnd5e-vtt/plugin.json',
-    'data/plugins/fvtt-world-import/plugin.json'
+    'data/plugins/fvtt-world-import/plugin.json',
+    'data/plugins/dice-maiden/plugin.json',
+    'data/plugins/motion-dice/plugin.json'
 )
 foreach ($item in $required) {
     Assert-Present $item
@@ -486,12 +588,36 @@ foreach ($entry in $VendorManifest.files) {
 $forbidden = @(
     'docs',
     'tests',
+    'research',
+    'frontend',
     'release/changelog',
     '.gitignore',
     '.git',
     '.venv',
     'node_modules',
     '.worktrees',
+    '.aoci',
+    'AGENTS.md',
+    'aoci.txt',
+    'aoci.code.txt',
+    'aoci.meta.txt',
+    'package.json',
+    'package-lock.json',
+    'tsconfig.json',
+    'tsconfig.frontend.json',
+    'tsconfig.react.json',
+    'pyrightconfig.json',
+    'pytest.ini',
+    'requirements-dev.txt',
+    'requirements-all.txt',
+    'scripts/build-frontend.mjs',
+    'scripts/relocate-tools.mjs',
+    'scripts/package-release.ps1',
+    'scripts/verify.ps1',
+    'skills/film-scoring',
+    'skills/scenario-create',
+    'data/plugins/dnd5e/kiwee-data',
+    'data/plugins/fvtt-world-import/fvtt_world_import/dump.py',
     'data/config',
     'data/runtime',
     'data/users',
@@ -509,6 +635,7 @@ foreach ($item in $forbidden) {
 # 首启防线：打包结束前直接校验暂存产物，防止打出「解压后不进入安装向导」的坏包
 Assert-FirstRunReady
 Assert-OfficialPlugins
+Assert-NoDevArtifacts
 
 # ---------------------------------------------------------------- 生成压缩包
 if (-not (Test-Path $OutDir)) {
@@ -529,6 +656,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 # 再对最终 zip 做一次独立审计；不通过会删除坏包并非零退出
 Assert-ZipFirstRunReady $Zip
 Assert-ZipOfficialPlugins $Zip
+Assert-ZipNoDevArtifacts $Zip
 
 $hash = (Get-FileHash -Path $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
 $zipSizeMb = [math]::Round((Get-Item $Zip).Length / 1MB, 2)

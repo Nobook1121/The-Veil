@@ -1,0 +1,4 @@
+# 开发与测试依赖（不随发布包分发）
+-r requirements.txt
+pytest>=9.0.3,<10
+pytest-timeout==2.4.0
