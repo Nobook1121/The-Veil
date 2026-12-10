@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-19T12:06:21Z",
-  "updated_at": "2026-12-09T12:58:40Z",
+  "updated_at": "2026-12-10T03:58:41Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -929,9 +929,9 @@
     },
     "AGENT-INSTALL.md": {
       "role": "index",
-      "sha256": "5e702f16dfc593d1f1ffdec69c769e0726c01a99c84ba7857b7ca0e1f5b5ff61",
-      "size": 14247,
-      "normalized_sha256": "e13527e812508853738c38e6a12eabb4ee46aaa324b91198b0e7fb7e45dfbe0d"
+      "sha256": "5c3aa55428a1eba68c11cb5d5d19c908ec730047af0f6dd89222ec7661954390",
+      "size": 14374,
+      "normalized_sha256": "ddf03b5940dc2ba266b203691533de04be60c5fbc3996ba1f017e21ef865b751"
     },
     "AGENTS.md": {
       "role": "index",
@@ -941,9 +941,9 @@
     },
     "DEPLOYMENT.md": {
       "role": "index",
-      "sha256": "8e8d28781d404e226af148726bb0472f519d8ba5ca50c2582fb97a9e58848e6a",
-      "size": 6990,
-      "normalized_sha256": "8e8d28781d404e226af148726bb0472f519d8ba5ca50c2582fb97a9e58848e6a"
+      "sha256": "b1ca4d556e983f61941466aa81212ca4cc372b043fe79330d686a0bfc7329124",
+      "size": 7118,
+      "normalized_sha256": "b1ca4d556e983f61941466aa81212ca4cc372b043fe79330d686a0bfc7329124"
     },
     "LICENSE": {
       "role": "index",
@@ -965,9 +965,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "d02fd5395072eb22109da095d6c04da41ca4e9278a5bee1d3960dbdf50a79578",
-      "size": 271947,
-      "normalized_sha256": "d02fd5395072eb22109da095d6c04da41ca4e9278a5bee1d3960dbdf50a79578"
+      "sha256": "3bbd85950536b52500ee9b5192f52fa63393135f59547cd6c6549288bba3fd1b",
+      "size": 272759,
+      "normalized_sha256": "3bbd85950536b52500ee9b5192f52fa63393135f59547cd6c6549288bba3fd1b"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -3628,9 +3628,9 @@
     },
     "backend/trpg_server/version.py": {
       "role": "index",
-      "sha256": "b286820b8acb74a3f7f51acd66a9c7d50ea48417989d1bc36fa73f99d865ec57",
+      "sha256": "68ceaa6611a2906a51b98f70dff543b2d64a88ef2e4f980475f06581a05d8364",
       "size": 2214,
-      "normalized_sha256": "b286820b8acb74a3f7f51acd66a9c7d50ea48417989d1bc36fa73f99d865ec57"
+      "normalized_sha256": "68ceaa6611a2906a51b98f70dff543b2d64a88ef2e4f980475f06581a05d8364"
     },
     "backend/trpg_server/voice/__init__.py": {
       "role": "index",
@@ -14146,9 +14146,9 @@
     },
     "release/RELEASE_MANIFEST.md": {
       "role": "index",
-      "sha256": "c52115320e28ff3eb351d6b5efb74b0377b7c40f0d853b6bdc7648a3629e22d7",
-      "size": 18140,
-      "normalized_sha256": "c52115320e28ff3eb351d6b5efb74b0377b7c40f0d853b6bdc7648a3629e22d7"
+      "sha256": "ab028eea9cf76f23e8b24e3e4d07ea2bbcd955b36627be567489f4d48fc957bf",
+      "size": 18549,
+      "normalized_sha256": "ab028eea9cf76f23e8b24e3e4d07ea2bbcd955b36627be567489f4d48fc957bf"
     },
     "release/changelog/v0.4.1b.md": {
       "role": "index",
@@ -14396,11 +14396,23 @@
       "size": 12438,
       "normalized_sha256": "c17e205b1d6bfa32e9e64e700c5914d10a42fe1cc9813d2675229e75d82425a5"
     },
+    "release/changelog/v1.5.0.md": {
+      "role": "index",
+      "sha256": "af5718243d2d42959c2c6b900c4a00270a4af18080876c716617bc45a48e8f2c",
+      "size": 9063,
+      "normalized_sha256": "af5718243d2d42959c2c6b900c4a00270a4af18080876c716617bc45a48e8f2c"
+    },
     "requirements-all.txt": {
       "role": "index",
-      "sha256": "ce5b974a43c921916e027d9d03772f8364767a5f00a3be5ca228108f2ddab453",
-      "size": 310,
-      "normalized_sha256": "ce5b974a43c921916e027d9d03772f8364767a5f00a3be5ca228108f2ddab453"
+      "sha256": "7dd01f5afb784272f2da01d57d37d7c7edd6d2e02ed6f7f8ff9757d87de5a5be",
+      "size": 361,
+      "normalized_sha256": "7dd01f5afb784272f2da01d57d37d7c7edd6d2e02ed6f7f8ff9757d87de5a5be"
+    },
+    "requirements-dev.txt": {
+      "role": "index",
+      "sha256": "f7711a1c9da3338ceb5a90c6dc580052cb9a2d9947d1f983e2b3aa23067924af",
+      "size": 111,
+      "normalized_sha256": "f7711a1c9da3338ceb5a90c6dc580052cb9a2d9947d1f983e2b3aa23067924af"
     },
     "requirements-ocr.txt": {
       "role": "index",
@@ -14422,9 +14434,9 @@
     },
     "requirements.txt": {
       "role": "index",
-      "sha256": "706e26d1e53ddaabf5a38a0341203f7b2131c9408e4bde218c8251eed8219fb5",
-      "size": 351,
-      "normalized_sha256": "706e26d1e53ddaabf5a38a0341203f7b2131c9408e4bde218c8251eed8219fb5"
+      "sha256": "34fed8e6224a45cc4f4426e61ccb5183e2f0cdcf2ada1e4206c758c5eb2acf56",
+      "size": 311,
+      "normalized_sha256": "34fed8e6224a45cc4f4426e61ccb5183e2f0cdcf2ada1e4206c758c5eb2acf56"
     },
     "research/cordis/Cordis-调研报告.md": {
       "role": "index",
@@ -14806,9 +14818,9 @@
     },
     "scripts/package-release.ps1": {
       "role": "index",
-      "sha256": "8aa48e7c12181679d118002c359525d1b33c90f8df48f817c19d29efa6ec6bf8",
-      "size": 21744,
-      "normalized_sha256": "8aa48e7c12181679d118002c359525d1b33c90f8df48f817c19d29efa6ec6bf8"
+      "sha256": "fe9797a3022247d98534c1b0c4d709910ff0eab01b25c0c5c58384a6c810496b",
+      "size": 26727,
+      "normalized_sha256": "fe9797a3022247d98534c1b0c4d709910ff0eab01b25c0c5c58384a6c810496b"
     },
     "scripts/reindex-scenarios.py": {
       "role": "index",
@@ -15874,9 +15886,9 @@
     },
     "tests/test_release_first_run.py": {
       "role": "observe",
-      "sha256": "2841b608bb86328dcc90420043d3f39fba2753a370139b306341ab25adb6ba8f",
-      "size": 5194,
-      "normalized_sha256": "2841b608bb86328dcc90420043d3f39fba2753a370139b306341ab25adb6ba8f"
+      "sha256": "8896b348c58971f759ce27eef0bc9a4cd71f24ce54a9d801ea15debbc2f3b966",
+      "size": 6690,
+      "normalized_sha256": "8896b348c58971f759ce27eef0bc9a4cd71f24ce54a9d801ea15debbc2f3b966"
     },
     "tests/test_responses_transport.py": {
       "role": "observe",
